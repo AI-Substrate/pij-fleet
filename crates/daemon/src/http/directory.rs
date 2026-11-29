@@ -2913,7 +2913,7 @@ pub(crate) async fn project_and_repo_routed(
 /// The project for a caller in `cwd`: the one whose repo holds it (the deepest),
 /// else the one whose repo shares its common git dir, so a linked worktree
 /// finds its project (plan 195, AC15). Read in-process, no launch.
-pub(super) fn match_project(
+pub(crate) fn match_project(
     projects: Vec<pij_core::orchestration::Project>,
     cwd: &Path,
     route: &str,

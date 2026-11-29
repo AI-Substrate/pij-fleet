@@ -12,7 +12,7 @@ mod client;
 mod codex_caller;
 pub(crate) mod cold_wake;
 pub mod decisions;
-mod directory;
+pub(crate) mod directory;
 mod double_seat;
 mod exposure;
 mod fyi;
