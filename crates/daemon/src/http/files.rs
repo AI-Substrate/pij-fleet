@@ -938,40 +938,14 @@ fn tell_outcome(
 ) {
     let (services, federation, pending) = (services.clone(), federation.cloned(), pending.clone());
     tokio::spawn(async move {
-        let msg_id = format!("file-{}-{}", pending.code, outcome.as_str());
         if outcome == Outcome::Expired {
-            let _ = services
-                .delivery
-                .hold_fyi(Msg {
-                    from: SeatId::from(pij_core::BG_ACTOR),
-                    from_machine: None,
-                    to: SeatId::from(pending.to.as_str()),
-                    body: files::outcome_body(outcome, &pending.name, &pending.code, "you"),
-                    msg_id: msg_id.clone(),
-                    in_reply_to: None,
-                    command: None,
-                })
-                .await;
+            let body = files::outcome_body(outcome, &pending.name, &pending.code, "you");
+            hold_outcome(&services, &pending, &pending.to, body, outcome, "recipient").await;
         }
         match (&pending.from_machine, &federation) {
             (None, _) => {
-                let _ = services
-                    .delivery
-                    .hold_fyi(Msg {
-                        from: SeatId::from(pij_core::BG_ACTOR),
-                        from_machine: None,
-                        to: SeatId::from(pending.from.as_str()),
-                        body: files::outcome_body(
-                            outcome,
-                            &pending.name,
-                            &pending.code,
-                            &pending.to,
-                        ),
-                        msg_id,
-                        in_reply_to: None,
-                        command: None,
-                    })
-                    .await;
+                let body = files::outcome_body(outcome, &pending.name, &pending.code, &pending.to);
+                hold_outcome(&services, &pending, &pending.from, body, outcome, "sender").await;
             }
             (Some(machine), Some(federation)) => {
                 let to = format!("{}@{}", pending.to, federation.local_alias());
@@ -984,7 +958,7 @@ fn tell_outcome(
                         machine: Some(machine.clone()),
                     },
                     body: files::outcome_body(outcome, &pending.name, &pending.code, &to),
-                    msg_id,
+                    msg_id: outcome_id(&pending, outcome, "sender"),
                     from_machine: None,
                     in_reply_to: None,
                     fyi: true,
@@ -1004,6 +978,44 @@ fn tell_outcome(
             ),
         }
     });
+}
+
+/// One id per file, outcome and party (R365-001): the sender's and the
+/// recipient's notices of one expiry are two messages, and a retry of either
+/// is still one.
+fn outcome_id(pending: &Pending, outcome: Outcome, party: &str) -> String {
+    format!("file-{}-{}-{party}", pending.code, outcome.as_str())
+}
+
+/// Hold one outcome FYI for a seat on this machine; a refusal is logged.
+async fn hold_outcome(
+    services: &Services,
+    pending: &Pending,
+    to: &str,
+    body: String,
+    outcome: Outcome,
+    party: &str,
+) {
+    let held = services
+        .delivery
+        .hold_fyi(Msg {
+            from: SeatId::from(pij_core::BG_ACTOR),
+            from_machine: None,
+            to: SeatId::from(to),
+            body,
+            msg_id: outcome_id(pending, outcome, party),
+            in_reply_to: None,
+            command: None,
+        })
+        .await;
+    if let Err(error) = held {
+        eprintln!(
+            "pij-rs: the {} notice of file {} to its {party} {} was not held: {error}",
+            outcome.as_str(),
+            pending.code,
+            render::seat(to)
+        );
+    }
 }
 
 fn refused(command: &str, refusal: &Refusal) -> Response {

@@ -398,3 +398,37 @@ async fn a_streamed_file_that_does_not_match_its_hash_is_not_kept() {
     );
     server.abort();
 }
+
+/// R365-001: a local file that expires tells both its recipient and its
+/// sender; the two notices are two messages, not one deduplicated away.
+#[tokio::test]
+async fn an_expired_local_file_tells_both_its_sender_and_its_recipient() {
+    let services = services(&["pij-alice", "pij-bob"]).await;
+    let dir = pij_testkit::fresh_dir("pij-files-expiry");
+    std::fs::write(dir.join("old.txt"), b"old").expect("source");
+    let transfers = &services.transfers;
+    transfers.prepare().expect("prepare");
+    let code = crate::transfers::Transfers::mint_code().expect("code");
+    let (size, sha256) = transfers
+        .ingest_path(&code, &dir.join("old.txt"))
+        .await
+        .expect("ingest");
+    transfers
+        .record(&crate::transfers::Pending {
+            code,
+            from: "pij-alice".to_string(),
+            from_machine: None,
+            to: "pij-bob".to_string(),
+            name: "old.txt".to_string(),
+            size,
+            sha256,
+            note: None,
+            created_at: 1,
+        })
+        .expect("record");
+
+    crate::http::files::prune(&services, None, 1 + pij_core::files::EXPIRY_MS).await;
+    assert!(stored(&services).is_empty());
+    assert_eq!(fyis(&services, "pij-bob").await, 1, "the recipient is told");
+    assert_eq!(fyis(&services, "pij-alice").await, 1, "the sender is told");
+}
