@@ -1029,9 +1029,10 @@ describe("just shared-build", () => {
 
 	it("gives a run with a test name filter its filtered-run limit, and no other run, unless the test limit is set (F281)", async () => {
 		const f = fixture();
-		// A test binary that runs 2 s, past a 1 s filtered-run limit, then ends.
+		// A test binary that runs 3 s, past a 1 s filtered-run limit (which
+		// falls 1 to 2 s in: never early on a whole-second clock), then ends.
 		const slow = join(f.root, "bin", "pij_store-0123abcd");
-		executable(slow, "/bin/sleep 2");
+		executable(slow, "/bin/sleep 3");
 		const env = {
 			RUNNING: "1",
 			HANG: slow,
