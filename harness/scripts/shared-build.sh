@@ -365,8 +365,9 @@ stop_watchdog() {
 # relay is still blocked opening its FIFO; `jobs -p` still lists it, so each
 # is drained here, this script's own groups and nothing else.
 drain_jobs() {
-	local pid
-	for pid in $(jobs -p); do
+	local pid pids=()
+	while read -r pid; do pids+=("$pid"); done < <(jobs -p)
+	for pid in ${pids[@]+"${pids[@]}"}; do
 		drain "$pid"
 	done
 }
@@ -392,6 +393,14 @@ on_exit() {
 	release
 }
 
+# F281: once these traps are set, nothing runs a command substitution (nor
+# do the functions above, which run under them). A signal that lands while
+# bash runs one can be lost: bash 5.2 drops the trap (7 of 300 for
+# `x=$(/bin/sleep 0.01)` under load, 105 of 300 for `x=$(:)`), or dies of a
+# raw SIGINT without running it, so a stop request is ignored and cargo runs
+# on (the CI flake in #350's relay-start test). A process substitution
+# read (`read -r x < <(cmd)`) lost none of 300; every value is taken that way.
+# shared-build.test.ts holds the rule.
 trap on_exit EXIT
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
@@ -401,8 +410,9 @@ trap 'on_signal 129' HUP
 # The watchdog's signal that a test command ran past its limit (F273).
 trap 'overran=1' USR2
 
-# Free KiB on the volume holding the target (or its nearest existing parent).
-# Builtins only past the one df: this runs once per poll while waiting.
+# Free KiB on the volume holding the target (or its nearest existing parent),
+# into `free`. Builtins only past the one df: this runs once per poll while
+# waiting.
 free_kib() {
 	local path=$target header avail
 	while [ ! -e "$path" ] && [ "$path" != "/" ]; do
@@ -413,19 +423,20 @@ free_kib() {
 		read -r header
 		read -r _ _ _ avail _
 	} < <("$DF" -Pk "$path")
-	printf '%s' "${avail:-}"
+	free=${avail:-}
 }
 
 check_floor() {
-	local free whole
-	free=$(free_kib)
+	local free="" whole frac
+	free_kib
 	case "$free" in
 	"" | *[!0-9]*) refuse 3 "could not read free space for $target from $DF" ;;
 	esac
 	if [ "$free" -lt $((FLOOR_GB * 1048576)) ]; then
 		release
 		whole=$((free * 100 / 1048576))
-		refuse 3 "disk floor: $((whole / 100)).$(printf '%02d' $((whole % 100))) GiB free under $target is below PIJ_DISK_FLOOR_GB=$FLOOR_GB; no cargo run"
+		printf -v frac '%02d' $((whole % 100))
+		refuse 3 "disk floor: $((whole / 100)).$frac GiB free under $target is below PIJ_DISK_FLOOR_GB=$FLOOR_GB; no cargo run"
 	fi
 }
 
@@ -469,7 +480,9 @@ done
 
 # Never follow or overwrite whatever sits at the owner path: anything there
 # already was not written by this hold. noclobber makes the create exclusive.
-owner_line="seat=$seat pid=$$ worktree=$worktree started=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+started=""
+IFS= read -r started < <(date -u +%Y-%m-%dT%H:%M:%SZ)
+owner_line="seat=$seat pid=$$ worktree=$worktree started=$started"
 if [ -e "$lock/owner" ] || [ -L "$lock/owner" ] ||
 	! (set -o noclobber && printf '%s\n' "$owner_line" >"$lock/owner") 2>/dev/null; then
 	release
@@ -510,7 +523,7 @@ write_stamp() { # <content>; fails only when a stale stamp may remain
 	[ -d "$target" ] || return 0
 	if [ -L "$stamp" ] || [ -d "$stamp" ]; then return 0; fi
 	local tmp=""
-	if tmp=$("$MKTEMP" "$target/.pij-shared-build-tree.XXXXXX") &&
+	if IFS= read -r tmp < <("$MKTEMP" "$target/.pij-shared-build-tree.XXXXXX") && [ -n "$tmp" ] &&
 		printf '%s\n' "$1" >"$tmp" && /bin/mv -f "$tmp" "$stamp"; then
 		return 0
 	fi
@@ -520,8 +533,10 @@ write_stamp() { # <content>; fails only when a stale stamp may remain
 }
 last=""
 [ -f "$stamp" ] && [ ! -L "$stamp" ] && read -r last <"$stamp"
-if [ "$last" != "finished $worktree" ] ||
-	[ -n "$(/usr/bin/find "$target" \( -name build -o -name incremental -o -name .fingerprint \) -prune -o -path '*/deps/*' -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+newer=""
+[ "$last" != "finished $worktree" ] ||
+	IFS= read -r newer < <(/usr/bin/find "$target" \( -name build -o -name incremental -o -name .fingerprint \) -prune -o -path '*/deps/*' -newer "$stamp" -print -quit 2>/dev/null)
+if [ "$last" != "finished $worktree" ] || [ -n "$newer" ]; then
 	sources=()
 	for file in "$worktree"/crates/*/src/lib.rs "$worktree"/crates/*/src/main.rs; do
 		[ -f "$file" ] && sources+=("$file")
@@ -554,7 +569,8 @@ niced=(/bin/sh "$here/nice19.sh")
 # filtered-run limit and the idle limit from the first test binary's start
 # (see relay), so compiling counts only against the test limit.
 # Output through a pipe, not a terminal: cargo and libtest print no colour.
-USR2_NUMBER=$(kill -l USR2)
+USR2_NUMBER=""
+read -r USR2_NUMBER < <(kill -l USR2)
 
 # F281 (N2, rule 5): the relays and the monitor are this script's own
 # subshells, so they run at its niceness, not cargo's. Once per run, before
@@ -563,7 +579,7 @@ USR2_NUMBER=$(kill -l USR2)
 # niceness it cannot read is left as it is; cargo still gets nice19.sh.
 nice_self() {
 	local current
-	current=$("${NICE19_PS:-/bin/ps}" -o nice= -p $$) || return 0
+	IFS= read -r current < <("${NICE19_PS:-/bin/ps}" -o nice= -p $$) || return 0
 	current=${current//[[:space:]]/}
 	case "$current" in
 	-[0-9]* | [0-9]*) ;;
@@ -709,6 +725,11 @@ finish_relays() {
 # nearest deadline. When one falls it writes which, and the last full `test `
 # line, to the lock and signals this script, then reads on until the relays
 # end, so no relay ever writes to a monitor that has gone (N4).
+# Its clock is $SECONDS: whole seconds that tick with the wall clock's, so a
+# mark (start, armed, active) reads up to a second early. A deadline is one
+# second past mark + limit, so a limit of N s falls after N to N+1 s, never
+# before. At mark + limit, a 1 s limit fell at the next tick, as little as a
+# few ms in, on runs that had already finished (exit 8, F273's CI flake).
 # bash 3.2 (macOS /bin/bash) answers 1 for both a timeout and the end of
 # input, so a failed read that took no time is taken as the end only when the
 # read after it fails at once too; a timeout lets the loop find the deadline.
@@ -719,15 +740,15 @@ monitor() { # <test secs> <filtered secs> <idle secs>
 		due=""
 		which=""
 		if [ -n "$overall" ]; then
-			due=$((start + overall))
+			due=$((start + overall + 1))
 			which=test
 		fi
-		if [ -n "$armed" ] && [ -n "$filtered" ] && { [ -z "$due" ] || [ $((armed + filtered)) -lt "$due" ]; }; then
-			due=$((armed + filtered))
+		if [ -n "$armed" ] && [ -n "$filtered" ] && { [ -z "$due" ] || [ $((armed + filtered + 1)) -lt "$due" ]; }; then
+			due=$((armed + filtered + 1))
 			which=filtered
 		fi
-		if [ -n "$armed" ] && [ -n "$idle" ] && { [ -z "$due" ] || [ $((active + idle)) -lt "$due" ]; }; then
-			due=$((active + idle))
+		if [ -n "$armed" ] && [ -n "$idle" ] && { [ -z "$due" ] || [ $((active + idle + 1)) -lt "$due" ]; }; then
+			due=$((active + idle + 1))
 			which=idle
 		fi
 		if [ -z "$which" ]; then
