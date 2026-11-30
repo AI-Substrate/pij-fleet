@@ -206,6 +206,9 @@ function fixture(): Fixture {
 			'[ -n "$VERBOSE" ] && [ "$1" = test ] && echo "     Running \\`rustc --crate-name alpha src/lib.rs\\`" >&2',
 			// An orphaned sleep must not hold the test's stderr pipe open.
 			'[ -n "$NAP" ] && sleep "$NAP" </dev/null >/dev/null 2>&1',
+			// F273: a test run that closes its output `CLOSE` s in and ends
+			// `CLOSE` s after that, as cargo does after its last test binary.
+			'[ -n "$CLOSE" ] && [ "$1" = test ] && sleep "$CLOSE" && exec >/dev/null 2>&1 && sleep "$CLOSE"',
 			// F281: a test run's output, as cargo and libtest print it: the
 			// first test binary's `Running` line on stderr, a result on stdout;
 			// under -v, the binary's command line, then libtest's own count.
@@ -267,6 +270,7 @@ function fixture(): Fixture {
 			VERBOSE: "",
 			TEST_STATUS: "",
 			PARTIAL: "",
+			CLOSE: "",
 			PIJ_SHARED_BUILD_FILTERED_TEST_LIMIT: undefined,
 			PIJ_SHARED_BUILD_TEST_IDLE: undefined,
 			HANG_PID: join(root, "hang.pid"),
@@ -696,6 +700,20 @@ describe("just shared-build", () => {
 		});
 	}
 
+	// F281: bash can lose a signal that lands while it runs a command
+	// substitution (the trap never runs, or bash dies of a raw SIGINT), so
+	// nothing the script runs once its traps are set may use one.
+	it("runs no command substitution once its signal traps can fire", () => {
+		const text = readFileSync(SCRIPT, "utf8");
+		const from = text.indexOf("\nseat=$(seat_id)\n");
+		expect(from).toBeGreaterThan(0);
+		const found = text
+			.slice(from + "\nseat=$(seat_id)\n".length)
+			.split("\n")
+			.filter((line) => !/^\s*#/.test(line) && /\$\((?!\()/.test(line));
+		expect(found).toEqual([]);
+	});
+
 	// F281 (N1): a signal can land between a job's fork and the line that
 	// records it, or while the relays still block opening their FIFOs. Signals
 	// sent from the FIFOs' creation through cargo's start sweep that window; a
@@ -900,9 +918,13 @@ describe("just shared-build", () => {
 
 	it("limits only `cargo test`, never past a finished run, and refuses a malformed limit before the lock (F273)", async () => {
 		const f = fixture();
+		// Started 0.15 s before a wall-clock second, a run that closes its
+		// output 0.3 s in crosses a tick of bash's $SECONDS: a 1 s limit fell
+		// there, with cargo still ending (F273's CI flake). It never falls early.
+		await new Promise((r) => setTimeout(r, 1_850 - (Date.now() % 1_000)));
 		const quick = await run(f, ["--", "test", "--then", "build"], {
 			PIJ_SHARED_BUILD_TEST_LIMIT: "1s",
-			NAP: "0.2",
+			CLOSE: "0.3",
 		});
 		expect(quick.code).toBe(0);
 		expect(quick.stderr).not.toContain("ran past");
@@ -1007,9 +1029,10 @@ describe("just shared-build", () => {
 
 	it("gives a run with a test name filter its filtered-run limit, and no other run, unless the test limit is set (F281)", async () => {
 		const f = fixture();
-		// A test binary that runs 2 s, past a 1 s filtered-run limit, then ends.
+		// A test binary that runs 3 s, past a 1 s filtered-run limit (which
+		// falls 1 to 2 s in: never early on a whole-second clock), then ends.
 		const slow = join(f.root, "bin", "pij_store-0123abcd");
-		executable(slow, "/bin/sleep 2");
+		executable(slow, "/bin/sleep 3");
 		const env = {
 			RUNNING: "1",
 			HANG: slow,
