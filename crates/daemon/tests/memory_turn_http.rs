@@ -1665,7 +1665,12 @@ async fn close_stop_left_open_tells_the_project_prime_and_the_closer_never_anoth
     let mut elsewhere = SeatDescriptor::new("elsewhere", Harness::Omp, "/abs/other");
     elsewhere.pane = Some("%elsewhere".to_string());
     rig.registry.put(elsewhere).await.unwrap();
-    pij_store::SqliteOrchestration::new(pij_store::open(&rig._store.path()).await.unwrap())
+    let store =
+        pij_store::SqliteOrchestration::new(pij_store::open(&rig._store.path()).await.unwrap());
+    if let Some(current) = store.prime().await.unwrap() {
+        store.retire_prime(&current.seat).await.unwrap();
+    }
+    let designated = store
         .designate_prime(&pij_core::orchestration::PrimeDesignation {
             seat: "elsewhere".into(),
             designated_by: "prime".into(),
@@ -1674,6 +1679,10 @@ async fn close_stop_left_open_tells_the_project_prime_and_the_closer_never_anoth
         })
         .await
         .expect("designation");
+    assert!(
+        matches!(designated, pij_store::GovernanceOutcome::Changed(_)),
+        "elsewhere must be the machine's designated prime"
+    );
 
     let held = post(rig.addr, "/v1/close", close_stop("holder", "prime")).await;
     assert_eq!(held["data"]["held"], "memory-turn", "{held}");
@@ -1683,6 +1692,69 @@ async fn close_stop_left_open_tells_the_project_prime_and_the_closer_never_anoth
         &[("holder", "pm-001", Some("2026-11-25T04:04:22.125Z"))],
     )
     .await;
+    take_turn(&rig, "holder", &prompt).await;
+    let turn = turn_event(&rig, "holder").await;
+    let then = turn["then"].as_str().unwrap();
+    assert!(then.starts_with("not stopped, left open"), "{turn}");
+    assert!(live.terminated().is_empty());
+    for (seat, told) in [("plain", 1), ("prime", 1), ("elsewhere", 0)] {
+        assert_eq!(
+            rig.queue.pending_fyi_count(&seat.into()).await.unwrap(),
+            told,
+            "{seat}: {turn}"
+        );
+    }
+    rig.server.abort();
+}
+
+/// Finding 2026-11-26 (osk cold notice), tell_primes: when the seat's holdings
+/// can't be read, the outcome goes to the prime of the project whose repo
+/// holds the seat's folder, not to the machine's designated prime.
+#[tokio::test]
+async fn close_stop_with_unread_holdings_tells_the_folders_project_prime_not_another() {
+    let (rig, live) = stop_rig().await;
+    designate_project_prime(&rig, "plain").await;
+    let store =
+        pij_store::SqliteOrchestration::new(pij_store::open(&rig._store.path()).await.unwrap());
+    store
+        .update_project(
+            "fleet",
+            &pij_core::orchestration::ProjectUpdate {
+                repo: Some("/abs/tree".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("update project")
+        .expect("project fleet");
+    let mut elsewhere = SeatDescriptor::new("elsewhere", Harness::Omp, "/abs/other");
+    elsewhere.pane = Some("%elsewhere".to_string());
+    rig.registry.put(elsewhere).await.unwrap();
+    if let Some(current) = store.prime().await.unwrap() {
+        store.retire_prime(&current.seat).await.unwrap();
+    }
+    let designated = store
+        .designate_prime(&pij_core::orchestration::PrimeDesignation {
+            seat: "elsewhere".into(),
+            designated_by: "prime".into(),
+            designated_at: 1,
+            state: pij_core::orchestration::PrimeState::Current,
+        })
+        .await
+        .expect("designation");
+    assert!(
+        matches!(designated, pij_store::GovernanceOutcome::Changed(_)),
+        "elsewhere must be the machine's designated prime"
+    );
+    let pool = pij_store::open(&rig._store.path()).await.unwrap();
+    sqlx::query("ALTER TABLE community_assignments RENAME TO pij_test_assignments_away")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let held = post(rig.addr, "/v1/close", close_stop("holder", "prime")).await;
+    assert_eq!(held["data"]["held"], "memory-turn", "{held}");
+    let prompt = prompt_for(&rig, "holder").await;
     take_turn(&rig, "holder", &prompt).await;
     let turn = turn_event(&rig, "holder").await;
     let then = turn["then"].as_str().unwrap();

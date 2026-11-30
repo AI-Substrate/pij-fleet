@@ -6,6 +6,7 @@
 //! prime, and how to reach the human (the Telegram sidecar queue).
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use pij_sidecars::telegram::{TelegramSend, send_job};
 use pij_store::SqliteOrchestration;
 
 use crate::background::ColdRouting;
+use crate::http::directory::{NAME_A_PROJECT, match_project};
 use crate::http::role::RoleService;
 use crate::http::{session_status_block, system_time_ms};
 
@@ -74,6 +76,20 @@ impl DaemonColdRouting {
             .await?
             .and_then(|project| project.prime_id))
     }
+
+    /// The prime of the project whose repo holds the first of `folders` (the
+    /// seat's, then each ancestor's) that any project's repo holds. Read
+    /// in-process from the store and the filesystem: no launch.
+    async fn folder_prime(&self, folders: &[String]) -> Result<Option<SeatId>> {
+        let projects = self.orchestration.list_projects().await?;
+        Ok(folders
+            .iter()
+            .filter(|folder| Path::new(folder).is_absolute())
+            .find_map(|folder| {
+                match_project(projects.clone(), Path::new(folder), NAME_A_PROJECT).ok()
+            })
+            .and_then(|project| project.prime_id))
+    }
 }
 
 #[async_trait]
@@ -101,6 +117,7 @@ impl ColdRouting for DaemonColdRouting {
     async fn prime(&self, seat: &SeatDescriptor) -> Result<Option<SeatId>> {
         let mut ancestors = Vec::new();
         let mut project_prime = self.project_prime(&seat.id).await?;
+        let mut folders = vec![seat.folder.clone()];
         let mut seen = HashSet::from([seat.id.clone()]);
         let mut next = seat.parent.clone();
         while let Some(id) = next {
@@ -118,7 +135,11 @@ impl ColdRouting for DaemonColdRouting {
                 project_prime = self.project_prime(&id).await?;
             }
             ancestors.push((id, role));
+            folders.push(ancestor.folder);
             next = ancestor.parent;
+        }
+        if project_prime.is_none() {
+            project_prime = self.folder_prime(&folders).await?;
         }
         let designated = self
             .orchestration
@@ -148,7 +169,8 @@ impl ColdRouting for DaemonColdRouting {
 }
 
 /// The nearest ancestor (nearest first) whose role is prime, else the prime of
-/// the seat's project (its open task, or its nearest ancestor's), else the
+/// the seat's project (its open task, or its nearest ancestor's; else the
+/// project whose repo holds its folder, or its nearest ancestor's), else the
 /// machine-wide designated prime; never the seat itself.
 fn nearest_prime(
     seat: &SeatId,
@@ -343,6 +365,93 @@ mod tests {
         let (routing, owner) = routing("coder", true).await;
         assert_eq!(
             routing.prime(&owner).await.unwrap(),
+            Some(id("machine-prime"))
+        );
+    }
+
+    /// A parent in `parent_folder`, no open task, no prime role, two projects with repos, and a machine designation elsewhere.
+    async fn routing_by_folder(parent_folder: &str) -> DaemonColdRouting {
+        let pool = pij_store::open("").await.unwrap();
+        let orchestration = SqliteOrchestration::new(pool.clone());
+        let registry = Arc::new(FakeRegistry::new());
+        registry
+            .put(SeatDescriptor::new("pm", Harness::Claude, parent_folder))
+            .await
+            .unwrap();
+        for (slug, repo, prime) in [
+            ("osk", "/nonexistent-pij-bg/osk", "osk-prime"),
+            ("iq", "/nonexistent-pij-bg/iq", "machine-prime"),
+        ] {
+            assert!(
+                orchestration
+                    .create_project(&Project {
+                        slug: slug.to_string(),
+                        description: None,
+                        repo: Some(repo.to_string()),
+                        plan_path: None,
+                        prime_id: Some(id(prime)),
+                        created_by: id("pm"),
+                        created_at: 1,
+                    })
+                    .await
+                    .unwrap()
+            );
+        }
+        orchestration
+            .designate_prime(&PrimeDesignation {
+                seat: id("machine-prime"),
+                designated_by: id("pm"),
+                designated_at: 4,
+                state: PrimeState::Current,
+            })
+            .await
+            .unwrap();
+        let roles = Arc::new(RoleService::new(
+            registry.clone(),
+            SqliteOrchestration::new(pool),
+            Arc::new(EventBus::new(Arc::new(FakeSpine::new()), 16).unwrap()),
+        ));
+        DaemonColdRouting::new(
+            registry,
+            Arc::new(FakeSessionStatus::new()),
+            roles,
+            orchestration,
+            Arc::new(FakeQueue::new(8).unwrap()),
+        )
+    }
+
+    fn owner_in(folder: &str) -> SeatDescriptor {
+        let mut owner = SeatDescriptor::new("coder", Harness::Claude, folder);
+        owner.parent = Some(id("pm"));
+        owner
+    }
+
+    #[tokio::test]
+    async fn the_project_holding_the_owners_folder_supplies_its_prime() {
+        // Finding 2026-11-26 (osk cold notice): a seat in osk's repo, with no
+        // open task and no prime-role ancestor, went to the machine prime.
+        let folder = "/nonexistent-pij-bg/osk/sub";
+        let routing = routing_by_folder("/elsewhere").await;
+        assert_eq!(
+            routing.prime(&owner_in(folder)).await.unwrap(),
+            Some(id("osk-prime"))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ancestors_folder_supplies_the_project_when_the_owners_does_not() {
+        let routing = routing_by_folder("/nonexistent-pij-bg/osk").await;
+        assert_eq!(
+            routing.prime(&owner_in("/elsewhere")).await.unwrap(),
+            Some(id("osk-prime"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_no_project_holds_still_falls_through_to_the_machine_prime() {
+        let routing = routing_by_folder("/elsewhere").await;
+        assert_eq!(
+            routing.prime(&owner_in("/elsewhere")).await.unwrap(),
             Some(id("machine-prime"))
         );
     }

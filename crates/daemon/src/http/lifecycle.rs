@@ -571,7 +571,7 @@ async fn handle(
                     let why = format!("it is cold and was sent nothing: {price}");
                     let told = tell_primes(
                         &state,
-                        &target,
+                        &expected,
                         &actor.id,
                         format!(
                             "pij: pij close --stop left {} running: {why}. {}",
@@ -764,7 +764,7 @@ pub(super) async fn not_ready(
         .unwrap_or_else(|| "its turn ended with no memory note".to_string());
     let told = tell_primes(
         state,
-        &seat.id,
+        seat,
         closer,
         format!(
             "pij: pij close --stop left {} open and running: {why}. {}",
@@ -778,14 +778,20 @@ pub(super) async fn not_ready(
 
 /// Hold one FYI for the prime of each project `seat` held a role in during
 /// this context (open, or released since its last compactions: the roles its
-/// memory turn names), else the machine's designated prime; and one for
+/// memory turn names), else of the project whose repo holds its folder (when
+/// its holdings can't be read), else the machine's designated prime; and one for
 /// `closer`, unless it is one of those primes or the seat itself. Told even
 /// when a prime ran the close: a held close answers before the outcome is
 /// known. A POLICY: these facts decide who hears; nothing else is sent.
-async fn tell_primes(state: &AppState, seat: &SeatId, closer: &SeatId, body: String) -> Value {
+async fn tell_primes(
+    state: &AppState,
+    seat: &SeatDescriptor,
+    closer: &SeatId,
+    body: String,
+) -> Value {
     let store = state.services.directory.store();
     let mut projects: Vec<String> = store
-        .context_assignments(seat.as_str())
+        .context_assignments(seat.id.as_str())
         .await
         .map(|context| context.rows)
         .unwrap_or_default()
@@ -795,7 +801,11 @@ async fn tell_primes(state: &AppState, seat: &SeatId, closer: &SeatId, body: Str
     projects.sort();
     projects.dedup();
     if projects.is_empty() {
-        projects.push(String::new());
+        projects.push(
+            folder_project(state, &seat.folder)
+                .await
+                .unwrap_or_default(),
+        );
     }
     let mut primes = Vec::new();
     for project in projects {
@@ -810,12 +820,34 @@ async fn tell_primes(state: &AppState, seat: &SeatId, closer: &SeatId, body: Str
         );
     }
     let a_prime = primes.iter().any(|told| told["prime"] == closer.as_str());
-    let closer_told = if a_prime || closer == seat {
+    let closer_told = if a_prime || closer == &seat.id {
         json!({"sent": false, "reason": "the closer is told above, or is the seat"})
     } else {
         super::routes::tell_seat(&state.services, closer, body).await
     };
     json!({"primes": primes, "closer": closer_told})
+}
+
+/// The project whose repo holds `folder`, read in-process; `None` when none
+/// does or the projects can't be read.
+async fn folder_project(state: &AppState, folder: &str) -> Option<String> {
+    if !std::path::Path::new(folder).is_absolute() {
+        return None;
+    }
+    let projects = state
+        .services
+        .directory
+        .store()
+        .list_projects()
+        .await
+        .ok()?;
+    super::directory::match_project(
+        projects,
+        std::path::Path::new(folder),
+        super::directory::NAME_A_PROJECT,
+    )
+    .ok()
+    .map(|project| project.slug)
 }
 
 /// Why a close did not land. `Changed`: the row moved between the caller's
