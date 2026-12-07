@@ -22,18 +22,15 @@ use pij_store::SqliteOrchestration;
 
 use crate::background::ColdRouting;
 use crate::http::directory::{NAME_A_PROJECT, match_project};
-use crate::http::role::RoleService;
 use crate::http::{session_status_block, system_time_ms};
 
 /// The same bound the send guard puts on a transcript read.
 const STATUS_WAIT: Duration = Duration::from_secs(3);
-const PRIME_ROLE: &str = "prime";
 
-/// Answers [`ColdRouting`] from the registry, transcripts, roles, governance and queue.
+/// Answers [`ColdRouting`] from the registry, transcripts, governance and queue.
 pub struct DaemonColdRouting {
     registry: Arc<dyn Registry>,
     session_status: Arc<dyn SessionStatusPort>,
-    roles: Arc<RoleService>,
     orchestration: SqliteOrchestration,
     queue: Arc<dyn Queue>,
 }
@@ -43,14 +40,12 @@ impl DaemonColdRouting {
     pub fn new(
         registry: Arc<dyn Registry>,
         session_status: Arc<dyn SessionStatusPort>,
-        roles: Arc<RoleService>,
         orchestration: SqliteOrchestration,
         queue: Arc<dyn Queue>,
     ) -> Self {
         Self {
             registry,
             session_status,
-            roles,
             orchestration,
             queue,
         }
@@ -127,14 +122,15 @@ impl ColdRouting for DaemonColdRouting {
             let Some(ancestor) = self.registry.get(&id).await? else {
                 break;
             };
-            // The role store is the only authority (join_roles overwrites every
-            // descriptor role from it): a descriptor role is never consulted, so
-            // an explicit unset cannot be resurrected from a stale copy.
-            let role = self.roles.read_role(&id).await?;
+            // Only a current designation makes an ancestor a prime (C24): a
+            // project's prime_id or the machine's current designation. A
+            // legacy `prime` role row, or a descriptor role, never does, so a
+            // rotated-out prime is never told in the real prime's place.
+            let designated = self.orchestration.is_designated_prime(&id).await?;
             if project_prime.is_none() {
                 project_prime = self.project_prime(&id).await?;
             }
-            ancestors.push((id, role));
+            ancestors.push((id, designated));
             folders.push(ancestor.folder);
             next = ancestor.parent;
         }
@@ -168,13 +164,14 @@ impl ColdRouting for DaemonColdRouting {
     }
 }
 
-/// The nearest ancestor (nearest first) whose role is prime, else the prime of
+/// The nearest ancestor (nearest first) that is a designated prime (a
+/// project's current `prime_id` or the machine's current designation), else the prime of
 /// the seat's project (its open task, or its nearest ancestor's; else the
 /// project whose repo holds its folder, or its nearest ancestor's), else the
 /// machine-wide designated prime; never the seat itself.
 fn nearest_prime(
     seat: &SeatId,
-    ancestors: &[(SeatId, Option<String>)],
+    ancestors: &[(SeatId, bool)],
     project_prime: Option<SeatId>,
     designated: Option<SeatId>,
 ) -> Option<SeatId> {
@@ -182,7 +179,7 @@ fn nearest_prime(
     let other = |prime: &SeatId| prime != seat;
     ancestors
         .iter()
-        .find(|(id, role)| role.as_deref() == Some(PRIME_ROLE) && other(id))
+        .find(|(id, designated)| *designated && other(id))
         .map(|(id, _)| id.clone())
         .or_else(|| project_prime.filter(other))
         .or_else(|| designated.filter(other))
@@ -191,10 +188,9 @@ fn nearest_prime(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::EventBus;
     use pij_core::model::Harness;
     use pij_core::orchestration::{PrimeDesignation, Project, TaskAssignment};
-    use pij_testkit::fakes::{FakeQueue, FakeRegistry, FakeSessionStatus, FakeSpine};
+    use pij_testkit::fakes::{FakeQueue, FakeRegistry, FakeSessionStatus};
 
     /// A seat with a parent, a project prime reachable through its open task,
     /// and a different machine-wide designated prime.
@@ -208,7 +204,7 @@ mod tests {
         project_prime: &str,
     ) -> (DaemonColdRouting, SeatDescriptor) {
         let pool = pij_store::open("").await.unwrap();
-        let orchestration = SqliteOrchestration::new(pool.clone());
+        let orchestration = SqliteOrchestration::new(pool);
         let registry = Arc::new(FakeRegistry::new());
         let mut owner = SeatDescriptor::new("coder", Harness::Claude, "/tmp");
         owner.parent = Some(id("pm"));
@@ -261,16 +257,9 @@ mod tests {
             })
             .await
             .unwrap();
-        let spine = Arc::new(FakeSpine::new());
-        let roles = Arc::new(RoleService::new(
-            registry.clone(),
-            SqliteOrchestration::new(pool),
-            Arc::new(EventBus::new(spine, 16).unwrap()),
-        ));
         let routing = DaemonColdRouting::new(
             registry,
             Arc::new(FakeSessionStatus::new()),
-            roles,
             orchestration,
             Arc::new(FakeQueue::new(8).unwrap()),
         );
@@ -323,11 +312,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_explicitly_unset_role_is_not_resurrected_from_a_stale_descriptor() {
-        // Review B6 (#22): the role store is the authority (join_roles replaces
-        // every descriptor role from it); a cleared role must exclude the seat.
+    async fn a_role_row_or_descriptor_role_never_makes_an_ancestor_a_prime() {
+        // C24 (review of #371, F001): only a current designation counts. A
+        // stale descriptor role or a legacy `prime` role row (even one never
+        // cleared) is not a prime, so with no designation the human hears.
         let pool = pij_store::open("").await.unwrap();
-        let orchestration = SqliteOrchestration::new(pool.clone());
+        let orchestration = SqliteOrchestration::new(pool);
         let registry = Arc::new(FakeRegistry::new());
         let mut owner = SeatDescriptor::new("coder", Harness::Claude, "/tmp");
         owner.parent = Some(id("pm"));
@@ -344,16 +334,9 @@ mod tests {
             })
             .await
             .unwrap();
-        orchestration.clear_role(&id("pm")).await.unwrap();
-        let roles = Arc::new(RoleService::new(
-            registry.clone(),
-            SqliteOrchestration::new(pool),
-            Arc::new(EventBus::new(Arc::new(FakeSpine::new()), 16).unwrap()),
-        ));
         let routing = DaemonColdRouting::new(
             registry,
             Arc::new(FakeSessionStatus::new()),
-            roles,
             orchestration,
             Arc::new(FakeQueue::new(8).unwrap()),
         );
@@ -372,7 +355,7 @@ mod tests {
     /// A parent in `parent_folder`, no open task, no prime role, two projects with repos, and a machine designation elsewhere.
     async fn routing_by_folder(parent_folder: &str) -> DaemonColdRouting {
         let pool = pij_store::open("").await.unwrap();
-        let orchestration = SqliteOrchestration::new(pool.clone());
+        let orchestration = SqliteOrchestration::new(pool);
         let registry = Arc::new(FakeRegistry::new());
         registry
             .put(SeatDescriptor::new("pm", Harness::Claude, parent_folder))
@@ -406,15 +389,9 @@ mod tests {
             })
             .await
             .unwrap();
-        let roles = Arc::new(RoleService::new(
-            registry.clone(),
-            SqliteOrchestration::new(pool),
-            Arc::new(EventBus::new(Arc::new(FakeSpine::new()), 16).unwrap()),
-        ));
         DaemonColdRouting::new(
             registry,
             Arc::new(FakeSessionStatus::new()),
-            roles,
             orchestration,
             Arc::new(FakeQueue::new(8).unwrap()),
         )
@@ -461,11 +438,11 @@ mod tests {
     }
 
     #[test]
-    fn the_nearest_prime_ancestor_wins_over_the_designation() {
+    fn the_nearest_designated_ancestor_wins_over_the_project_and_machine_prime() {
         let ancestors = [
-            (id("pm"), Some("pm".to_string())),
-            (id("near-prime"), Some("prime".to_string())),
-            (id("far-prime"), Some("prime".to_string())),
+            (id("pm"), false),
+            (id("near-prime"), true),
+            (id("far-prime"), true),
         ];
         assert_eq!(
             nearest_prime(
@@ -480,7 +457,7 @@ mod tests {
 
     #[test]
     fn without_a_prime_ancestor_the_designation_is_used_but_never_the_seat_itself() {
-        let ancestors = [(id("pm"), None)];
+        let ancestors = [(id("pm"), false)];
         assert_eq!(
             nearest_prime(&id("coder"), &ancestors, None, Some(id("designated"))),
             Some(id("designated"))

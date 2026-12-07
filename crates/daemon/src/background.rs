@@ -102,8 +102,9 @@ impl Default for EventsOptions {
 pub trait ColdRouting: Send + Sync {
     /// The cold-wake guard's own `check()` for this seat.
     async fn check(&self, seat: &SeatDescriptor) -> ColdCheck;
-    /// The seat's prime: its nearest ancestor holding the prime role, else the
-    /// designated prime. Never the seat itself.
+    /// The seat's prime: its nearest ancestor that is a current designated
+    /// prime (C24), else its project's prime, else the machine designation.
+    /// Never the seat itself.
     async fn prime(&self, seat: &SeatDescriptor) -> Result<Option<SeatId>>;
     /// Telegram the user, as `pij send pij-telegram` would.
     async fn telegram(&self, from: &SeatId, body: String, msg_id: String) -> Result<()>;
@@ -2950,6 +2951,104 @@ mod tests {
             )
         );
         assert!(fixture.routing.telegrams.lock().unwrap().is_empty());
+    }
+
+    /// The daemon's own prime resolution, over the fixture's registry and
+    /// store, with the fixture's scripted cold facts and Telegram.
+    struct ComposedRouting {
+        real: crate::bg_routing::DaemonColdRouting,
+        fake: Arc<FakeRouting>,
+    }
+
+    #[async_trait]
+    impl ColdRouting for ComposedRouting {
+        async fn check(&self, seat: &SeatDescriptor) -> ColdCheck {
+            self.fake.check(seat).await
+        }
+
+        async fn prime(&self, seat: &SeatDescriptor) -> Result<Option<SeatId>> {
+            self.real.prime(seat).await
+        }
+
+        async fn telegram(&self, from: &SeatId, body: String, msg_id: String) -> Result<()> {
+            self.fake.telegram(from, body, msg_id).await
+        }
+    }
+
+    /// Review of #371 (F001, C24): after a prime rotation the owner's parent
+    /// still holds a legacy `prime` role row and is cold. The notice must go
+    /// to the real (designated) prime, and the legacy seat is never woken.
+    #[tokio::test]
+    async fn a_cold_legacy_role_ancestor_is_skipped_for_the_real_prime() {
+        use pij_core::orchestration::{PrimeDesignation, PrimeState, RoleAssignment};
+        let fixture = Fixture::new(FakeLiveness::new().with_proc(PROC)).await;
+        fixture.add_seat("parent").await;
+        fixture.add_seat("real-prime").await;
+        let orchestration = pij_store::SqliteOrchestration::new(fixture.pool.clone());
+        orchestration
+            .assign_role(&RoleAssignment {
+                seat: SeatId::from("parent"),
+                role: "prime".to_string(),
+                assigned_by: SeatId::from("parent"),
+                assigned_at: 1,
+            })
+            .await
+            .unwrap();
+        orchestration
+            .designate_prime(&PrimeDesignation {
+                seat: SeatId::from("real-prime"),
+                designated_by: SeatId::from("parent"),
+                designated_at: 2,
+                state: PrimeState::Current,
+            })
+            .await
+            .unwrap();
+        for cold in ["parent", "real-prime"] {
+            fixture
+                .routing
+                .cold
+                .lock()
+                .unwrap()
+                .insert(SeatId::from(cold), 7_200_000);
+        }
+        let service = BackgroundService::new(
+            SqliteBackground::new(fixture.pool.clone()),
+            BackgroundPorts {
+                registry: fixture.registry.clone(),
+                liveness: fixture.service.liveness.clone(),
+                delivery: fixture.delivery.clone(),
+                event_bus: fixture.service.event_bus.clone(),
+                routing: Arc::new(ComposedRouting {
+                    real: crate::bg_routing::DaemonColdRouting::new(
+                        fixture.registry.clone(),
+                        Arc::new(pij_testkit::fakes::FakeSessionStatus::new()),
+                        orchestration,
+                        fixture.queue.clone(),
+                    ),
+                    fake: fixture.routing.clone(),
+                }),
+            },
+            fixture.dir.clone(),
+            "127.0.0.1:1".to_string(),
+        );
+        fixture.source("bg-src", "tok", false, 0, 5).await;
+        fixture
+            .routing
+            .cold
+            .lock()
+            .unwrap()
+            .insert(SeatId::from("owner"), 18_720_000);
+        fixture.fire("bg-src", "tok", &["row 1", "row 2"]).await;
+        service.tick().await.unwrap();
+        assert!(
+            fixture.to("parent").is_empty(),
+            "the legacy seat is never woken"
+        );
+        assert_eq!(fixture.to("real-prime").len(), 1, "the real prime is told");
+        assert!(fixture.routing.telegrams.lock().unwrap().is_empty());
+        let audits = cold_prime_audits(&fixture).await;
+        assert_eq!(audits.len(), 1, "{audits:?}");
+        assert_eq!(audits[0]["msg_id"], "pij-bg:bg-src:batch:1:prime");
     }
 
     /// The cold-wake audits a cold prime's wake records, by msg_id.
