@@ -987,8 +987,8 @@ delivery history on every request (42,915 rows across 120 seats on the live
 fleet). A read that fails to decode leaves the projection where it was.
 
 `deliveries` lists the newest three PRs whose `pij delivered` named this seat
-as the PM, each `{project, pr, merge_commit, addresses, recorded_by,
-recorded_at}`; `[]` when none (plan 196). Every address of each PR is listed, however many.
+as the PM, each `{project, repo, pr, merge_commit, addresses, recorded_by,
+recorded_at}` (`repo` only for a PR in another repository, `owner/name`); `[]` when none (plan 196). Every address of each PR is listed, however many.
 Only `POST /v1/state` reads it, in two bounded indexed reads with no sort: the
 three PRs by stepping down the covering `deliveries_by_pm` index, then each
 PR's addresses through the deliveries primary key. `GET /v1/cards`, which status lines and the PA read often, leaves it `[]`. Human
@@ -2611,15 +2611,33 @@ or a designated prime. A released number is never handed out again.
 `pij delivered <pr>` is the verb the merger runs once after a merge (ruling C23;
 no webhook, hook or poll). It reads the PR with one gh launch
 (`gh pr view <pr> --json number,state,mergeCommit,mergedAt,body,files,url`, with `--repo`
-taken from the checkout's `origin` when it is on github.com) and takes the
+the caller's `--repo <owner/name>`, else taken from the checkout's `origin` when
+it is on github.com) and takes the
 delivered addresses from the body's `Delivers:` lines: full ddocs addresses
 separated by commas or spaces, or `none`. A project whose checkout has no
 `docs/project` folder has no rows to deliver, so there a body with no
 `Delivers:` line is read as `none`, with a note saying so, and the holdings
 still end (F119); a malformed line still refuses, and where `docs/project`
-exists the line is required. It records (project, PR, address,
+exists the line is required. It records (project, repo, PR, address,
 merge commit, recorded by, time, PM) once per address; a re-run records nothing
-new and appends no event. When it records anything it appends one `delivered`
+new and appends no event.
+
+**A PR in another repository needs `--repo`.** The daemon reads PRs from the
+project's recorded checkout, so for a project whose PRs live in a second
+repository (its code repo beside its governance repo), `pij delivered 99` reads
+the checkout's #99. Name the other one: `pij delivered 99 --repo owner/name`.
+The receipt always names the repository it read (`PR owner/name#99 (<sha>)
+delivered …`, and `data.repo`), so a wrong one shows. A delivery's identity
+includes its repository (migration 0053): `repo` is `''` for the project's
+own (every row before 0053, every call without `--repo`, and a `--repo` that
+names the checkout's own `origin`, in any case), else the lowercased
+`owner/name`. So another repository's #99 is never "already recorded" because
+the project's #99 is, and its `delivered_by` reference is `owner/name#99`
+beside the project's own `#99`. A PR in another repository releases **no claim
+and ends no holding** (a brake, not a policy: both are keyed by number alone,
+so ending them could end the project's own #99's; removing the check only
+releases more), and a note says to release by hand. `--repo` that is not one
+plain `owner/name` refuses `E-RS-ARG`. When it records anything it appends one `delivered`
 event whose seat is the PM. The PM is the live holder of the project's
 `pm-<workstream number>` role for the workstreams the step addresses belong to
 (`docs/project/workstreams/NNN-*#steps/...`, or the old `roadmaps` folder), else
@@ -2677,7 +2695,7 @@ registered seat can run them. That is F88's root, owned by PRD 003 req-10
 
 | Refusal | When |
 |---|---|
-| `E-RS-ARG` | a kind that is not lowercase, `release` as a kind, a missing `--for`, a number or PR that does not parse, or a flag the verb does not take |
+| `E-RS-ARG` | a kind that is not lowercase, `release` as a kind, a missing `--for`, a number or PR that does not parse, a `--repo` that is not one plain `owner/name`, or a flag the verb does not take |
 | `E-RS-OWNERSHIP` | release by a seat that is neither the claimer nor the prime |
 | `E-RS-CLAIM-UNKNOWN` | release of a number nobody claimed |
 | `E-RS-CLAIM-RELEASED` | release of a claim already released |

@@ -208,6 +208,7 @@ async fn deliveries_record_once_release_named_claims_and_reach_the_pm_card() {
         .unwrap();
     let record = DeliveryRecord {
         project: "pij".into(),
+        repo: String::new(),
         pr: 130,
         merge_commit: "abc123".into(),
         recorded_by: "pij-prime".into(),
@@ -265,9 +266,25 @@ async fn deliveries_record_once_release_named_claims_and_reach_the_pm_card() {
     let address = "docs/project/prds/001-pij-community.dd.json#requirements/req-20";
     assert_eq!(
         store.delivered_prs("pij", address).await.unwrap(),
-        [130, 131, 132, 133],
+        ["#130", "#131", "#132", "#133"],
         "every PR recorded for the address, oldest first"
     );
+    // Another repository's #130 is another delivery, never "already recorded".
+    let mut elsewhere = record.clone();
+    elsewhere.repo = "o/umx".into();
+    elsewhere.merge_commit = "def456".into();
+    elsewhere.at = 200;
+    elsewhere.releases = vec![("plan".into(), plan.number)];
+    let umx = store.record_delivery_committed(&elsewhere).await.unwrap();
+    assert_eq!(umx.recorded.len(), 2, "{umx:?}");
+    assert!(umx.already.is_empty(), "{umx:?}");
+    assert_eq!(umx.earlier_pm, None, "the project's #130 is not umx's");
+    assert_eq!(
+        store.delivered_prs("pij", address).await.unwrap(),
+        ["#130", "#131", "#132", "#133", "o/umx#130"]
+    );
+    let card = store.deliveries_for_pm("pij-b", 1).await.unwrap();
+    assert_eq!((card[0].repo.as_str(), card[0].pr), ("o/umx", 130));
     assert!(
         store
             .delivered_prs("osk", address)
@@ -290,6 +307,7 @@ async fn the_pm_card_reads_walk_their_indexes_without_sorting_the_history() {
         .bind(3_i64);
     let addresses = sqlx::query(pij_store::claims::DELIVERY_ADDRESSES_SQL)
         .bind("pij")
+        .bind("")
         .bind(143_i64);
     for (query, index) in [
         (step, "COVERING INDEX deliveries_by_pm"),
@@ -329,6 +347,7 @@ async fn a_large_newest_delivery_never_hides_an_address_or_an_older_pr() {
     let (_fresh, store, _) = store().await;
     let delivery = |pr: u64, addresses: usize, at: u64| DeliveryRecord {
         project: "pij".into(),
+        repo: String::new(),
         pr,
         merge_commit: format!("m{pr}"),
         recorded_by: "pij-prime".into(),
@@ -364,6 +383,7 @@ async fn a_later_recording_by_another_seat_names_that_seat_with_its_time() {
     let (_fresh, store, _) = store().await;
     let recording = |address: &str, by: &str, at: u64| DeliveryRecord {
         project: "pij".into(),
+        repo: String::new(),
         pr: 150,
         merge_commit: "m150".into(),
         recorded_by: by.into(),

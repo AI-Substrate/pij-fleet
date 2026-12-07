@@ -25,7 +25,7 @@ use super::identity::{CallerContext, Resolved, resolve_seat};
 use super::{AppState, envelope, system_time_ms};
 use crate::community::Refusal;
 use crate::community::directory::{E_NOT_HELD, HoldingReceipt, Unmatched};
-use crate::community::gh::{E_GH, E_GH_AUTH, E_GH_MISSING, PullRequest};
+use crate::community::gh::{self, E_GH, E_GH_AUTH, E_GH_MISSING, PullRequest};
 
 /// The PR is not merged.
 pub const E_NOT_MERGED: &str = "E-RS-PR-NOT-MERGED";
@@ -44,7 +44,7 @@ pub const E_CLAIM_SCAN: &str = "E-RS-CLAIM-SCAN";
 const CLAIM_FLAGS: [&str; 2] = ["for", "project"];
 const RELEASE_FLAGS: [&str; 2] = ["why", "project"];
 const CLAIMS_FLAGS: [&str; 1] = ["project"];
-const DELIVERED_FLAGS: [&str; 2] = ["pm", "project"];
+const DELIVERED_FLAGS: [&str; 3] = ["pm", "project", "repo"];
 
 /// Kind names that are verbs of `pij claim`, so never claimable.
 const RESERVED_KINDS: [&str; 1] = ["release"];
@@ -326,7 +326,7 @@ async fn delivered(
     caller: &CallerContext,
     args: &[String],
 ) -> Result<Value, Refusal> {
-    let usage = "pij delivered <pr> [--pm <seat>] [--project <slug>]";
+    let usage = "pij delivered <pr> [--repo <owner/name>] [--pm <seat>] [--project <slug>]";
     let call = Arguments::parse(args, &DELIVERED_FLAGS, usage)?;
     let [pr] = call.positions.as_slice() else {
         return Err(Refusal::new("E-RS-ARG", format!("usage: {usage}")));
@@ -336,6 +336,30 @@ async fn delivered(
         .parse()
         .map_err(|_| Refusal::new("E-RS-ARG", format!("{pr:?} is not a PR number")))?;
     let (project, repo) = project_and_repo(state, caller, call.get("project")).await?;
+    let named = match call.get("repo") {
+        Some(text) => Some(gh::owner_name(text.trim()).ok_or_else(|| {
+            Refusal::new(
+                "E-RS-ARG",
+                format!(
+                    "--repo {}: not a GitHub owner/name",
+                    render::fenced(&text, render::FENCE_MAX)
+                ),
+            )
+        })?),
+        None => None,
+    };
+    // The project's own repository is its checkout's origin. A PR in any
+    // other repository is keyed by that repository, so it never reads as a
+    // same-numbered PR of the project's own (the umx/Unimatrix #99 mix-up).
+    let own = gh::github_repo(&repo);
+    let other = named.clone().filter(|named| {
+        !own.as_ref()
+            .is_some_and(|own| own.eq_ignore_ascii_case(named))
+    });
+    let key = other
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
     let flag_pm = match call.get("pm") {
         Some(seat) => Some(live_seat(state, &seat).await?.ok_or_else(|| {
             Refusal::new(
@@ -346,22 +370,37 @@ async fn delivered(
         None => None,
     };
 
-    let gh = std::sync::Arc::clone(&state.services.gh);
+    let pulls = std::sync::Arc::clone(&state.services.gh);
     let read_from = repo.clone();
-    let pull = tokio::task::spawn_blocking(move || gh.view(&read_from, number))
-        .await
-        .map_err(|error| Refusal::new(E_GH, format!("the gh read failed: {error}")))??;
+    let github = named.clone();
+    let pull =
+        tokio::task::spawn_blocking(move || pulls.view(&read_from, github.as_deref(), number))
+            .await
+            .map_err(|error| Refusal::new(E_GH, format!("the gh read failed: {error}")))??;
+    // Every receipt names the repository it read, so a PR can't be taken
+    // for a same-numbered one elsewhere.
+    let read = named
+        .clone()
+        .or(own)
+        .or_else(|| pull.url.as_deref().and_then(repo_of_url));
+    let shown_pr = match &read {
+        Some(read) => format!("{read}#{number}"),
+        None => format!(
+            "#{number} of the checkout at {}",
+            render::caller_text(&repo.display().to_string())
+        ),
+    };
     if !pull.merged() {
         return Err(Refusal::new(
             E_NOT_MERGED,
-            format!("PR #{number} is {}, not merged", pull.state),
+            format!("PR {shown_pr} is {}, not merged", pull.state),
         )
         .with_next("Run `pij delivered` after the merge, once."));
     }
     let merge_commit = pull.merge_commit.clone().ok_or_else(|| {
         Refusal::new(
             E_GH,
-            format!("PR #{number} is merged but gh named no merge commit"),
+            format!("PR {shown_pr} is merged but gh named no merge commit"),
         )
     })?;
     // F119: a project with no docs/project has no rows to deliver, so a
@@ -404,13 +443,20 @@ async fn delivered(
             render::seat(told.as_str())
         ));
     }
-    let releases: Vec<(String, u64)> =
+    // A BRAKE, not a policy: claims and holdings are keyed by number alone,
+    // so a PR in another repository releases none of them (removing this only
+    // releases more, and could end the project's own #N's holdings).
+    let releases: Vec<(String, u64)> = if other.is_some() {
+        Vec::new()
+    } else {
         claims::numbers_in_paths(pull.files.iter().map(String::as_str))
             .into_iter()
-            .collect();
+            .collect()
+    };
 
     let record = DeliveryRecord {
         project: project.clone(),
+        repo: key.clone(),
         pr: number,
         merge_commit: merge_commit.clone(),
         recorded_by: actor.to_string(),
@@ -430,25 +476,33 @@ async fn delivered(
         .await
         .map_err(store_refusal)?;
     // Built after the record, so every PR recorded for a row is in its edit.
-    let edits = edits(state, &project, &repo, &pull, &addresses, &mut notes).await?;
+    let edits = edits(state, &project, &repo, &key, &pull, &addresses, &mut notes).await?;
     let plans: BTreeSet<u64> = claims::numbers_in_paths(pull.files.iter().map(String::as_str))
         .into_iter()
         .filter(|(kind, _)| kind == "plan")
         .map(|(_, number)| number)
         .collect();
     let fixes: BTreeSet<u64> = fixes.into_iter().collect();
-    let ended = end_holdings(
-        state,
-        actor,
-        &project,
-        &repo,
-        &pull,
-        &merge_commit,
-        &plans,
-        &fixes,
-        &mut notes,
-    )
-    .await?;
+    let ended = if other.is_some() {
+        notes.push(format!(
+            "no claim or holding released: PR {shown_pr} is not in {project}'s own repository ({}), and claims and holdings are keyed by number alone; release by hand",
+            render::caller_text(&repo.display().to_string())
+        ));
+        Vec::new()
+    } else {
+        end_holdings(
+            state,
+            actor,
+            &project,
+            &repo,
+            &pull,
+            &merge_commit,
+            &plans,
+            &fixes,
+            &mut notes,
+        )
+        .await?
+    };
 
     // The card a replay names is the one the first record told (review of
     // #131, N001): a replay neither moves nor resends a delivery.
@@ -479,7 +533,7 @@ async fn delivered(
         && told_pm.as_deref() != Some(requested.as_str())
     {
         notes.push(format!(
-            "{} was not told: PR #{number} was already recorded{}, and a replay does not resend it",
+            "{} was not told: PR {shown_pr} was already recorded{}, and a replay does not resend it",
             render::seat(requested.as_str()),
             told_pm
                 .as_deref()
@@ -488,7 +542,7 @@ async fn delivered(
         ));
     }
     let line = format!(
-        "PR #{number} ({}) delivered {} address(es) in {project}: {} new, {} already recorded; {} claim(s) released; {} holding(s) released; {told}",
+        "PR {shown_pr} ({}) delivered {} address(es) in {project}: {} new, {} already recorded; {} claim(s) released; {} holding(s) released; {told}",
         merge_commit.get(..12).unwrap_or(&merge_commit),
         addresses.len(),
         commit.recorded.len(),
@@ -498,6 +552,7 @@ async fn delivered(
     );
     Ok(json!({
         "project": project,
+        "repo": read,
         "pr": number,
         "url": pull.url,
         "merge_commit": merge_commit,
@@ -515,6 +570,14 @@ async fn delivered(
         "notes": notes,
         "line": line,
     }))
+}
+
+/// `owner/name` of a `https://github.com/<owner>/<name>/pull/<n>` URL.
+fn repo_of_url(url: &str) -> Option<String> {
+    let path = url.strip_prefix("https://github.com/")?;
+    let mut parts = path.splitn(3, '/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    gh::owner_name(&format!("{owner}/{name}"))
 }
 
 /// End the holdings PR `number` finished (plan 215, F70): `reviewer`,
@@ -699,6 +762,7 @@ async fn edits(
     state: &AppState,
     project: &str,
     repo: &Path,
+    key: &str,
     pull: &PullRequest,
     addresses: &[Address],
     notes: &mut Vec<String>,
@@ -739,8 +803,9 @@ async fn edits(
                     .delivered_prs(project, &address.to_string())
                     .await
                     .map_err(store_refusal)?;
-                if !prs.contains(&pull.number) {
-                    prs.push(pull.number);
+                let this = pij_store::claims::pr_reference(key, pull.number);
+                if !prs.contains(&this) {
+                    prs.push(this);
                 }
                 match claims::delivered_by(&existing, &prs) {
                     Some(value) => edits.push(Edit::set(address, "delivered_by", value)),

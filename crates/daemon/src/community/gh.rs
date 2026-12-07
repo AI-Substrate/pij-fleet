@@ -58,11 +58,12 @@ impl PullRequest {
 
 /// Read one pull request. Blocking: call from `spawn_blocking`.
 pub trait PullRequests: Send + Sync {
-    /// The PR `number` of the repository checked out at `repo`.
+    /// The PR `number` of GitHub repository `github` (`owner/name`), else of
+    /// the repository checked out at `repo`.
     ///
     /// # Errors
     /// [`E_GH_MISSING`], [`E_GH_AUTH`] or [`E_GH`], each with its next step.
-    fn view(&self, repo: &Path, number: u64) -> Result<PullRequest, Refusal>;
+    fn view(&self, repo: &Path, github: Option<&str>, number: u64) -> Result<PullRequest, Refusal>;
 
     /// The gh launched, for ping and `just doctor`; `None` when there is none.
     fn path(&self) -> Option<&Path> {
@@ -106,16 +107,17 @@ impl PullRequests for Gh {
         }
     }
 
-    fn view(&self, repo: &Path, number: u64) -> Result<PullRequest, Refusal> {
+    fn view(&self, repo: &Path, github: Option<&str>, number: u64) -> Result<PullRequest, Refusal> {
         let program = match self {
             Self::Found(path) => path,
             Self::Missing(reason) => {
                 return Err(Refusal::new(E_GH_MISSING, reason.clone()).with_next(INSTALL_STEP));
             }
         };
-        // `--repo` read from the checkout's own config, so gh has no reason to
-        // launch git; without it gh finds the repository from `repo`.
-        let named = github_repo(repo);
+        // `--repo` as the caller named it, else read from the checkout's own
+        // config, so gh has no reason to launch git; without either gh finds
+        // the repository from `repo`.
+        let named = github.map(str::to_string).or_else(|| github_repo(repo));
         pij_core::spawns::record("gh.delivered");
         let output = pij_core::program::launch(program, |gh| {
             let mut command = Command::new(gh);
@@ -199,7 +201,7 @@ pub fn parse(stdout: &[u8]) -> Result<PullRequest, Refusal> {
 
 /// `owner/name` of the checkout's `origin` on github.com, read in-process
 /// from its git config; `None` when there is no such remote.
-fn github_repo(repo: &Path) -> Option<String> {
+pub fn github_repo(repo: &Path) -> Option<String> {
     let config = std::fs::read_to_string(super::root::common_dir(repo)?.join("config")).ok()?;
     origin_on_github(&config)
 }
@@ -225,17 +227,21 @@ fn origin_on_github(config: &str) -> Option<String> {
             .strip_prefix("git@github.com:")
             .or_else(|| url.strip_prefix("ssh://git@github.com/"))
             .or_else(|| url.strip_prefix("https://github.com/"))?;
-        let path = path.trim_end_matches('/').trim_end_matches(".git");
-        let (owner, name) = path.split_once('/')?;
-        let plain = |part: &str| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        };
-        return (plain(owner) && plain(name)).then(|| format!("{owner}/{name}"));
+        return owner_name(path.trim_end_matches('/').trim_end_matches(".git"));
     }
     None
+}
+
+/// `text` as a GitHub `owner/name` when it is exactly one, plain.
+pub fn owner_name(text: &str) -> Option<String> {
+    let (owner, name) = text.split_once('/')?;
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    (plain(owner) && plain(name)).then(|| format!("{owner}/{name}"))
 }
 
 #[cfg(test)]
@@ -276,7 +282,7 @@ mod tests {
             none,
             Gh::Missing("gh is not on the daemon's PATH and PIJ_GH is unset".into())
         );
-        let refusal = none.view(&root, 1).expect_err("no gh");
+        let refusal = none.view(&root, None, 1).expect_err("no gh");
         assert_eq!(refusal.code, E_GH_MISSING);
         assert_eq!(refusal.next.as_deref(), Some(INSTALL_STEP));
         let _ = std::fs::remove_dir_all(root);
@@ -292,17 +298,36 @@ mod tests {
             "gh",
             "#!/bin/sh\necho '{\"number\":7,\"state\":\"MERGED\",\"mergeCommit\":{\"oid\":\"abc\"},\"mergedAt\":\"2026-11-07T12:00:00Z\",\"body\":\"b\",\"files\":[{\"path\":\"a/b.rs\"}],\"url\":\"u\"}'\n",
         );
-        let pr = Gh::Found(ok).view(&root, 7).expect("a fake gh answers");
+        let pr = Gh::Found(ok)
+            .view(&root, None, 7)
+            .expect("a fake gh answers");
         assert!(pr.merged());
         assert_eq!(pr.merge_commit.as_deref(), Some("abc"));
         assert_eq!(pr.merged_at.as_deref(), Some("2026-11-07T12:00:00Z"));
         assert_eq!(pr.files, ["a/b.rs"]);
+        // A named repository is the one gh reads, whatever the checkout is.
+        let args = root.join("args");
+        let named = tool(
+            &root.join("named"),
+            "gh",
+            &format!(
+                "#!/bin/sh\necho \"$@\" > '{}'\necho '{{\"number\":7,\"state\":\"OPEN\",\"body\":\"\",\"files\":[]}}'\n",
+                args.display()
+            ),
+        );
+        Gh::Found(named)
+            .view(&root, Some("o/umx"), 7)
+            .expect("a fake gh answers");
+        let said = std::fs::read_to_string(&args).unwrap();
+        assert!(said.trim_end().ends_with("--repo o/umx"), "{said}");
         let auth = tool(
             &root.join("auth"),
             "gh",
             "#!/bin/sh\necho 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 4\n",
         );
-        let refusal = Gh::Found(auth).view(&root, 7).expect_err("not signed in");
+        let refusal = Gh::Found(auth)
+            .view(&root, None, 7)
+            .expect_err("not signed in");
         assert_eq!(refusal.code, E_GH_AUTH);
         assert_eq!(refusal.next.as_deref(), Some(AUTH_STEP));
         let gone = tool(
@@ -311,7 +336,10 @@ mod tests {
             "#!/bin/sh\necho 'GraphQL: Could not resolve to a PullRequest' >&2\nexit 1\n",
         );
         assert_eq!(
-            Gh::Found(gone).view(&root, 7).expect_err("no PR").code,
+            Gh::Found(gone)
+                .view(&root, None, 7)
+                .expect_err("no PR")
+                .code,
             E_GH
         );
         let _ = std::fs::remove_dir_all(root);

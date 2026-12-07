@@ -27,21 +27,28 @@ const PRD: &str = "docs/project/prds/001-demo.dd.json";
 const ROADMAP: &str = "docs/project/roadmaps/001-demo.dd.json";
 const WORKSTREAM: &str = "docs/project/workstreams/001-demo.dd.json";
 
-/// Answers from a fixed set of PRs and counts its calls.
+/// Answers from a fixed set of PRs and counts its calls. `elsewhere` holds
+/// PRs of other repositories, by `owner/name` and number; a repository it
+/// doesn't hold is the checkout's own.
 #[derive(Default)]
 struct FakeGh {
     prs: HashMap<u64, PullRequest>,
+    elsewhere: HashMap<(String, u64), PullRequest>,
     calls: AtomicUsize,
 }
 
 impl PullRequests for FakeGh {
-    fn view(&self, _: &Path, number: u64) -> Result<PullRequest, Refusal> {
+    fn view(&self, _: &Path, github: Option<&str>, number: u64) -> Result<PullRequest, Refusal> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.prs.get(&number).cloned().ok_or_else(|| Refusal {
-            code: pij_daemon::community::gh::E_GH,
-            message: format!("no PR {number}"),
-            next: None,
-        })
+        github
+            .and_then(|github| self.elsewhere.get(&(github.to_ascii_lowercase(), number)))
+            .or_else(|| self.prs.get(&number))
+            .cloned()
+            .ok_or_else(|| Refusal {
+                code: pij_daemon::community::gh::E_GH,
+                message: format!("no PR {number}"),
+                next: None,
+            })
     }
 }
 
@@ -140,6 +147,14 @@ fn checkout(name: &str) -> PathBuf {
 }
 
 async fn rig(name: &str, prs: Vec<(u64, PullRequest)>) -> Rig {
+    rig_elsewhere(name, prs, Vec::new()).await
+}
+
+async fn rig_elsewhere(
+    name: &str,
+    prs: Vec<(u64, PullRequest)>,
+    elsewhere: Vec<(&str, (u64, PullRequest))>,
+) -> Rig {
     let main = checkout(name);
     let fresh = FreshStore::new();
     let config = Config {
@@ -158,6 +173,10 @@ async fn rig(name: &str, prs: Vec<(u64, PullRequest)>) -> Rig {
         .expect("services");
     let gh = Arc::new(FakeGh {
         prs: prs.into_iter().collect(),
+        elsewhere: elsewhere
+            .into_iter()
+            .map(|(repo, (number, pull))| ((repo.to_string(), number), pull))
+            .collect(),
         ..FakeGh::default()
     });
     services.gh = gh.clone();
@@ -425,6 +444,156 @@ async fn delivered_records_once_prints_edits_and_posts_on_the_pm_card() {
         git(&rig.main, &["status", "--porcelain"]),
         "",
         "no project file changed"
+    );
+}
+
+/// A project whose PRs live in two repositories: `pij delivered 99 --repo
+/// o/umx` records umx's #99, never reports the project's own #99 as "already
+/// recorded", names the repository it read, and releases nothing keyed by
+/// number alone.
+#[tokio::test]
+async fn delivered_keys_a_pr_by_its_repository_so_same_numbers_never_mix() {
+    let mut umx = pr(99, "MERGED", &body(), &FILES).1;
+    umx.merge_commit = Some(format!("{:f>40}", 99));
+    umx.url = Some("https://github.com/o/umx/pull/99".into());
+    let rig = rig_elsewhere(
+        "pij-delivered-two-repos",
+        vec![pr(99, "MERGED", &body(), &FILES)],
+        vec![("o/umx", (99, umx))],
+    )
+    .await;
+    git(
+        &rig.main,
+        &["remote", "add", "origin", "https://github.com/o/main.git"],
+    );
+    let migration = rig
+        .call(
+            CODER,
+            "/v1/claim",
+            &["claim", "migration", "--for", "claims"],
+        )
+        .await;
+    assert_eq!(migration["data"]["formatted"], "0033", "{migration}");
+
+    let other = rig
+        .call(
+            OTHER,
+            "/v1/delivered",
+            &["delivered", "99", "--repo", "o/umx", "--pm", PM.0],
+        )
+        .await;
+    assert_eq!(other["ok"], true, "{other}");
+    let data = &other["data"];
+    assert_eq!(data["repo"], "o/umx");
+    assert_eq!(data["merge_commit"], format!("{:f>40}", 99));
+    assert_eq!(data["recorded"].as_array().unwrap().len(), 3, "{other}");
+    assert_eq!(data["already"], json!([]), "the project's #99 is not umx's");
+    let line = data["line"].as_str().unwrap();
+    assert!(line.starts_with("PR o/umx#99 (ffffffffffff)"), "{line}");
+    assert!(line.contains("3 new, 0 already recorded"), "{line}");
+    assert_eq!(
+        data["released"],
+        json!([]),
+        "claims are keyed by number alone"
+    );
+    let claims = rig.call(CODER, "/v1/claims", &["claims", "--open"]).await;
+    assert_eq!(claims["data"]["open"], 1, "{claims}");
+    assert!(
+        data["notes"].as_array().unwrap().iter().any(|note| note
+            .as_str()
+            .unwrap()
+            .starts_with("no claim or holding released")),
+        "{other}"
+    );
+    assert!(
+        data["edits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edit| edit["command"]
+                == format!("ddocs set '{PRD}#requirements/req-21/delivered_by' 'o/umx#99'")),
+        "{other}"
+    );
+
+    let own = rig
+        .call(OTHER, "/v1/delivered", &["delivered", "99", "--pm", PM.0])
+        .await;
+    assert_eq!(own["ok"], true, "{own}");
+    assert_eq!(
+        own["data"]["recorded"].as_array().unwrap().len(),
+        3,
+        "{own}"
+    );
+    assert_eq!(own["data"]["repo"], "o/main");
+    assert!(
+        own["data"]["line"]
+            .as_str()
+            .unwrap()
+            .starts_with("PR o/main#99 ("),
+        "{own}"
+    );
+    assert_eq!(
+        own["data"]["already"],
+        json!([]),
+        "umx's #99 is not the project's"
+    );
+    assert_eq!(
+        own["data"]["released"][0]["release_reason"],
+        "delivered #99"
+    );
+    let req21 = own["data"]["edits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edit| {
+            edit["address"]
+                .as_str()
+                .unwrap()
+                .ends_with("req-21/delivered_by")
+        })
+        .map(|edit| edit["value"].as_str().unwrap().to_string())
+        .unwrap();
+    assert!(
+        req21.contains("o/umx#99") && req21.split(", ").any(|pr| pr == "#99"),
+        "{req21}"
+    );
+
+    for (argv, repo) in [
+        (vec!["delivered", "99", "--repo", "O/UMX"], "O/UMX"),
+        (vec!["delivered", "99", "--repo", "O/Main"], "O/Main"),
+        (vec!["delivered", "99"], "o/main"),
+    ] {
+        let again = rig.call(OTHER, "/v1/delivered", &argv).await;
+        assert_eq!(again["data"]["recorded"], json!([]), "{argv:?}: {again}");
+        assert_eq!(again["data"]["already"].as_array().unwrap().len(), 3);
+        assert_eq!(again["data"]["repo"], repo, "{argv:?}");
+    }
+    let bad = rig
+        .call(
+            OTHER,
+            "/v1/delivered",
+            &["delivered", "99", "--repo", "umx"],
+        )
+        .await;
+    assert_eq!(bad["details"]["code"], "E-RS-ARG", "{bad}");
+
+    let card = rig.card(PM.0).await;
+    let mut shown: Vec<(String, u64)> = card["data"]["deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| {
+            (
+                note["repo"].as_str().unwrap_or_default().to_string(),
+                note["pr"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    shown.sort();
+    assert_eq!(
+        shown,
+        [(String::new(), 99), ("o/umx".to_string(), 99)],
+        "{card}"
     );
 }
 

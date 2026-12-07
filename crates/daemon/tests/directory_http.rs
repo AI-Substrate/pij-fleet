@@ -8304,6 +8304,7 @@ impl pij_daemon::community::gh::PullRequests for MergedGh {
     fn view(
         &self,
         _: &Path,
+        _: Option<&str>,
         number: u64,
     ) -> Result<pij_daemon::community::gh::PullRequest, Refusal> {
         Ok(pij_daemon::community::gh::PullRequest {

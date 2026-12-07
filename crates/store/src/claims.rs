@@ -32,16 +32,22 @@ pub const CARD_DELIVERIES: u32 = 3;
 /// The caller steps `?2` down until it has [`CARD_DELIVERIES`] PRs, so the walk
 /// is bounded by those PRs' rows, never the PM's history (performance review
 /// of #131).
-pub const PM_DELIVERY_STEP_SQL: &str = "SELECT DISTINCT project, pr, recorded_at FROM deliveries \
+pub const PM_DELIVERY_STEP_SQL: &str = "SELECT DISTINCT project, repo, pr, recorded_at FROM deliveries \
      WHERE pm = ?1 AND recorded_at = (SELECT recorded_at FROM deliveries \
      WHERE pm = ?1 AND recorded_at < ?2 ORDER BY recorded_at DESC LIMIT 1) \
-     ORDER BY project, pr LIMIT ?3";
+     ORDER BY project, repo, pr LIMIT ?3";
 
 /// The card's second read: every address one PR delivered, through the
-/// primary key `(project, pr, address)` in key order (no sort). Each row's
-/// `recorded_at` lets the card name the recorder of its newest recording.
+/// primary key `(project, repo, pr, address)` in key order (no sort). Each
+/// row's `recorded_at` lets the card name the recorder of its newest recording.
 pub const DELIVERY_ADDRESSES_SQL: &str = "SELECT address, merge_commit, recorded_by, recorded_at FROM deliveries \
-     WHERE project = ?1 AND pr = ?2 ORDER BY address";
+     WHERE project = ?1 AND repo = ?2 AND pr = ?3 ORDER BY address";
+
+/// A PR as a `delivered_by` cell and a PM's card name it: `#99` in the
+/// project's own repository (`repo` empty), else `owner/name#99`.
+pub fn pr_reference(repo: &str, pr: u64) -> String {
+    format!("{repo}#{pr}")
+}
 
 /// One number handed out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -95,6 +101,10 @@ pub enum ReleaseOutcome {
 pub struct DeliveryRecord {
     /// The project slug.
     pub project: String,
+    /// The PR's GitHub `owner/name`, lowercased; empty for the project's own
+    /// repository. Part of the delivery's identity: two repositories' PRs
+    /// that share a number are two deliveries.
+    pub repo: String,
     /// The PR number.
     pub pr: u64,
     /// The merge commit.
@@ -132,6 +142,9 @@ pub struct DeliveryCommit {
 pub struct DeliveryNote {
     /// The project slug.
     pub project: String,
+    /// The PR's GitHub `owner/name`; empty for the project's own repository.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo: String,
     /// The PR number.
     pub pr: u64,
     /// The merge commit.
@@ -296,7 +309,7 @@ impl SqliteOrchestration {
         rows.iter().map(claim).collect()
     }
 
-    /// Record a delivery, idempotently by (project, PR, address), release the
+    /// Record a delivery, idempotently by (project, repo, PR, address), release the
     /// named open claims, and append one `delivered` event (seat = the PM)
     /// when anything new was recorded. Hold the bus's publication boundary
     /// around this call and broadcast the returned events.
@@ -313,9 +326,10 @@ impl SqliteOrchestration {
             let mut tx = begin_write(&pool).await?;
             let mut commit = DeliveryCommit {
                 earlier_pm: sqlx::query_scalar(
-                    "SELECT pm FROM deliveries WHERE project = ?1 AND pr = ?2 AND pm IS NOT NULL LIMIT 1",
+                    "SELECT pm FROM deliveries WHERE project = ?1 AND repo = ?2 AND pr = ?3 AND pm IS NOT NULL LIMIT 1",
                 )
                 .bind(&record.project)
+                .bind(&record.repo)
                 .bind(pr)
                 .fetch_optional(&mut *tx)
                 .await
@@ -324,10 +338,11 @@ impl SqliteOrchestration {
             };
             for address in &record.addresses {
                 let done = sqlx::query(
-                    "INSERT INTO deliveries (project, pr, address, merge_commit, recorded_by, recorded_at, pm) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+                    "INSERT INTO deliveries (project, repo, pr, address, merge_commit, recorded_by, recorded_at, pm) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING",
                 )
                 .bind(&record.project)
+                .bind(&record.repo)
                 .bind(pr)
                 .bind(address)
                 .bind(&record.merge_commit)
@@ -343,7 +358,7 @@ impl SqliteOrchestration {
                     commit.already.push(address.clone());
                 }
             }
-            let reason = format!("delivered #{}", record.pr);
+            let reason = format!("delivered {}", pr_reference(&record.repo, record.pr));
             for (kind, number) in &record.releases {
                 let number = sql_i64(*number, "number")?;
                 let row = sqlx::query(&format!(
@@ -374,6 +389,7 @@ impl SqliteOrchestration {
                     seat: record.pm.as_deref().map(SeatId::from),
                     payload: json!({
                         "project": record.project,
+                        "repo": record.repo,
                         "pr": record.pr,
                         "merge_commit": record.merge_commit,
                         "addresses": commit.recorded,
@@ -394,20 +410,23 @@ impl SqliteOrchestration {
         .await
     }
 
-    /// Every PR recorded as delivering `address` in `project`, oldest first.
-    /// One read on `deliveries_by_address`.
-    pub async fn delivered_prs(&self, project: &str, address: &str) -> Result<Vec<u64>> {
+    /// Every PR recorded as delivering `address` in `project`, oldest first,
+    /// each as [`pr_reference`] names it. One read on `deliveries_by_address`.
+    pub async fn delivered_prs(&self, project: &str, address: &str) -> Result<Vec<String>> {
         require_current_schema(&self.pool).await?;
-        let prs: Vec<i64> = sqlx::query_scalar(
-            "SELECT pr FROM deliveries WHERE project = ?1 AND address = ?2 \
-             ORDER BY recorded_at, pr",
+        let prs: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT repo, pr FROM deliveries WHERE project = ?1 AND address = ?2 \
+             ORDER BY recorded_at, repo, pr",
         )
         .bind(project)
         .bind(address)
         .fetch_all(&self.pool)
         .await
         .map_err(adapter_error)?;
-        Ok(prs.into_iter().map(|pr| pr as u64).collect())
+        Ok(prs
+            .into_iter()
+            .map(|(repo, pr)| pr_reference(&repo, pr as u64))
+            .collect())
     }
 
     /// The newest `limit` PRs whose delivery told `pm`, each with every
@@ -418,7 +437,7 @@ impl SqliteOrchestration {
     pub async fn deliveries_for_pm(&self, pm: &str, limit: u32) -> Result<Vec<DeliveryNote>> {
         require_current_schema(&self.pool).await?;
         let mut tx = self.pool.begin().await.map_err(adapter_error)?;
-        let mut prs: Vec<(String, i64, i64)> = Vec::new();
+        let mut prs: Vec<(String, String, i64, i64)> = Vec::new();
         let mut before = i64::MAX;
         while prs.len() < limit as usize {
             let rows = sqlx::query(PM_DELIVERY_STEP_SQL)
@@ -432,19 +451,23 @@ impl SqliteOrchestration {
             before = first.try_get("recorded_at").map_err(adapter_error)?;
             for row in &rows {
                 let project: String = row.try_get("project").map_err(adapter_error)?;
+                let repo: String = row.try_get("repo").map_err(adapter_error)?;
                 let pr: i64 = row.try_get("pr").map_err(adapter_error)?;
                 // A retry that added addresses later records the same PR again.
                 if prs.len() < limit as usize
-                    && !prs.iter().any(|(p, n, _)| *p == project && *n == pr)
+                    && !prs
+                        .iter()
+                        .any(|(p, r, n, _)| *p == project && *r == repo && *n == pr)
                 {
-                    prs.push((project, pr, before));
+                    prs.push((project, repo, pr, before));
                 }
             }
         }
         let mut notes = Vec::with_capacity(prs.len());
-        for (project, pr, recorded_at) in prs {
+        for (project, repo, pr, recorded_at) in prs {
             let rows = sqlx::query(DELIVERY_ADDRESSES_SQL)
                 .bind(&project)
+                .bind(&repo)
                 .bind(pr)
                 .fetch_all(&mut *tx)
                 .await
@@ -468,6 +491,7 @@ impl SqliteOrchestration {
                     .collect::<std::result::Result<_, _>>()
                     .map_err(adapter_error)?,
                 project,
+                repo,
                 pr: pr as u64,
                 recorded_at: recorded_at as u64,
             });

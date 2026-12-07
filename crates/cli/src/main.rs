@@ -4778,8 +4778,9 @@ fn render_state(envelope: &Envelope<pij_daemon::http::StateCard>, json: bool) ->
         for note in &card.deliveries {
             let _ = write!(
                 output,
-                "\ndelivered: {} #{} ({}) by {}: {}",
+                "\ndelivered: {} {}#{} ({}) by {}: {}",
                 pij_core::render::project(&note.project),
+                pij_core::render::line(&note.repo),
                 note.pr,
                 pij_core::render::head(note.merge_commit.get(..12).unwrap_or(&note.merge_commit)),
                 pij_core::render::seat(&note.recorded_by),
