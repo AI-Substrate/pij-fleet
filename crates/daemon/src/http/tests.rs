@@ -8455,6 +8455,22 @@ async fn cold_daemon(
     Arc<FakeQueue>,
     Arc<FakeSpine>,
 ) {
+    let (addr, server, queue, spine, _) = cold_daemon_with_store(state, source).await;
+    (addr, server, queue, spine)
+}
+
+/// [`cold_daemon`], plus the governance store its guard reads prime
+/// designations from.
+async fn cold_daemon_with_store(
+    state: pij_core::model::SystemState,
+    source: pij_testkit::fakes::FakeSessionStatus,
+) -> (
+    SocketAddr,
+    tokio::task::JoinHandle<()>,
+    Arc<FakeQueue>,
+    Arc<FakeSpine>,
+    pij_store::SqliteOrchestration,
+) {
     let queue = Arc::new(FakeQueue::new(1_024).expect("valid fake queue policy"));
     let spine = Arc::new(FakeSpine::new());
     let mut services = test_services(
@@ -8468,12 +8484,13 @@ async fn cold_daemon(
     )
     .await;
     services.session_status = Arc::new(source);
+    let store = services.directory.store().clone();
     let (addr, server) = spawn(router_with_config(
         services,
         config("key", &[("laptop", COLD_PEER_KEY)]),
     ))
     .await;
-    (addr, server, queue, spine)
+    (addr, server, queue, spine, store)
 }
 
 /// The key the cold daemon's paired `laptop` presents.
@@ -8827,6 +8844,137 @@ async fn a_forwarded_force_is_audited_on_the_receiver_naming_the_machine() {
     assert_eq!(payload["from_machine"], "laptop");
     assert_eq!(payload["reason"], "prod is down");
     assert_eq!(payload["from"], "pij-sender");
+    server.abort();
+}
+
+/// Jordan's ruling (2026-12-07): a designated prime is never refused for being
+/// cold, whatever project the sender is in and however the send arrives. The
+/// wake is still audited and labelled `cold`. Only the designation counts, and
+/// once it ends the same seat is refused again.
+#[tokio::test]
+async fn a_cold_designated_prime_is_never_refused() {
+    use pij_core::orchestration::{PrimeDesignation, PrimeState, Project, ProjectUpdate};
+    let source =
+        pij_testkit::fakes::FakeSessionStatus::new().with_reply(COLD_SESSION, cold_status());
+    let (addr, server, queue, spine, store) =
+        cold_daemon_with_store(pij_core::model::SystemState::Idle, source).await;
+    let project = |slug: &str, prime: &str| Project {
+        slug: slug.to_string(),
+        description: None,
+        repo: None,
+        plan_path: None,
+        prime_id: Some(prime.into()),
+        created_by: "pij-sender".into(),
+        created_at: 1,
+    };
+    // The sender is the prime of its own project; the recipient is not, yet.
+    assert!(
+        store
+            .create_project(&project("home", "pij-sender"))
+            .await
+            .unwrap()
+    );
+    let refused = |reply: &serde_json::Value| {
+        reply["meta"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("E-RS-COLD-WAKE"))
+    };
+    let (status, reply) =
+        post_json(addr, "/v1/send", cold_send("m-pre", serde_json::json!({}))).await;
+    assert!(status == 400 && refused(&reply), "not yet a prime: {reply}");
+
+    // The recipient becomes another project's prime: a normal send, a shim
+    // send and a forwarded send all go through without --force.
+    assert!(
+        store
+            .create_project(&project("other", "pij-cold"))
+            .await
+            .unwrap()
+    );
+    let (status, reply) = post_json(
+        addr,
+        "/v1/send",
+        cold_send("m-prime", serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["data"]["cold_check"], "cold", "{reply}");
+    let (status, reply) = post_json(
+        addr,
+        "/v1/shim/send",
+        serde_json::json!({"argv": ["send", "pij-cold", "wake up"], "caller": {"PIJ_SESSION_ID": "pij-sender"}}),
+    )
+    .await;
+    assert_eq!(status, 200, "{reply}");
+    let (status, reply) = post_json_as(
+        addr,
+        "/v1/send",
+        cold_send("m-prime-fwd", serde_json::json!({})),
+        COLD_PEER_KEY,
+    )
+    .await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(queue.live_len(), 3);
+    let audits: Vec<serde_json::Value> = spine
+        .tail(None, Seq(0))
+        .await
+        .expect("spine")
+        .into_iter()
+        .filter(|event| event.kind == pij_core::cold_wake::COLD_WAKE_FORCED_KIND)
+        .map(|event| serde_json::from_str(&event.payload).expect("payload"))
+        .collect();
+    assert_eq!(audits.len(), 3, "every prime wake is audited: {audits:?}");
+    assert!(
+        audits
+            .iter()
+            .all(|audit| audit["reason"] == "recipient is a prime"
+                && audit["context_tokens"] == 720_000),
+        "{audits:?}"
+    );
+    assert_eq!(audits[0]["msg_id"], "m-prime");
+    assert_eq!(audits[2]["from_machine"], "laptop");
+
+    // The project designation ends: refused again.
+    let cleared = ProjectUpdate {
+        prime_id: Some(None),
+        ..ProjectUpdate::default()
+    };
+    store.update_project("other", &cleared).await.unwrap();
+    let (status, reply) = post_json(
+        addr,
+        "/v1/send",
+        cold_send("m-retired", serde_json::json!({})),
+    )
+    .await;
+    assert!(
+        status == 400 && refused(&reply),
+        "no longer a prime: {reply}"
+    );
+
+    // The machine's designation counts while current, and not once retired.
+    let designation = PrimeDesignation {
+        seat: "pij-cold".into(),
+        designated_by: "pij-sender".into(),
+        designated_at: 1,
+        state: PrimeState::Current,
+    };
+    store.designate_prime(&designation).await.unwrap();
+    let (status, reply) = post_json(
+        addr,
+        "/v1/send",
+        cold_send("m-machine", serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, 200, "{reply}");
+    store.retire_prime(&"pij-cold".into()).await.unwrap();
+    let (status, reply) = post_json(
+        addr,
+        "/v1/send",
+        cold_send("m-machine-retired", serde_json::json!({})),
+    )
+    .await;
+    assert!(status == 400 && refused(&reply), "retired: {reply}");
+    assert_eq!(queue.live_len(), 4, "refusals sent nothing");
     server.abort();
 }
 

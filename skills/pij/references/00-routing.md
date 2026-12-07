@@ -36,7 +36,7 @@ For the remaining modes, detect once per run: callable in-process `pij_spawn` �
 | spawn | `pij_spawn({harness:"omp", …})` for an OMP child; another child needs its own explicit harness | `pij_spawn({harness:"pi", …})` for a Pi child, subject to daemon retirement policy | `pij-rs spawn --harness <h> --cwd <absolute-path> --parent <id> [--role <pm\|worker\|pa>] [--name <window>] …` (a worktree seat gets its worktree as `--cwd`, never main; only Pi refuses a linked worktree: [peer route](./routes/peer.md#spawn-and-revive-native-grammar-not-shim-fallback)) | no tmux launch without an available tmux context |
 | message | `pij_send({to, message})` | `pij_send({to, message})` | `pij send <id> '<text>'` (native `pij-rs send --to <id> --body '<text>'`; another machine: `--to <id>@<machine>`, [federation](../../../docs/how/pij-federation.md)) | `pij send <id> '<text>' --json` from the same native host/session |
 | FYI (recipient has nothing to do; held, wakes no one) | `pij_send({to, message, fyi:true})` | `pij_send({to, message, fyi:true})` | `pij send <id> --fyi '<text>'` | `pij send <id> --fyi '<text>' --json` |
-| wake a cold seat (`E-RS-COLD-WAKE` refused it; worth the price) | `pij_send({to, message, force:true, reason})` | `pij_send({to, message, force:true, reason})` | `pij send <id> --force --reason '<why>' '<text>'` | same flags; audited as `send.cold-wake-forced` |
+| wake a cold seat (`E-RS-COLD-WAKE` refused it; worth the price; a designated prime never refuses) | `pij_send({to, message, force:true, reason})` | `pij_send({to, message, force:true, reason})` | `pij send <id> --force --reason '<why>' '<text>'` | same flags; audited as `send.cold-wake-forced` |
 | receive | automatic OMP in-process injected turn | automatic Pi in-process injected turn | automatic daemon-injected turn | `pij inbox --wait [ms] [--json]`; never a competing extension receiver |
 | compact peer | `pij_send({to, command:"compact"})` | `pij_send({to, command:"compact"})` | `pij send <id> --command compact` | same structured command, subject to target support |
 | peek | OMP transcript or owner-scoped tmux capture | Pi transcript or owner-scoped tmux capture | host transcript or owner-scoped tmux capture | supported host transcript only; shim tail refuses |
@@ -68,7 +68,7 @@ not an unwrapped `messages` object. The CLI prints before acknowledging; claim
 acceptance is not model completion. Native-extension-owned OMP, Pi and Copilot seats
 keep their automatic receiver and must not start this pull consumer.
 
-The cold-wake guard ([contract](../../../docs/how/pij-rs-api.md#cold-wake-guard-plan-157-phase-2)) refuses a waking send to a cold seat and sends nothing; it never guards FYIs or controls (`command`), so a compact to a cold seat is not refused.
+The cold-wake guard ([contract](../../../docs/how/pij-rs-api.md#cold-wake-guard-plan-157-phase-2)) refuses a waking send to a cold seat and sends nothing, except to a designated prime, which is always woken (audited); it never guards FYIs or controls (`command`), so a compact to a cold seat is not refused.
 
 Model names and permission/launch behavior belong to the selected native harness and installed rs source, not legacy spawn defaults.
 

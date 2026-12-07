@@ -31,10 +31,11 @@ const SEND_USAGE = `pij send <id> <text> [--json]
     FYI examples: "merged #452, nothing needed from you"; "heads-up: main moved, rebase when
     you next touch it"; progress notes nobody is waiting on.
   A cold recipient (large context, idle over an hour, not working) refuses a waking send
-    with E-RS-COLD-WAKE and the price; nothing is sent. If the recipient has nothing to do
+    with E-RS-COLD-WAKE and the price; nothing is sent. A designated prime is never
+    refused: the wake goes through with cold-check: cold and is audited. If the recipient has nothing to do
     with it, resend with --fyi; if they have to act, add --force --reason "<why>" when the
     wake is worth that price (audited on the spine), or let their parent decide.
-  The receipt shows cold-check: clear | busy | forced | warn: <why> | unknown: <why> (warn and unknown allow the send).
+  The receipt shows cold-check: clear | busy | forced | cold | warn: <why> | unknown: <why> (warn and unknown allow the send).
   --body-file reads literal UTF-8 text from a path or stdin, without shell evaluation.
   Backticks and $(...) substitute in YOUR shell before pij starts: quoted relay text is UNSAFE.
   Use a file or a quoted heredoc: pij send <id> --body-file - <<'PIJ'
