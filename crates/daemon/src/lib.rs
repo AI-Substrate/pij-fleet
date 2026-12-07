@@ -797,7 +797,6 @@ pub async fn build_services(config: &Config, pane_signal_dir: &Path) -> Result<S
     let bg_routing = Arc::new(bg_routing::DaemonColdRouting::new(
         Arc::clone(&registry),
         Arc::clone(&session_status),
-        Arc::clone(&roles),
         pij_store::SqliteOrchestration::new(spine_pool.clone()),
         Arc::clone(&queue),
     ));

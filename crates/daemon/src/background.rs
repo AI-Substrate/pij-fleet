@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use pij_core::BG_ACTOR;
 use pij_core::background::{BackgroundJob, BackgroundKind, BackgroundState, EventStats};
-use pij_core::cold_wake::ColdCheck;
+use pij_core::cold_wake::{COLD_WAKE_FORCED_KIND, ColdCheck};
 use pij_core::error::{PijError, Result};
 use pij_core::model::{DeliveryOutcome, Event, Msg, ProcIdentity, SeatDescriptor, SeatId};
 use pij_core::ports::{LivenessPort, Registry};
@@ -24,6 +24,7 @@ use tokio::sync::Mutex;
 
 use crate::delivery::DeliveryService;
 use crate::events::EventBus;
+use crate::http::cold_wake::PRIME_REASON;
 use crate::lifecycle::RepeatedFailureLog;
 
 const TAIL_BYTES: u64 = 64 * 1024;
@@ -101,8 +102,9 @@ impl Default for EventsOptions {
 pub trait ColdRouting: Send + Sync {
     /// The cold-wake guard's own `check()` for this seat.
     async fn check(&self, seat: &SeatDescriptor) -> ColdCheck;
-    /// The seat's prime: its nearest ancestor holding the prime role, else the
-    /// designated prime. Never the seat itself.
+    /// The seat's prime: its nearest ancestor that is a current designated
+    /// prime (C24), else its project's prime, else the machine designation.
+    /// Never the seat itself.
     async fn prime(&self, seat: &SeatDescriptor) -> Result<Option<SeatId>>;
     /// Telegram the user, as `pij send pij-telegram` would.
     async fn telegram(&self, from: &SeatId, body: String, msg_id: String) -> Result<()>;
@@ -288,10 +290,10 @@ enum OwnerFor {
     },
 }
 
-/// Where a cold owner's notice goes.
+/// Where a cold owner's notice goes. A prime takes it warm or cold (Jordan,
+/// 2026-12-07): only a gone prime, or none, sends it to the human.
 enum PrimeRoute {
-    Warm(SeatId),
-    Cold(SeatId, u64),
+    Prime(SeatId),
     Gone(SeatId),
     None,
 }
@@ -1099,17 +1101,11 @@ impl BackgroundService {
         decode_plan(&recorded).map(|(plan, _)| plan)
     }
 
-    /// Who hears about a cold owner: its warm prime, else the human (and why).
+    /// Who hears about a cold owner: its prime, cold or not, else the human
+    /// (and why).
     async fn escalation(&self, owner: &SeatDescriptor) -> Result<Escalation> {
         Ok(match self.prime_route(owner).await? {
-            PrimeRoute::Warm(prime) => Escalation::Prime { seat: prime },
-            PrimeRoute::Cold(prime, idle) => Escalation::Telegram {
-                why: format!(
-                    "Its prime {} is cold (idle {}), so this came to you.",
-                    prime.rendered(),
-                    human_duration(idle)
-                ),
-            },
+            PrimeRoute::Prime(prime) => Escalation::Prime { seat: prime },
             PrimeRoute::Gone(prime) => Escalation::Telegram {
                 why: format!(
                     "Its prime {} is gone, so this came to you.",
@@ -1249,18 +1245,28 @@ impl BackgroundService {
                      To wake it now: pij send {owner} --force --reason \"<why>\"{file}",
                     owner = owner.id,
                 );
-                let why = match self
-                    .delivery
-                    .accept(bg_msg(&prime, text, format!("{msg_id}:prime")))
-                    .await
-                {
-                    Ok(receipt) => match receipt.outcome {
+                let prime_id = format!("{msg_id}:prime");
+                // An admission already made completes the leg: never audit or
+                // wake twice for one notice.
+                if self.delivery.admitted(&prime, &prime_id).await? {
+                    return Ok(());
+                }
+                let reached = match self.prime_gone(&prime, &prime_id).await? {
+                    Some(why) => Err(why),
+                    None => Ok(self
+                        .delivery
+                        .accept(bg_msg(&prime, text, prime_id.clone()))
+                        .await),
+                };
+                let why = match reached {
+                    Err(why) => why,
+                    Ok(Ok(receipt)) => match receipt.outcome {
                         DeliveryOutcome::Refused { reason } => format!(
                             "Its prime {prime} refused the notice ({reason}), so this came to you."
                         ),
                         _ => return Ok(()),
                     },
-                    Err(error) => format!(
+                    Ok(Err(error)) => format!(
                         "Its prime {prime} could not take the notice ({error}), so this came to you."
                     ),
                 };
@@ -1311,10 +1317,7 @@ impl BackgroundService {
         if seat.tombstoned_at.is_some() {
             return Ok(PrimeRoute::Gone(prime));
         }
-        Ok(match self.routing.check(&seat).await {
-            ColdCheck::Cold { idle_ms, .. } => PrimeRoute::Cold(prime, idle_ms),
-            _ => PrimeRoute::Warm(prime),
-        })
+        Ok(PrimeRoute::Prime(prime))
     }
 
     fn batch_path(&self, job: &BackgroundJob, batch_no: u64) -> PathBuf {
@@ -1620,8 +1623,11 @@ impl BackgroundService {
         settled
     }
 
-    /// Why a recorded prime can't take the notice now (gone, or cold), if so.
-    async fn prime_not_warm(&self, prime: &SeatId) -> Result<Option<String>> {
+    /// Why a recorded prime can't take the notice now (it is gone), if so. A
+    /// cold prime still takes it (Jordan, 2026-12-07): the wake about to
+    /// happen is audited first, as a forced cold wake of a prime is
+    /// (`send.cold-wake-forced`, reason "recipient is a prime").
+    async fn prime_gone(&self, prime: &SeatId, msg_id: &str) -> Result<Option<String>> {
         let seat = self.registry.get(prime).await?;
         let Some(seat) = seat.filter(|seat| seat.tombstoned_at.is_none()) else {
             return Ok(Some(format!(
@@ -1629,14 +1635,39 @@ impl BackgroundService {
                 prime.rendered()
             )));
         };
-        Ok(match self.routing.check(&seat).await {
-            ColdCheck::Cold { idle_ms, .. } => Some(format!(
-                "Its prime {} is cold (idle {}), so this came to you.",
-                prime.rendered(),
-                human_duration(idle_ms)
-            )),
-            _ => None,
-        })
+        if let ColdCheck::Cold {
+            context_tokens,
+            idle_ms,
+            model,
+            estimate_usd,
+            not_estimable,
+            cache_ttl,
+        } = self.routing.check(&seat).await
+        {
+            self.event_bus
+                .publish(Event {
+                    seq: None,
+                    v: pij_core::wire::EVENT_VERSION,
+                    at: now_ms()?,
+                    kind: COLD_WAKE_FORCED_KIND.to_string(),
+                    seat: Some(prime.clone()),
+                    payload: serde_json::json!({
+                        "from": BG_ACTOR,
+                        "from_machine": null,
+                        "msg_id": msg_id,
+                        "reason": PRIME_REASON,
+                        "context_tokens": context_tokens,
+                        "idle_ms": idle_ms,
+                        "model": model,
+                        "estimate_usd": estimate_usd,
+                        "not_estimable": not_estimable,
+                        "cache_ttl": cache_ttl,
+                    })
+                    .to_string(),
+                })
+                .await?;
+        }
+        Ok(None)
     }
 
     /// Settle a terminal job whose owner stayed gone past the grace: its final
@@ -1695,13 +1726,12 @@ impl BackgroundService {
         self.failpoint("orphan-before-admission")?;
         let mut notice = notice;
         // The prime leg: an admission already made completes it, whatever the
-        // prime's state now; else the prime must still be warm (a recorded
-        // route is never a licence to wake it), or the route turns to Telegram,
-        // recorded first.
+        // prime's state now; else the prime must still be here (warm or cold,
+        // a cold one audited), or the route turns to Telegram, recorded first.
         if let Escalation::Prime { seat: prime } = notice.to.clone() {
             let prime_id = format!("{msg_id}:prime");
             if !self.delivery.admitted(&prime, &prime_id).await? {
-                let refused = match self.prime_not_warm(&prime).await? {
+                let refused = match self.prime_gone(&prime, &prime_id).await? {
                     Some(why) => Some(why),
                     None => match self
                         .delivery
@@ -2923,8 +2953,122 @@ mod tests {
         assert!(fixture.routing.telegrams.lock().unwrap().is_empty());
     }
 
+    /// The daemon's own prime resolution, over the fixture's registry and
+    /// store, with the fixture's scripted cold facts and Telegram.
+    struct ComposedRouting {
+        real: crate::bg_routing::DaemonColdRouting,
+        fake: Arc<FakeRouting>,
+    }
+
+    #[async_trait]
+    impl ColdRouting for ComposedRouting {
+        async fn check(&self, seat: &SeatDescriptor) -> ColdCheck {
+            self.fake.check(seat).await
+        }
+
+        async fn prime(&self, seat: &SeatDescriptor) -> Result<Option<SeatId>> {
+            self.real.prime(seat).await
+        }
+
+        async fn telegram(&self, from: &SeatId, body: String, msg_id: String) -> Result<()> {
+            self.fake.telegram(from, body, msg_id).await
+        }
+    }
+
+    /// Review of #371 (F001, C24): after a prime rotation the owner's parent
+    /// still holds a legacy `prime` role row and is cold. The notice must go
+    /// to the real (designated) prime, and the legacy seat is never woken.
     #[tokio::test]
-    async fn cold_owner_with_a_cold_prime_goes_to_telegram() {
+    async fn a_cold_legacy_role_ancestor_is_skipped_for_the_real_prime() {
+        use pij_core::orchestration::{PrimeDesignation, PrimeState, RoleAssignment};
+        let fixture = Fixture::new(FakeLiveness::new().with_proc(PROC)).await;
+        fixture.add_seat("parent").await;
+        fixture.add_seat("real-prime").await;
+        let orchestration = pij_store::SqliteOrchestration::new(fixture.pool.clone());
+        orchestration
+            .assign_role(&RoleAssignment {
+                seat: SeatId::from("parent"),
+                role: "prime".to_string(),
+                assigned_by: SeatId::from("parent"),
+                assigned_at: 1,
+            })
+            .await
+            .unwrap();
+        orchestration
+            .designate_prime(&PrimeDesignation {
+                seat: SeatId::from("real-prime"),
+                designated_by: SeatId::from("parent"),
+                designated_at: 2,
+                state: PrimeState::Current,
+            })
+            .await
+            .unwrap();
+        for cold in ["parent", "real-prime"] {
+            fixture
+                .routing
+                .cold
+                .lock()
+                .unwrap()
+                .insert(SeatId::from(cold), 7_200_000);
+        }
+        let service = BackgroundService::new(
+            SqliteBackground::new(fixture.pool.clone()),
+            BackgroundPorts {
+                registry: fixture.registry.clone(),
+                liveness: fixture.service.liveness.clone(),
+                delivery: fixture.delivery.clone(),
+                event_bus: fixture.service.event_bus.clone(),
+                routing: Arc::new(ComposedRouting {
+                    real: crate::bg_routing::DaemonColdRouting::new(
+                        fixture.registry.clone(),
+                        Arc::new(pij_testkit::fakes::FakeSessionStatus::new()),
+                        orchestration,
+                        fixture.queue.clone(),
+                    ),
+                    fake: fixture.routing.clone(),
+                }),
+            },
+            fixture.dir.clone(),
+            "127.0.0.1:1".to_string(),
+        );
+        fixture.source("bg-src", "tok", false, 0, 5).await;
+        fixture
+            .routing
+            .cold
+            .lock()
+            .unwrap()
+            .insert(SeatId::from("owner"), 18_720_000);
+        fixture.fire("bg-src", "tok", &["row 1", "row 2"]).await;
+        service.tick().await.unwrap();
+        assert!(
+            fixture.to("parent").is_empty(),
+            "the legacy seat is never woken"
+        );
+        assert_eq!(fixture.to("real-prime").len(), 1, "the real prime is told");
+        assert!(fixture.routing.telegrams.lock().unwrap().is_empty());
+        let audits = cold_prime_audits(&fixture).await;
+        assert_eq!(audits.len(), 1, "{audits:?}");
+        assert_eq!(audits[0]["msg_id"], "pij-bg:bg-src:batch:1:prime");
+    }
+
+    /// The cold-wake audits a cold prime's wake records, by msg_id.
+    async fn cold_prime_audits(fixture: &Fixture) -> Vec<serde_json::Value> {
+        fixture
+            .spine
+            .tail(None, Seq(0))
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == COLD_WAKE_FORCED_KIND)
+            .map(|event| serde_json::from_str(&event.payload).unwrap())
+            .collect()
+    }
+
+    /// Jordan, 2026-12-07: a prime is never blocked for being cold. The cold
+    /// owner's notice goes to its cold prime, audited as a forced cold wake,
+    /// once; nothing reaches Telegram.
+    #[tokio::test]
+    async fn cold_owner_with_a_cold_prime_goes_to_the_prime_audited_once() {
         let fixture = Fixture::new(FakeLiveness::new().with_proc(PROC)).await;
         fixture.add_seat("prime").await;
         *fixture.routing.prime.lock().unwrap() = Some(SeatId::from("prime"));
@@ -2934,21 +3078,17 @@ mod tests {
             .lock()
             .unwrap()
             .insert(SeatId::from("prime"), 7_200_000);
-        let path = cold_owner_batch(&fixture).await;
-        assert!(fixture.to("prime").is_empty());
-        let telegrams = fixture.routing.telegrams.lock().unwrap().clone();
-        assert_eq!(
-            telegrams,
-            vec![(
-                SeatId::from("owner"),
-                format!(
-                    "❄ owner is cold (472k, idle 5h12m): 2 events from \"db-watch\" are held.\n\
-                     Its prime invalid (5 chars) is cold (idle 2h00m), so this came to you.\nEvents: {}",
-                    path.display()
-                ),
-                "pij-bg:bg-src:batch:1:telegram".to_string()
-            )]
-        );
+        cold_owner_batch(&fixture).await;
+        fixture.service.tick().await.unwrap();
+        let notices = fixture.to("prime");
+        assert_eq!(notices.len(), 1, "once");
+        assert_eq!(notices[0].msg_id, "pij-bg:bg-src:batch:1:prime");
+        assert!(fixture.routing.telegrams.lock().unwrap().is_empty());
+        let audits = cold_prime_audits(&fixture).await;
+        assert_eq!(audits.len(), 1, "{audits:?}");
+        assert_eq!(audits[0]["reason"], PRIME_REASON);
+        assert_eq!(audits[0]["msg_id"], "pij-bg:bg-src:batch:1:prime");
+        assert_eq!(audits[0]["idle_ms"], 7_200_000);
     }
 
     #[tokio::test]
@@ -5032,11 +5172,11 @@ mod tests {
         assert!(orphan_telegrams(&fixture).await.is_empty());
     }
 
-    /// Review of #197 (ocelot F002): a recorded prime route is not a licence to
-    /// wake it. Recorded, then a crash before admission, then the prime goes
-    /// cold: the replay takes Telegram (recorded), and the prime gets nothing.
+    /// Jordan, 2026-12-07: a recorded prime that went cold before admission
+    /// still takes the orphan notice, audited as a forced cold wake; the
+    /// route stays prime and nothing reaches Telegram.
     #[tokio::test]
-    async fn a_recorded_prime_that_went_cold_is_replayed_to_telegram() {
+    async fn a_recorded_prime_that_went_cold_still_takes_the_orphan_notice() {
         let fixture = Fixture::new(FakeLiveness::new()).await;
         fixture.add_seat("prime").await;
         with_prime(&fixture);
@@ -5056,19 +5196,12 @@ mod tests {
             .insert(SeatId::from("prime"), 7_200_000);
         minute_passes(&fixture);
         fixture.service.tick().await.unwrap();
-        assert!(
-            fixture.to("prime").is_empty(),
-            "a cold prime is never woken"
-        );
-        let telegrams = orphan_telegrams(&fixture).await;
-        assert_eq!(telegrams.len(), 1, "{telegrams:?}");
-        assert!(
-            telegrams[0].body.ends_with(
-                "Its prime invalid (5 chars) is cold (idle 2h00m), so this came to you."
-            ),
-            "{}",
-            telegrams[0].body
-        );
+        assert_eq!(fixture.to("prime").len(), 1, "a cold prime takes it");
+        assert!(orphan_telegrams(&fixture).await.is_empty());
+        let audits = cold_prime_audits(&fixture).await;
+        assert_eq!(audits.len(), 1, "{audits:?}");
+        assert_eq!(audits[0]["msg_id"], "pij-bg:bg-src:orphaned:prime");
+        assert_eq!(audits[0]["reason"], PRIME_REASON);
         let stored: serde_json::Value = serde_json::from_str(
             &fixture
                 .service
@@ -5079,8 +5212,12 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(stored["to"]["to"], "telegram", "{stored}");
+        assert_eq!(stored["to"]["to"], "prime", "{stored}");
         assert!(fixture.service.lookup("bg-src").await.unwrap().notified);
+        minute_passes(&fixture);
+        fixture.service.tick().await.unwrap();
+        assert_eq!(fixture.to("prime").len(), 1, "once");
+        assert_eq!(cold_prime_audits(&fixture).await.len(), 1);
     }
 
     /// Review of #197 (ocelot): a failed settle keeps the brake, so the job is
