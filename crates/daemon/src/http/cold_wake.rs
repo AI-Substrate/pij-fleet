@@ -28,6 +28,10 @@ const STATUS_WAIT: Duration = Duration::from_secs(3);
 /// The `seat.activity` reason when the guard corrects a stale `working`.
 const STALE_WORKING_REASON: &str = "stale working (esc)";
 
+/// The forced-wake audit's reason when a cold recipient is let through because
+/// it is a designated prime.
+pub(crate) const PRIME_REASON: &str = "recipient is a prime";
+
 /// How long one pane idle probe may take before it counts as failed.
 const PANE_PROBE_WAIT: Duration = Duration::from_secs(1);
 
@@ -222,10 +226,24 @@ pub(crate) async fn guard(
     let verdict = verdict(&state.services, &seat, now_ms)
         .await
         .map_err(|error| Box::new(internal(command, error)))?;
+    // A designated prime is never refused for being cold (Jordan, 2026-12-07):
+    // what reaches it is governance it must act on. Read only when the send
+    // would otherwise be refused, so a warm send costs nothing extra.
+    let mut reason = reason;
     if let Some(message) = refusal(to, &verdict)
         && !over.force
     {
-        return Err(Box::new(cold_refusal(command, to, message, &verdict)));
+        let prime = state
+            .services
+            .directory
+            .store()
+            .is_designated_prime(to)
+            .await
+            .map_err(|error| Box::new(internal(command, error)))?;
+        if !prime {
+            return Err(Box::new(cold_refusal(command, to, message, &verdict)));
+        }
+        reason = Some(PRIME_REASON);
     }
     if let ColdCheck::Cold {
         context_tokens,

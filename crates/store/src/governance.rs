@@ -683,6 +683,20 @@ impl SqliteOrchestration {
             .transpose()
     }
 
+    /// Is `seat` a designated prime: any project's `prime_id`, or the machine's
+    /// current designation? Legacy `prime` role rows do not count (C24). One read.
+    pub async fn is_designated_prime(&self, seat: &SeatId) -> Result<bool> {
+        require_current_schema(&self.pool).await?;
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE prime_id = ?1) \
+             OR EXISTS(SELECT 1 FROM prime_designation WHERE seat = ?1 AND state = 'current')",
+        )
+        .bind(seat.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(adapter_error)
+    }
+
     /// First current prime wins; retire/unset explicitly before changing a current seat.
     pub async fn designate_prime(
         &self,
