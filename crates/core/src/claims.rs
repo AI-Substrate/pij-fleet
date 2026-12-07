@@ -56,7 +56,8 @@ Usage:
   pij claim <kind> --for <subject> [--project <slug>]       take the next number, recorded with your seat
   pij claim release <kind> <number> [--why <text>] [--project <slug>]
   pij claims [--project <slug>] [--open]                    open and released claims
-  pij delivered <pr> [--pm <seat>] [--project <slug>]       record what a merged PR delivered
+  pij delivered <pr> [--repo <owner/name>] [--pm <seat>] [--project <slug>]
+                                                            record what a merged PR delivered
 
 Kinds: plan, prd, workstream, blueprint and workshop are three digits; migration
 is four; any other lowercase kind is three. roadmap is workstream's old name: it
@@ -91,6 +92,12 @@ for the PR, coder for each plan its files touch, and coder/f<N> for each F-item
 a `Fixes: F119, F117` line names), only those begun before the merge, in one
 directory commit, printing one line each; a re-run ends nothing more. Without a
 Fixes: line no F-item holding ends; a malformed one refuses.
+
+gh reads the PR from the project's checkout (its origin). For a PR in another
+repository, name it: --repo owner/name. The receipt names the repository it
+read. Another repository's PR is recorded apart from the project's own PR of
+the same number, and releases no claim and ends no holding (both are keyed by
+number alone): release those by hand.
 
 The project is --project, else the one whose repository holds your directory.
 ";
@@ -472,11 +479,12 @@ pub fn fixes(body: &str) -> Result<Vec<u64>, FixesError> {
 }
 
 /// A `delivered_by` cell (a comma-separated PR list such as `#110, #113`)
-/// with every PR in `prs` it does not name appended, in order; `None` when it
+/// with every PR reference in `prs` (`#110`, or `owner/name#99` for a PR in
+/// another repository) it does not name appended, in order; `None` when it
 /// already names them all. Never drops what the cell holds: the caller passes
 /// every PR recorded for the row, so edits printed for several merges before
 /// the PM's docs PR each carry all of them (review of #131, F002).
-pub fn delivered_by(existing: &str, prs: &[u64]) -> Option<String> {
+pub fn delivered_by(existing: &str, prs: &[String]) -> Option<String> {
     let mut list: Vec<String> = existing
         .split(',')
         .map(str::trim)
@@ -484,10 +492,9 @@ pub fn delivered_by(existing: &str, prs: &[u64]) -> Option<String> {
         .map(str::to_owned)
         .collect();
     let before = list.len();
-    for pr in prs {
-        let reference = format!("#{pr}");
-        if !list.contains(&reference) {
-            list.push(reference);
+    for reference in prs {
+        if !list.contains(reference) {
+            list.push(reference.clone());
         }
     }
     (list.len() > before).then(|| list.join(", "))
@@ -716,21 +723,30 @@ mod tests {
 
     #[test]
     fn delivered_by_appends_every_recorded_pr_and_never_overwrites_or_repeats() {
-        assert_eq!(delivered_by("", &[121]).as_deref(), Some("#121"));
-        assert_eq!(delivered_by("#110", &[121]).as_deref(), Some("#110, #121"));
-        assert_eq!(delivered_by("#110, #121", &[121]), None);
+        let refs = |prs: &[&str]| prs.iter().map(|pr| (*pr).to_string()).collect::<Vec<_>>();
+        assert_eq!(delivered_by("", &refs(&["#121"])).as_deref(), Some("#121"));
         assert_eq!(
-            delivered_by("#110,#113", &[121]).as_deref(),
+            delivered_by("#110", &refs(&["#121"])).as_deref(),
+            Some("#110, #121")
+        );
+        assert_eq!(delivered_by("#110, #121", &refs(&["#121"])), None);
+        assert_eq!(
+            delivered_by("#110,#113", &refs(&["#121"])).as_deref(),
             Some("#110, #113, #121")
         );
         assert_eq!(
-            delivered_by("#110", &[153, 154]).as_deref(),
+            delivered_by("#110", &refs(&["#153", "#154"])).as_deref(),
             Some("#110, #153, #154"),
             "two merges before the docs PR: both kept"
         );
         assert_eq!(
-            delivered_by("#110, #153", &[153, 154]).as_deref(),
+            delivered_by("#110, #153", &refs(&["#153", "#154"])).as_deref(),
             Some("#110, #153, #154")
+        );
+        assert_eq!(
+            delivered_by("#99", &refs(&["#99", "o/umx#99"])).as_deref(),
+            Some("#99, o/umx#99"),
+            "another repository's #99 is another PR"
         );
     }
 
