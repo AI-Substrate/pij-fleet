@@ -684,7 +684,8 @@ impl SqliteOrchestration {
     }
 
     /// Is `seat` a designated prime: any project's `prime_id`, or the machine's
-    /// current designation? Legacy `prime` role rows do not count (C24). One read.
+    /// current designation? Legacy `prime` role rows do not count (C24). Two
+    /// reads: the schema-version check, then one designation query.
     pub async fn is_designated_prime(&self, seat: &SeatId) -> Result<bool> {
         require_current_schema(&self.pool).await?;
         sqlx::query_scalar(
