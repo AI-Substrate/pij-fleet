@@ -34,7 +34,7 @@ use crate::community::holders::seat_role_for;
 use crate::community::layout::RolePaths;
 use crate::community::picture::command;
 use crate::community::role;
-use crate::community::{Refusal, root};
+use crate::community::{Refusal, root, types};
 
 /// Every role address starts with this.
 pub const ROLE_PREFIX: &str = "role:";
@@ -362,7 +362,13 @@ pub async fn route(services: &Services, send: RoleSend, now_ms: u64) -> Result<R
         }
         [(row, seat)] => {
             if !is_prime {
-                check_seat_role(&store, &send.address.role, &seat.id).await?;
+                check_seat_role(
+                    &store,
+                    &send.address.role,
+                    types::of_role(&document),
+                    &seat.id,
+                )
+                .await?;
             }
             request.state = RequestState::Delivering;
             request.holder = Some(seat.id.to_string());
@@ -768,13 +774,16 @@ async fn live_seat(registry: &dyn Registry, seat: &str) -> Result<Option<SeatDes
 /// Ruling C1: the directory decides, and an assign keeps `seat_roles` in step.
 /// A holder whose recorded role says otherwise refuses by name rather than
 /// receiving work its role does not match. A prime is never re-roled, and a
-/// seat with no recorded role has nothing to disagree with.
+/// seat with no recorded role has nothing to disagree with. The role's type,
+/// read from the live document, decides when it has one, so a re-type takes
+/// effect for its current holders.
 async fn check_seat_role(
     store: &SqliteOrchestration,
     role: &str,
+    role_type: Option<&str>,
     seat: &SeatId,
 ) -> Result<(), Refusal> {
-    let expected = seat_role_for(role);
+    let expected = seat_role_for(role, role_type);
     let recorded = store
         .list_roles()
         .await

@@ -607,7 +607,10 @@ async fn with_roles_and_prime(addr: SocketAddr, repo: &Repo, extra: &[&str]) {
     argv.extend_from_slice(extra);
     let created = call(addr, "/v1/project", &argv, &repo.main).await;
     assert_eq!(created["ok"], true, "{created}");
-    for (id, holders) in [("pm-001", "one"), ("reviewer", "many")] {
+    for (id, kind, holders) in [
+        ("pm-001", "project-manager", "one"),
+        ("reviewer", "worker", "many"),
+    ] {
         let added = call(
             addr,
             "/v1/directory",
@@ -615,7 +618,7 @@ async fn with_roles_and_prime(addr: SocketAddr, repo: &Repo, extra: &[&str]) {
                 "directory",
                 "add",
                 "--type",
-                "worker",
+                kind,
                 id,
                 "--title",
                 id,
@@ -3245,7 +3248,7 @@ async fn seed_legacy_holding(rig: &Rig, role: &str, instance: &str, seat: &str) 
         release_why: None,
         end_pending: false,
     };
-    let seat_role = pij_daemon::community::holders::seat_role_for(role);
+    let seat_role = pij_daemon::community::holders::seat_role_for(role, None);
     rig.store
         .record_assignment_committed(&row, Some(seat_role), 1)
         .await
@@ -3426,6 +3429,105 @@ async fn a_role_send_reaches_its_one_holder_and_records_the_request() {
             .await
             .unwrap()
             .is_none()
+    );
+    rig.server.abort();
+}
+
+/// Ruling C1 by type (PRD 006 req-05): a `project-manager` role not named
+/// `pm`/`pm-<n>` stamps its holder pm and delivers to a pm-stamped holder;
+/// re-typing it to `worker` takes effect for that holder at once, refusing by
+/// the same rule and suggesting `pij role <seat> worker`.
+#[tokio::test]
+async fn a_role_send_checks_the_holder_against_the_role_type_not_its_id() {
+    let repo = repo("pij-role-send-typed");
+    let rig = rig(Arc::new(NoHook)).await;
+    with_roles(rig.addr, &repo).await;
+    let added = call(
+        rig.addr,
+        "/v1/directory",
+        &[
+            "directory",
+            "add",
+            "--type",
+            "project-manager",
+            "team-pm",
+            "--title",
+            "team-pm",
+            "--kind",
+            "general",
+            "--lifecycle",
+            "long-lived",
+            "--holders",
+            "one",
+            "--rule",
+            "r",
+            "--packet",
+            "p",
+            "--why",
+            "w",
+        ],
+        &repo.main,
+    )
+    .await;
+    assert_eq!(added["ok"], true, "{added}");
+    let assigned = call(
+        rig.addr,
+        "/v1/directory",
+        &[
+            "directory",
+            "assign",
+            "team-pm",
+            "pij-holder",
+            "--why",
+            "lead",
+        ],
+        &repo.main,
+    )
+    .await;
+    assert_eq!(assigned["ok"], true, "{assigned}");
+    let stamped = rig
+        .store
+        .list_roles()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.seat.as_str() == "pij-holder")
+        .map(|row| row.role);
+    assert_eq!(stamped.as_deref(), Some("pm"), "assign stamps by type");
+
+    let sent = send_to(rig.addr, &repo.main, "role:team-pm", "req-typed", json!({})).await;
+    assert_eq!(sent["ok"], true, "{sent}");
+    assert_eq!(sent["data"]["request"]["state"], "delivered", "{sent}");
+
+    let retyped = call(
+        rig.addr,
+        "/v1/directory",
+        &[
+            "directory",
+            "edit",
+            "team-pm",
+            "--type",
+            "worker",
+            "--why",
+            "w",
+        ],
+        &repo.main,
+    )
+    .await;
+    assert_eq!(retyped["ok"], true, "{retyped}");
+    let mismatch = send_to(
+        rig.addr,
+        &repo.main,
+        "role:team-pm",
+        "req-retyped",
+        json!({}),
+    )
+    .await;
+    assert_eq!(refusal_code(&mismatch), "E-RS-ROLE-MISMATCH", "{mismatch}");
+    let meta = mismatch["meta"].as_str().unwrap_or_default();
+    assert!(
+        meta.contains("makes it a worker") && meta.contains("pij role pij-holder worker"),
+        "{mismatch}"
     );
     rig.server.abort();
 }

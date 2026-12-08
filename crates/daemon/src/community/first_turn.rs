@@ -409,11 +409,11 @@ pub fn assemble(
             // PRD 009 req-06: the type's purpose, lifecycle, keeps and rules
             // are its `pij docs` page; the first turn names it and carries only
             // what the page cannot: the role's own changes to those rules.
-            // Authority comes from the role id, the way assign stamps the
-            // seat role (review of #351, B351-R1-01); the type grants none.
-            let position = holders::seat_role_for(&sources.role);
+            // Authority is the seat role assign stamps (ruling C1): from the
+            // type, which only project-manager and pa carry (PRD 006 req-05).
+            let position = holders::seat_role_for(&sources.role, Some(&def.id));
             let mut text = format!(
-                "You are a {} seat ({}): {}\nCarries authority: {}, as your role's id makes you a {position} (a type grants none).\nYour type in full: pij docs get {}\n",
+                "You are a {} seat ({}): {}\nCarries authority: {}, as your role's type makes you a {position}.\nYour type in full: pij docs get {}\n",
                 def.id,
                 shown["title"].as_str().unwrap_or(&def.id),
                 def.line(),
@@ -687,7 +687,7 @@ mod tests {
         let def = types::get("knowledge").unwrap();
         assert!(
             text.starts_with(&format!(
-                "You are a knowledge seat (Knowledge): {}\nCarries authority: no, as your role's id makes you a worker (a type grants none).\nYour type in full: pij docs get types/knowledge\n",
+                "You are a knowledge seat (Knowledge): {}\nCarries authority: no, as your role's type makes you a worker.\nYour type in full: pij docs get types/knowledge\n",
                 def.line()
             )),
             "{text}"
@@ -710,8 +710,8 @@ mod tests {
                 .text
                 .contains("(compact-after-job): keeps the call's context")
         );
-        // Review of #351, B351-R1-01: authority follows the role id (as assign
-        // stamps the seat role), never the type, in both directions.
+        // Review of #351, B351-R1-01: the first turn says what assign stamps
+        // (ruling C1), and for a typed role that is its type, not its id.
         let authority = |role: &str, kind: &str| {
             let mut document = document();
             document["sections"][0]["value"]["type"] = json!(kind);
@@ -728,13 +728,17 @@ mod tests {
         };
         assert_eq!(
             authority("release-helper", "pa"),
-            "Carries authority: no, as your role's id makes you a worker (a type grants none)."
+            "Carries authority: yes, as your role's type makes you a pa."
         );
         assert_eq!(
             authority("pa", "worker"),
-            "Carries authority: yes, as your role's id makes you a pa (a type grants none)."
+            "Carries authority: no, as your role's type makes you a worker."
         );
-        assert!(authority("pm-2", "coder").starts_with("Carries authority: yes"));
+        assert_eq!(
+            authority("team-pm", "project-manager"),
+            "Carries authority: yes, as your role's type makes you a pm."
+        );
+        assert!(authority("pm-2", "coder").starts_with("Carries authority: no"));
     }
 
     /// PRD 008 req-12: `--fresh` leaves the memory index out and says so; a

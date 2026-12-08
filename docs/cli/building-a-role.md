@@ -16,7 +16,7 @@ A role says what a seat is responsible for; its type says how the seat lives. Re
 | reacts to events and rebuilds from current state, keeping nothing it cannot re-derive | watcher |
 | is one person's seat into the fleet | human-window |
 
-prime, pa and project-manager are for the seats that hold those positions. The type grants no authority (`pij docs get concepts#a-type-is-a-label-never-authority`).
+prime, pa and project-manager are for the seats that hold those positions. Assigning a pa or project-manager role makes its holder a `pa` or `pm`; the prime type grants nothing, only the designation does (`pij docs get concepts#authority-comes-from-position-which-a-roles-type-sets`).
 
 When none fits, pick the nearest and say what you wished existed with `--type-suggestion <text>`.
 

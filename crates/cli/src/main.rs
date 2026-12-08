@@ -317,8 +317,8 @@ enum Command {
         /// first turn; the role's harness, model and effort apply unless a
         /// flag gives them. Preview the first turn with
         /// `pij directory show <id> --first-turn`. Excludes --role: the seat
-        /// role (pm, worker, pa) comes from the role's id. You become the
-        /// seat's parent unless --parent names another.
+        /// role (pm, worker, pa) comes from the role's type, else its id. You
+        /// become the seat's parent unless --parent names another.
         #[arg(
             long = "as",
             value_name = "role:<id>[/<instance>]",
@@ -362,7 +362,7 @@ enum Command {
         #[arg(long)]
         parent: Option<String>,
         /// Stamp the child's role from above (pm, worker, pa); you become its parent.
-        /// Not with --as, which stamps it from the role's id.
+        /// Not with --as, which stamps it from the role's type, else its id.
         #[arg(long)]
         role: Option<String>,
         /// Configure Claude to accept cross-session inbound messages.
@@ -1169,7 +1169,7 @@ fn conflict_fix(error: &clap::Error) -> Option<&'static str> {
     let names = |prefix: &str| named.iter().any(|arg| arg.starts_with(prefix));
     if names("--as ") && names("--role ") {
         return Some(
-            "--role cannot be used with --as: --as sets the seat role from the role's id. Drop --role: pij-rs spawn --as role:<id>[/<instance>] ...",
+            "--role cannot be used with --as: --as sets the seat role from the role's type, else its id. Drop --role: pij-rs spawn --as role:<id>[/<instance>] ...",
         );
     }
     if names("--to ") && names("[RECIPIENT]") {
@@ -7908,7 +7908,7 @@ mod conflict_fix_tests {
             let text = error.to_string();
             assert!(text.contains("Drop --role"), "{text}");
             assert!(
-                text.contains("sets the seat role from the role's id"),
+                text.contains("sets the seat role from the role's type, else its id"),
                 "{text}"
             );
         }
