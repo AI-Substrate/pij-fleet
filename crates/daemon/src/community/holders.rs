@@ -6,19 +6,27 @@ use serde_json::{Map, Value, json};
 
 use super::Refusal;
 
-/// The seat role an assignment stamps (ruling C1): `pa` for the role `pa`,
-/// `pm` for `pm` or any `pm-<n>`, `worker` for every other role.
-pub fn seat_role_for(role: &str) -> &'static str {
-    match role {
-        "pa" => "pa",
-        "pm" => "pm",
-        _ if role
-            .strip_prefix("pm-")
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) =>
-        {
-            "pm"
-        }
-        _ => "worker",
+/// The seat role an assignment stamps and a role send checks (ruling C1).
+/// A typed role decides by its type (PRD 006 req-05): `pm` for
+/// `project-manager`, `pa` for `pa`, `worker` for every other type. An untyped
+/// role decides by its id: `pa` for `pa`, `pm` for `pm` or any `pm-<n>`,
+/// `worker` otherwise.
+pub fn seat_role_for(role: &str, role_type: Option<&str>) -> &'static str {
+    match role_type {
+        Some("project-manager") => "pm",
+        Some("pa") => "pa",
+        Some(_) => "worker",
+        None => match role {
+            "pa" => "pa",
+            "pm" => "pm",
+            _ if role
+                .strip_prefix("pm-")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) =>
+            {
+                "pm"
+            }
+            _ => "worker",
+        },
     }
 }
 
@@ -376,7 +384,20 @@ mod tests {
             ("security", "worker"),
             ("prime", "worker"),
         ] {
-            assert_eq!(seat_role_for(role), seat_role, "{role}");
+            assert_eq!(seat_role_for(role, None), seat_role, "{role}");
+        }
+    }
+
+    #[test]
+    fn c1_a_typed_role_maps_by_its_type_not_its_id() {
+        for (role, kind, seat_role) in [
+            ("team-pm", "project-manager", "pm"),
+            ("assistant", "pa", "pa"),
+            ("pm-3", "coder", "worker"),
+            ("pa", "worker", "worker"),
+            ("prime", "prime", "worker"),
+        ] {
+            assert_eq!(seat_role_for(role, Some(kind)), seat_role, "{role} {kind}");
         }
     }
 

@@ -18,9 +18,9 @@ A pij fleet is a team of agent seats and the work they do. Some fleets build a p
 | seed | What is a seat of a type told? | The opening text for a type. pij ships one per type, and a repo may keep its own in governance: `pij directory types <type> --seed` shows the one pij would use. A seat started in a role (`pij-rs spawn --as role:<id>`) gets one first turn: its type's seed and a pointer to its type's page, the role's text with its parameters filled, the creator's focus and packet, and the role's memory index. |
 | template | Where does a role start from? | A shipped, versioned example to copy and adapt: role templates (`pij directory templates`). A role made from one records the template and version, and `pij directory template-diff` shows what changed since. Templates are examples, never a checklist. A pod template is a folder a pod command names by its path, in governance or the repo, or a shipped one as `shipped:<name>` (`pij pod templates`; `pij pod adopt` copies one the repo then owns). It may carry its own procedures to run at up and down. |
 
-## A type is a label, never authority
+## Authority comes from position, which a role's type sets
 
-A seat's TYPE (in `pij list` and `pij directory`) is the type of the roles it holds. It tells you how the seat lives, not what it may do. Authority comes from position: the prime designation (`pij project show <slug>`) and the seat roles `pm` and `pa`. The prime, pa and project-manager types describe the seats that hold those positions; giving a role one of those types grants nothing. A `pm` seat holding a coder role shows `coder` and keeps a project manager's powers.
+A seat's TYPE (in `pij list` and `pij directory`) is the type of the roles it holds. It tells you how the seat lives. Authority comes from position: the prime designation (`pij project show <slug>`) and the seat roles `pm` and `pa`. Assigning a role stamps its holder's seat role from the role's type: `project-manager` makes a `pm` and `pa` a `pa`, any other type a `worker`; an untyped role goes by its id (`pa`, `pm` or `pm-<n>`). A role send refuses `E-RS-ROLE-MISMATCH` when a holder's seat role disagrees. The prime type grants nothing: only the designation makes a prime.
 
 This is how this pij works; where authority comes from is under review and may change in a later version.
 

@@ -112,7 +112,7 @@ fn types_page() -> Page {
     body.push_str(
         "\n## Type, role and position\n\n\
 - A role names its type (`pij directory add --type <type>`); a seat's TYPE in `pij list` is the type of the roles it holds.\n\
-- A type is a label, never authority. Authority comes from position: the prime designation and the seat roles `pm` and `pa`. The three types marked above describe the seats that hold those positions and grant nothing themselves.\n\
+- Authority comes from position: the prime designation and the seat roles `pm` and `pa`. Assigning a role stamps its holder's seat role from the role's type: project-manager makes a `pm`, pa a `pa`, any other type a `worker`. The prime type grants nothing: only the designation makes a prime.\n\
 - Types are pij's fixed set: a repo builds any role it needs on one, and changes a type's default rules per role with a reason.\n\
 \n## Read one\n\n\
 `pij docs get types/<type>` prints a type's purpose, lifecycle, what it keeps, what a role of it must give, its rules and its shipped seed. `pij directory types <type> --seed` shows the seed pij would use in this repo. To build a role on a type: `pij docs get building-a-role`.\n",
@@ -137,10 +137,12 @@ fn type_page(def: &'static TypeDef) -> Page {
         "# Type: {}\n\n{}\n\n{}\n\n## Purpose\n\n{}\n\n## Lifecycle\n\n{}\n\n## Keeps\n\n{}\n\n## A role of this type must give\n\n",
         def.id,
         def.line(),
-        if def.authority() {
-            "This type describes a seat that holds a position of authority. The type itself grants nothing: authority comes from the position (`pij docs get concepts#a-type-is-a-label-never-authority`)."
-        } else {
-            "Carries no authority."
+        match (def.authority(), def.id.as_str()) {
+            (false, _) => "Carries no authority.",
+            (true, "prime") =>
+                "This type describes a seat that holds a position of authority. The type itself grants nothing: only the prime designation makes a prime (`pij docs get concepts#authority-comes-from-position-which-a-roles-type-sets`).",
+            (true, _) =>
+                "This type describes a seat that holds a position of authority. Assigning a role of this type gives its holder that position, as its seat role (`pij docs get concepts#authority-comes-from-position-which-a-roles-type-sets`).",
         },
         text_of(&show["purpose"]),
         text_of(&show["lifecycle"]),
@@ -651,6 +653,8 @@ mod tests {
         assert!(body.contains("Carries no authority."));
         let prime = &page("types/prime").unwrap().body;
         assert!(prime.contains("The type itself grants nothing"));
+        let pm = &page("types/project-manager").unwrap().body;
+        assert!(pm.contains("gives its holder that position"));
         let rules = section(body, "rules").unwrap();
         assert!(rules.starts_with("## Rules\n") && !rules.contains("## Seed"));
         let overview = &page("types").unwrap().body;

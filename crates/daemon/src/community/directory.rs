@@ -1830,7 +1830,12 @@ impl DirectoryService {
                 for role in &roles {
                     match read_holders(root, &project, role) {
                         Ok(mut rows) => {
-                            refuse_retired(role, &super::role::standing(&read_role(root, role)?))?;
+                            let document = read_role(root, role)?;
+                            refuse_retired(role, &super::role::standing(&document))?;
+                            built.seat_roles.insert(
+                                role.clone(),
+                                seat_role_for(role, super::types::of_role(&document)),
+                            );
                             built.landed.extend(holders::apply_ends(&mut rows, &flush));
                             by_role.insert(role.clone(), rows);
                         }
@@ -1940,7 +1945,12 @@ impl DirectoryService {
         for ((row, warning), request) in built.batch.iter().zip(requests) {
             let store = self.store.clone();
             let indexed = row.clone();
-            let seat_role = seat_role_for(&row.role).to_string();
+            let seat_role = built
+                .seat_roles
+                .get(&row.role)
+                .copied()
+                .unwrap_or_else(|| seat_role_for(&row.role, None))
+                .to_string();
             let at = system_ms();
             let commit = self
                 .event_bus
@@ -2624,6 +2634,11 @@ impl DirectoryService {
                 let mut by_role = BTreeMap::new();
                 for role in &wanted {
                     let mut held = read_holders(root, &project_id, role)?;
+                    let document = read_role(root, role).ok();
+                    rows.seat_roles.insert(
+                        role.clone(),
+                        seat_role_for(role, document.as_ref().and_then(super::types::of_role)),
+                    );
                     built
                         .landed
                         .extend(holders::apply_ends(&mut held, &pending));
@@ -2744,11 +2759,16 @@ impl DirectoryService {
         // old holdings ended without the successor's (review of #279), and a
         // start the index already has is left as it is.
         let store = self.store.clone();
+        let seat_roles = rows.seat_roles;
         let starts: Vec<(Assignment, String)> = rows
             .started
             .into_iter()
             .map(|row| {
-                let role = seat_role_for(&row.role).to_string();
+                let role = seat_roles
+                    .get(&row.role)
+                    .copied()
+                    .unwrap_or_else(|| seat_role_for(&row.role, None))
+                    .to_string();
                 (row, role)
             })
             .collect();
@@ -3210,6 +3230,8 @@ fn flush_files(
 struct CarryRows {
     ended: Vec<Assignment>,
     started: Vec<Assignment>,
+    /// Each carried role's seat role, from its type (ruling C1).
+    seat_roles: BTreeMap<String, &'static str>,
 }
 
 /// What a write's build reports back: the pending ends its files carry, the
@@ -3219,6 +3241,8 @@ struct Built {
     landed: Vec<Assignment>,
     routes: Option<Regenerated>,
     batch: Vec<(Assignment, Option<String>)>,
+    /// An assign's seat role per role, from each role's type (ruling C1).
+    seat_roles: BTreeMap<String, &'static str>,
     skipped: Vec<String>,
     /// An edit's list changes (F152), from [`role::list_changes`].
     lists: Vec<Value>,

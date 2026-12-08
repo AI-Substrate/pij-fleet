@@ -1401,7 +1401,7 @@ Flags, on a send to a role only: `--reply wake|fyi|none` (default `wake`; stored
 | `E-RS-REQUEST-CLOSED` | `requests withdraw` of a request already closed |
 | `E-RS-NOT-FOUND` | `requests withdraw` of an unknown id |
 | `E-RS-OWNERSHIP` | `requests withdraw` by a seat that is not the requester, the PA or the prime |
-| `E-RS-ROLE-MISMATCH` | the holder's `seat_roles` role disagrees with the directory (a `pm`, `pa` or `worker` role other than the one the directory implies; a prime is never re-roled). Next: `pij role <seat> <role>` |
+| `E-RS-ROLE-MISMATCH` | the holder's `seat_roles` role disagrees with the directory (a `pm`, `pa` or `worker` role other than the one the directory implies by assign's C1 rule: the role's type, else its id; a prime is never re-roled). The type is read from the live role document on each send, so a re-type applies to current holders at once. Next: `pij role <seat> <role>` |
 
 Cost: a role send costs what an ordinary send costs, plus in-process reads (no launch) and one store write; a queued request adds one wake delivery; a drain one delivery per request, or one store write for a request its new holder sent. `pij requests` is one indexed store read per state (`role_requests_by_project`, `closed_role_requests_by_project`); `withdraw` is one write transaction. Nothing is launched. No timer or poll: the digest reads the queue once per nudge.
 
@@ -1600,9 +1600,12 @@ to an existing role. It appends a row to
 `community/roles/<id>/holders.dd.json` (`pij/holders`: seat, harness, harness
 session, machine, instance key, from, to, assigned by, released by, why, release
 why) through the same writer, then indexes it in the store (migration 0032) and,
-in that same store transaction, sets the seat's role (ruling C1): `pa` for the
-role `pa`, `pm` for `pm` or `pm-<n>`, `worker` otherwise; a prime is never
-re-roled. Then it calls the after-assign hook (ruling C6), which s05 uses to
+in that same store transaction, sets the seat's role (ruling C1). A typed role
+decides by its type (PRD 006 req-05): `pm` for `project-manager`, `pa` for
+`pa`, `worker` for every other type. An untyped role decides by its id: `pa` for
+the role `pa`, `pm` for `pm` or `pm-<n>`, `worker` otherwise. A prime is never
+re-roled. A carry at a native session boundary stamps the new seat by the same
+rule. The type is read from the role document the write already reads. Then it calls the after-assign hook (ruling C6), which s05 uses to
 drain the role queue. A second live holder of a one-holder role's same holding
 (the bare role, or the same instance) succeeds with `data.warning`
 `W-ONE-HOLDER`; a different per-PR instance (`<role>/<n>`) is no second holder
@@ -1855,8 +1858,10 @@ Every role names one of pij's ten seat types in `meta.type`: `prime`, `pa`,
   under the writer's lock, and records the pointers, so `pij list` shows the new
   types at once. A second run proposes nothing.
 - The view's role rows carry `type` and `type_suggestion`. Types are checked
-  when a role is written, never enforced on a running seat, and authority is
-  unchanged: it still comes from the seat role and the prime designation.
+  when a role is written, never enforced on a running seat, and authority
+  still comes from the seat role and the prime designation. Assign stamps that
+  seat role from the role's type (`project-manager` → `pm`, `pa` → `pa`), and a
+  role send checks its holder against the same rule (ruling C1).
 
 ### Starting a seat in a role (PRD 007, plans 240-245)
 
@@ -1867,8 +1872,8 @@ Every role names one of pij's ten seat types in `meta.type`: `prime`, `pa`,
 - `directory show <role> --first-turn [--set <name>=<value>]... [--focus <text>]
   [--packet <file>] [--instance <key>]` (plan 241) returns `first_turn` (the
   whole text) and `parts` (`heading`, `source`, `text`), in order: the type
-  (its line, whether the seat carries authority, from its role's id as assign
-  stamps the seat role and never from the type, `Your type in full: pij docs get
+  (its line, whether the seat carries authority, from the seat role assign
+  stamps for the role's type, `Your type in full: pij docs get
   types/<type>`, the rules the role changes with their reasons, and the seed;
   the rest of the definition is that page, PRD 009 req-06, plan 257), the role
   (filled), the parameters, the caller's focus
