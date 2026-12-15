@@ -39,7 +39,9 @@ pub use claude_settings::{
     plan_model_restore, plan_remove_claude_hooks, remove_claude_hooks, restore_claude_models,
     save_claude_models,
 };
-pub use composer::{CodexFooter, ComposerRegion, composer_region, parse_codex_footer};
+pub use composer::{
+    CodexFooter, ComposerRegion, codex_footer_model, composer_region, parse_codex_footer,
+};
 pub use interaction::{
     InjectionVerdict, InteractionGate, ObservedComposer, StagedSubmission, TapDrains,
 };

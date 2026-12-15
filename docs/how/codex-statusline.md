@@ -41,9 +41,21 @@ tokens, and the 5-hour limit when Codex reports one. The pij segment is:
 
 **The daemon reads this line back.** Readiness, composer recognition (before
 any delivery) and the observed model all parse the Codex footer, so they
-recognize this line as well as Codex's own `<model> <effort> · <cwd>`: a pij
-segment (`⛓` as a whole word, or `⚠ double:`) before `•`, and the model as the
-first word after it. It names no cwd. The marks are one set of constants in
+recognize this line as well as Codex's own `<model> <effort> · <cwd>`. The row
+with the pij segment (`⛓` as a whole word with a seat after it, or
+`⚠ double:`) is the footer. The model is the first word after `•`, and it is
+read across a wrap. The line names no cwd. Codex wraps the line at its segments
+and cuts it with `…` after three rows (Codex 0.177.4, with a long branch and
+seat id):
+
+| width | what the daemon reads |
+|---|---|
+| 80 | the model shares the seat's row |
+| 60 | the model wraps onto the next row |
+| 57 | the line is cut after the seat: recognized, but no model |
+| 50 or less | the line is cut before the seat: nothing marks the composer, so deliveries are held `unrecognized` |
+
+The marks are one set of constants in
 `crates/harnesses/src/codex_setup.rs`, shared by this renderer and the parser,
 and a test renders every pij segment and parses it back. The first version of
 this line was never recognized, so every delivery to such a seat was held

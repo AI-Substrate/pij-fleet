@@ -316,10 +316,9 @@ fn every_rendered_footer_is_recognized_by_the_composer_parser() {
         Pij::DaemonDown,
     ] {
         let line = format!("  {}", terminal_line(&render(&state, &pij, Some("main"))));
-        let parsed = pij_harnesses::parse_codex_footer(&line);
         assert_eq!(
-            parsed.map(|footer| footer.model),
-            Some("GPT-6.3-Astra"),
+            pij_harnesses::parse_codex_footer(&line).map(|footer| footer.model),
+            Some(Some("GPT-6.3-Astra")),
             "{pij:?}: {line:?}"
         );
     }

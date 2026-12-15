@@ -1,4 +1,4 @@
-use crate::composer::{is_codex_footer, parse_codex_footer};
+use crate::composer::{codex_footer_model, is_codex_footer, parse_codex_footer};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -346,11 +346,7 @@ fn observed_model(kind: Harness, text: &str) -> Option<String> {
             let model = suffix.trim();
             (!model.is_empty()).then(|| model.to_string())
         }),
-        Harness::Codex => text
-            .lines()
-            .rev()
-            .find_map(parse_codex_footer)
-            .map(|footer| footer.model.to_string()),
+        Harness::Codex => codex_footer_model(text),
         Harness::Pi | Harness::Omp => footer_model(kind, text),
     }
 }
@@ -1351,6 +1347,31 @@ mod codex_pij_statusline_footer {
             Some("GPT-6.3-Astra")
         );
         assert_eq!(observed_cwd(Harness::Codex, CAPTURE), None);
+    }
+}
+
+#[cfg(test)]
+mod codex_pij_statusline_wrapped_footer {
+    use super::{Harness, Readiness, classify_readiness, observed_model};
+
+    const COLS_60: &str =
+        include_str!("../tests/fixtures/2026-12-15-codex-pij-statusline-wrapped-60-cols.txt");
+    const COLS_57: &str =
+        include_str!("../tests/fixtures/2026-12-15-codex-pij-statusline-wrapped-57-cols.txt");
+
+    #[test]
+    fn wrapped_pij_footer_reads_ready_and_its_model_when_shown() {
+        for capture in [COLS_60, COLS_57] {
+            assert_eq!(
+                classify_readiness(Harness::Codex, capture),
+                Readiness::Ready
+            );
+        }
+        assert_eq!(
+            observed_model(Harness::Codex, COLS_60).as_deref(),
+            Some("GPT-6.3-Astra")
+        );
+        assert_eq!(observed_model(Harness::Codex, COLS_57), None);
     }
 }
 

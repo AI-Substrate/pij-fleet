@@ -260,8 +260,8 @@ fn is_copilot_sidebar_hint(lower: &str) -> bool {
 /// The parts of a Codex footer line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CodexFooter<'a> {
-    /// The model's first word.
-    pub model: &'a str,
+    /// The model's first word, when the line shows it.
+    pub model: Option<&'a str>,
     /// The cwd, when the footer shows a path.
     pub cwd: Option<&'a str>,
 }
@@ -292,22 +292,77 @@ pub fn parse_codex_footer(line: &str) -> Option<CodexFooter<'_>> {
     parse_default_codex_footer(line).or_else(|| parse_pij_footer(line))
 }
 
-/// pij's Codex status line: a pij segment (a whole-word seat mark, or the
-/// double mark) before the model mark, and the model as the first word after
-/// it. It shows a folder name, never a path, so it names no cwd.
+/// pij's Codex status line. Codex wraps it at its segments, and past three
+/// rows cuts it with `…` (Codex 0.177.4, recorded 2026-12-15): at 80 columns
+/// the model shares the seat's row, at 60 it wraps to the next row, at 57 it
+/// is cut. So the row carrying the pij segment (a whole-word seat mark with a
+/// word after it, or the double mark) is the footer, and the model is the
+/// first word after the model mark when that row shows one. It shows a folder
+/// name, never a path, so it names no cwd. [`codex_footer_model`] reads a
+/// model wrapped onto the next row.
 fn parse_pij_footer(line: &str) -> Option<CodexFooter<'_>> {
-    let (pij, rest) = line.split_once(CODEX_STATUSLINE_MODEL_MARK)?;
-    let seat = pij
-        .split_whitespace()
-        .any(|word| word == CODEX_STATUSLINE_SEAT_MARK)
-        || pij.contains(CODEX_STATUSLINE_DOUBLE_MARK);
-    if !seat {
-        return None;
+    let start = pij_segment(line)?;
+    let model = line[start..]
+        .split_once(CODEX_STATUSLINE_MODEL_MARK)
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .filter(|word| *word != "…");
+    Some(CodexFooter { model, cwd: None })
+}
+
+/// The byte offset of the pij segment in `line`.
+fn pij_segment(line: &str) -> Option<usize> {
+    if let Some(start) = line.find(CODEX_STATUSLINE_DOUBLE_MARK) {
+        return Some(start);
     }
-    Some(CodexFooter {
-        model: rest.split_whitespace().next()?,
-        cwd: None,
-    })
+    let mut offset = 0;
+    for word in line.split(' ') {
+        let start = offset;
+        offset += word.len() + 1;
+        if word == CODEX_STATUSLINE_SEAT_MARK {
+            let after = line.get(offset..).unwrap_or_default();
+            return after
+                .split_whitespace()
+                .next()
+                .is_some_and(|seat| seat != CODEX_STATUSLINE_MODEL_MARK)
+                .then_some(start);
+        }
+    }
+    None
+}
+
+/// The model the last Codex footer in `text` shows, read across pij's
+/// status line wrapping between its model mark and the model (60 columns,
+/// recorded 2026-12-15). `None` when the footer was cut before the model.
+#[must_use]
+pub fn codex_footer_model(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let (row, footer) = lines
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(row, line)| parse_codex_footer(line).map(|footer| (row, footer)))?;
+    if let Some(model) = footer.model {
+        return Some(model.to_string());
+    }
+    let start = pij_segment(lines[row])?;
+    let mut words = std::iter::once(&lines[row][start..])
+        .chain(
+            lines[row + 1..]
+                .iter()
+                .copied()
+                .take_while(|line| !line.trim().is_empty() && !is_codex_hint(line)),
+        )
+        .flat_map(str::split_whitespace)
+        .skip_while(|word| *word != CODEX_STATUSLINE_MODEL_MARK)
+        .skip(1);
+    words.next().filter(|word| *word != "…").map(str::to_string)
+}
+
+/// Codex's key-hint row under the footer: `← for agents · ? for shortcuts`,
+/// narrowed to `← for agents`, or `? for shortcuts` alone.
+fn is_codex_hint(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.starts_with('←') || trimmed.starts_with("? for shortcuts")
 }
 
 fn parse_default_codex_footer(line: &str) -> Option<CodexFooter<'_>> {
@@ -322,13 +377,16 @@ fn parse_default_codex_footer(line: &str) -> Option<CodexFooter<'_>> {
     for segment in segments {
         if segment.starts_with('/') || segment.starts_with("~/") {
             return Some(CodexFooter {
-                model,
+                model: Some(model),
                 cwd: Some(segment),
             });
         }
         usage |= segment.contains(" context") || segment.contains(" tokens");
     }
-    usage.then_some(CodexFooter { model, cwd: None })
+    usage.then_some(CodexFooter {
+        model: Some(model),
+        cwd: None,
+    })
 }
 
 pub(crate) fn is_codex_footer(line: &str) -> bool {
@@ -771,7 +829,7 @@ mod codex_pij_statusline {
     fn pij_statusline_names_the_model_and_no_cwd() {
         let footer = CAPTURE.lines().nth(2).expect("fixture has the footer");
         let parsed = parse_codex_footer(footer).expect("pij footer parses");
-        assert_eq!(parsed.model, "GPT-6.3-Astra");
+        assert_eq!(parsed.model, Some("GPT-6.3-Astra"));
         assert_eq!(parsed.cwd, None);
     }
 
@@ -782,8 +840,8 @@ mod codex_pij_statusline {
         assert!(!is_codex_footer(hint), "{hint:?}");
     }
 
-    /// Every pij segment the renderer draws marks a footer; prose with a `•`
-    /// but no seat mark, or a seat mark with nothing after the `•`, does not.
+    /// Every pij segment the renderer draws marks a footer; a `•` with no seat
+    /// mark, or a seat mark naming nothing, does not.
     #[test]
     fn pij_statusline_variants_and_lookalikes() {
         for footer in [
@@ -795,17 +853,58 @@ mod codex_pij_statusline {
         ] {
             assert_eq!(
                 parse_codex_footer(footer).map(|parsed| parsed.model),
-                Some("GPT-X"),
+                Some(Some("GPT-X")),
                 "{footer:?}"
             );
         }
         for prose in [
             "  • a bullet point in the transcript",
-            "  notes ⛓ chained • ",
-            "  ⛓ pij-calm-otter but no model mark",
+            "  a chain ⛓",
+            "  ⛓ • GPT-X high",
         ] {
             assert!(!is_codex_footer(prose), "{prose:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod codex_pij_statusline_wrapped {
+    use super::{ComposerRegion, codex_footer_model, composer_region};
+
+    /// Recorded 2026-12-15 from a Codex 0.177.4 seat in an isolated rig, with
+    /// a long seat id and branch, the pane resized to 80, 60 and 57 columns;
+    /// bottom lines only, cursor (2, 0). Codex wraps the line at its segments
+    /// and cuts it with `…` past three rows: at 80 the model shares the seat's
+    /// row, at 60 it wraps onto the next row, at 57 it is cut before it.
+    const COLS_80: &str =
+        include_str!("../tests/fixtures/2026-12-15-codex-pij-statusline-wrapped-80-cols.txt");
+    const COLS_60: &str =
+        include_str!("../tests/fixtures/2026-12-15-codex-pij-statusline-wrapped-60-cols.txt");
+    const COLS_57: &str =
+        include_str!("../tests/fixtures/2026-12-15-codex-pij-statusline-wrapped-57-cols.txt");
+
+    #[test]
+    fn wrapped_or_cut_pij_footer_still_recognizes_the_composer() {
+        for (width, capture) in [(80, COLS_80), (60, COLS_60), (57, COLS_57)] {
+            assert_eq!(
+                composer_region(capture, 2, 0),
+                ComposerRegion::Recognized(String::new()),
+                "{width} columns"
+            );
+        }
+    }
+
+    #[test]
+    fn the_model_is_read_across_the_wrap_and_absent_when_cut() {
+        assert_eq!(
+            codex_footer_model(COLS_80).as_deref(),
+            Some("GPT-6.3-Astra")
+        );
+        assert_eq!(
+            codex_footer_model(COLS_60).as_deref(),
+            Some("GPT-6.3-Astra")
+        );
+        assert_eq!(codex_footer_model(COLS_57), None);
     }
 }
 
