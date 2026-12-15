@@ -99,16 +99,74 @@ fn only_pijs_own_hook_is_trusted() {
 }
 
 #[test]
-fn recorded_trust_must_still_be_in_the_config() {
-    let marker = "k\nsha256:a\n";
-    let config = "[hooks.state.\"k\"]\ntrusted_hash = \"sha256:a\"\n";
-    assert!(trust_recorded(Some(config), Some(marker)));
+fn recorded_trust_must_still_be_in_the_config_for_the_hooks_current_key() {
+    let marker = "/h/hooks.json:session_start:0:0\nsha256:a\n";
+    let config = "[hooks.state.\"/h/hooks.json:session_start:0:0\"]\ntrusted_hash = \"sha256:a\"\n";
+    let here = Some((0, 0));
+    assert!(trust_recorded(Some(config), Some(marker), here));
     assert!(!trust_recorded(
-        Some("[hooks.state.\"k\"]\ntrusted_hash = \"sha256:b\"\n"),
-        Some(marker)
+        Some(&config.replace("sha256:a", "sha256:b")),
+        Some(marker),
+        here
     ));
-    assert!(!trust_recorded(Some(config), None));
-    assert!(!trust_recorded(None, Some(marker)));
+    assert!(!trust_recorded(Some(config), None, here));
+    assert!(!trust_recorded(None, Some(marker), here));
+    assert!(
+        !trust_recorded(Some(config), Some(marker), Some((1, 0))),
+        "a group inserted before pij's moves its key"
+    );
+    assert!(!trust_recorded(Some(config), Some(marker), None));
+}
+
+/// Review of #373: a user's SessionStart group inserted before pij's after
+/// install moves pij's hook key; the next install must ask Codex and trust
+/// the new key, though hooks.json and the status line need no change.
+#[test]
+fn a_group_inserted_before_pijs_is_trusted_again() {
+    let dir = tempfile_dir("codex-moved");
+    let home = dir.join("codex");
+    let hook_dir = dir.join("pij-rs");
+    std::fs::create_dir_all(&home).unwrap();
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let launches = Rc::new(RefCell::new(0));
+    let mut connect = {
+        let writes = Rc::clone(&writes);
+        let launches = Rc::clone(&launches);
+        move |home: &Path| -> Result<Box<dyn CodexConfigApi>, String> {
+            *launches.borrow_mut() += 1;
+            Ok(Box::new(FakeCodex {
+                home: home.to_path_buf(),
+                writes: Rc::clone(&writes),
+            }))
+        }
+    };
+    assert_eq!(ensure_codex(&home, &hook_dir, &mut connect).error, None);
+    let installed = std::fs::read_to_string(home.join("hooks.json")).unwrap();
+    let mut doc: Value = serde_json::from_str(&installed).unwrap();
+    doc["hooks"]["SessionStart"].as_array_mut().unwrap().insert(
+        0,
+        json!({"hooks": [{"type": "command", "command": "/u/mine.sh"}]}),
+    );
+    std::fs::write(home.join("hooks.json"), doc.to_string()).unwrap();
+    assert!(
+        doctor_codex(&home, &hook_dir)
+            .iter()
+            .any(|row| row.item == "hook trust" && row.fix.is_some()),
+        "doctor sees the moved hook as untrusted"
+    );
+
+    let again = ensure_codex(&home, &hook_dir, &mut connect);
+    assert_eq!(again.error, None);
+    assert!(again.launched_codex && !again.hooks_changed);
+    assert_eq!(again.config_edits, ["hooks.state"]);
+    assert_eq!(
+        writes.borrow().last().unwrap()[0].value,
+        json!({"hooks.json:session_start:1:0": {"trusted_hash": "sha256:h"}})
+    );
+    let third = ensure_codex(&home, &hook_dir, &mut connect);
+    assert!(!third.launched_codex, "settled again");
+    assert_eq!(*launches.borrow(), 2);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A fake Codex: lists whatever `hooks.json` names under SessionStart as one

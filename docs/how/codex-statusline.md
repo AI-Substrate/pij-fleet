@@ -117,9 +117,11 @@ trusted_hash`), which `/hooks` normally asks the human to approve. The
 installer asks Codex for the hook's key and hash (`hooks/list`) and trusts
 exactly pij's own hook, never another. A changed hook, or another SessionStart
 entry inserted before pij's, changes the key or hash; the next daemon boot (or
-`pij-rs codex-setup`) trusts it again. The last trust written is recorded in
-`~/.pij-rs/codex-hook-trust`, so a boot with everything in place launches
-nothing; anything else starts `codex app-server` once.
+`pij-rs codex-setup`) trusts it again, and `pij-rs doctor codex` reports it
+untrusted until then. The last trust written (key and hash) is recorded in
+`~/.pij-rs/codex-hook-trust`. A boot skips Codex only when that key still names
+pij's hook where it sits now in `hooks.json` and `config.toml` still holds its
+hash; anything else starts `codex app-server` once.
 
 Codex's shared app-server must be off (`features.daemon_auto_start = false`)
 for a hand-started Codex to hold its own thread lock, which adopt reads.

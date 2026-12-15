@@ -196,17 +196,48 @@ pub fn plan_trust(hook: &ListedHook) -> Option<ConfigEdit> {
     })
 }
 
-/// Whether `config.toml` still holds the trust pij last recorded in `marker`
-/// (`<key>\n<hash>\n`). A brake only: `false` makes the installer ask Codex,
-/// it never trusts anything by itself.
+/// Where `command` sits under `SessionStart` in `hooks.json`: its group and
+/// its handler within the group, the two numbers that end Codex's hook key
+/// (`<hooks.json>:session_start:<group>:<handler>`).
 #[must_use]
-pub fn trust_recorded(config: Option<&str>, marker: Option<&str>) -> bool {
+pub fn own_hook_position(hooks: Option<&str>, command: &str) -> Option<(usize, usize)> {
+    let doc: Value = serde_json::from_str(hooks?).ok()?;
+    doc.get("hooks")?
+        .get("SessionStart")?
+        .as_array()?
+        .iter()
+        .enumerate()
+        .find_map(|(group, entry)| {
+            let handler = entry.get("hooks")?.as_array()?.iter().position(|handler| {
+                handler.get("command").and_then(Value::as_str) == Some(command)
+            })?;
+            Some((group, handler))
+        })
+}
+
+/// Whether `config.toml` still holds the trust pij last recorded in `marker`
+/// (`<key>\n<hash>\n`), for the hook where it sits now (`position`, from
+/// [`own_hook_position`]). A group inserted before pij's moves pij's key, so
+/// the old key's trust no longer counts. A brake only: `false` makes the
+/// installer ask Codex, it never trusts anything by itself.
+#[must_use]
+pub fn trust_recorded(
+    config: Option<&str>,
+    marker: Option<&str>,
+    position: Option<(usize, usize)>,
+) -> bool {
     let Some((key, hash)) = marker.and_then(|marker| {
         let mut lines = marker.lines();
         Some((lines.next()?, lines.next()?))
     }) else {
         return false;
     };
+    let Some((group, handler)) = position else {
+        return false;
+    };
+    if !key.ends_with(&format!(":session_start:{group}:{handler}")) {
+        return false;
+    }
     let Some(root) = config.and_then(|config| config.parse::<toml::Table>().ok()) else {
         return false;
     };
@@ -321,9 +352,11 @@ pub fn ensure_codex(home: &Path, hook_dir: &Path, connect: &mut Connect<'_>) -> 
     }
     let marker_path = hook_dir.join(TRUST_MARKER_NAME);
     let marker = std::fs::read_to_string(&marker_path).ok();
+    let hooks_text = std::fs::read_to_string(home.join("hooks.json")).ok();
+    let position = own_hook_position(hooks_text.as_deref(), &command);
     if plan.edits.is_empty()
         && !hooks.changed
-        && trust_recorded(config.as_deref(), marker.as_deref())
+        && trust_recorded(config.as_deref(), marker.as_deref(), position)
     {
         return report;
     }
@@ -447,15 +480,18 @@ pub fn doctor_codex(home: &Path, hook_dir: &Path) -> Vec<CodexDoctorRow> {
         }
     });
     let marker = std::fs::read_to_string(hook_dir.join(TRUST_MARKER_NAME)).ok();
-    rows.push(if trust_recorded(config.as_deref(), marker.as_deref()) {
-        row("hook trust", "trusted", true)
-    } else {
-        row(
-            "hook trust",
-            "not trusted (Codex will not run the hook)",
-            false,
-        )
-    });
+    let position = own_hook_position(hooks.as_deref(), &command);
+    rows.push(
+        if trust_recorded(config.as_deref(), marker.as_deref(), position) {
+            row("hook trust", "trusted", true)
+        } else {
+            row(
+                "hook trust",
+                "not trusted (Codex will not run the hook)",
+                false,
+            )
+        },
+    );
     rows
 }
 
