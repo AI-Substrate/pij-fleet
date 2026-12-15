@@ -18,7 +18,7 @@ plus links into the depth articles under [`docs/how/`](docs/how/).
 | `pij-rs` | The daemon (`pij-rs daemon`) and native CLI. Owns seats, delivery, spawn/revive/reap and governance records. |
 | `pij` CLI | The shim agents and humans use. It forwards a supported operation to the daemon or refuses with a named error. |
 | `/pij` skill | The intent router: it selects a job protocol such as `ready`, `pair`, `delegate`, `peer`, `ops` or `prime`, then uses the CLI underneath. |
-| Harness integrations | OMP extension (`.omp/extensions/pij`), Copilot native extension (`.copilot/extensions/pij`), Claude Code hooks and statusline (installed by the daemon), Codex via its tmux pane. |
+| Harness integrations | OMP extension (`.omp/extensions/pij`), Copilot native extension (`.copilot/extensions/pij`), Claude Code hooks and statusline (installed by the daemon), Codex via its tmux pane plus a SessionStart hook and status line (installed by the daemon). |
 
 ---
 
@@ -114,6 +114,8 @@ from the code. The `pair` route drives the repo-local **flow-pair engine**
   statusline segment.
 - [`docs/how/copilot-native-extension.md`](docs/how/copilot-native-extension.md)
   — Copilot CLI's in-process receiver.
+- [`docs/how/codex-statusline.md`](docs/how/codex-statusline.md) — Codex's
+  pij status line and SessionStart auto-seat hook.
 - [`docs/how/pij-pane-signals.md`](docs/how/pij-pane-signals.md) — busy and
   typing signals from tmux panes.
 - [`docs/how/pij-telegram.md`](docs/how/pij-telegram.md) — the Telegram bridge.

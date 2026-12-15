@@ -417,7 +417,7 @@ pub fn plan_claude_message_display_hook(existing: Option<&str>, command: &str) -
 /// Install `command` as the single pij-managed entry under `hooks.<event>`.
 /// A command is pij-managed when it names `script_name`; foreign entries are
 /// preserved byte for byte and stale managed commands are reconciled in place.
-fn plan_claude_hook(
+pub(crate) fn plan_claude_hook(
     existing: Option<&str>,
     command: &str,
     event: &str,
@@ -934,7 +934,11 @@ pub fn claude_script_is_current(state_dir: &Path, name: &str) -> Option<bool> {
     Some(fs::read_to_string(state_dir.join(name)).ok().as_deref() == Some(embedded))
 }
 
-fn install_script(state_dir: &Path, name: &str, contents: &str) -> std::io::Result<PathBuf> {
+pub(crate) fn install_script(
+    state_dir: &Path,
+    name: &str,
+    contents: &str,
+) -> std::io::Result<PathBuf> {
     fs::create_dir_all(state_dir)?;
     let path = state_dir.join(name);
     if fs::read_to_string(&path).ok().as_deref() != Some(contents) {
@@ -1080,7 +1084,16 @@ fn ensure_home<F>(home: &Path, after: &str, plan: F) -> EnsureReport
 where
     F: FnOnce(Option<&str>) -> EnsurePlan,
 {
-    let path = home.join("settings.json");
+    ensure_file(home, "settings.json", after, plan)
+}
+
+/// Apply `plan` to `<home>/<file>`: back an existing file up as
+/// `<file>.bak-<millis>` before replacing it atomically.
+pub(crate) fn ensure_file<F>(home: &Path, file: &str, after: &str, plan: F) -> EnsureReport
+where
+    F: FnOnce(Option<&str>) -> EnsurePlan,
+{
+    let path = home.join(file);
     let existing = match fs::read_to_string(&path) {
         Ok(existing) => Some(existing),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -1110,7 +1123,7 @@ where
                 );
             }
             let backup = if existing.is_some() {
-                let backup = home.join(format!("settings.json.bak-{}", unix_millis()));
+                let backup = home.join(format!("{file}.bak-{}", unix_millis()));
                 if let Err(error) = fs::copy(&path, &backup) {
                     return report(
                         home,
@@ -1241,7 +1254,7 @@ fn hook_entry_contains(entry: &Value, command: &str) -> bool {
         })
 }
 
-fn shell_command(path: &Path) -> String {
+pub(crate) fn shell_command(path: &Path) -> String {
     let path = path.to_string_lossy();
     if path.bytes().all(|byte| {
         byte.is_ascii_alphanumeric()
@@ -1256,7 +1269,7 @@ fn shell_command(path: &Path) -> String {
     }
 }
 
-fn atomic_replace(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+pub(crate) fn atomic_replace(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let name = path
         .file_name()
@@ -1366,7 +1379,7 @@ fn string_end(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-fn unix_millis() -> u128 {
+pub(crate) fn unix_millis() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

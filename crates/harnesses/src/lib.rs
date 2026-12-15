@@ -5,6 +5,7 @@ mod adapter;
 pub mod alts;
 mod claude_settings;
 pub mod codex;
+pub mod codex_setup;
 mod composer;
 mod interaction;
 mod models;

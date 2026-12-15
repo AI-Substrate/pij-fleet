@@ -561,6 +561,13 @@ never advises `pij adopt`: adopting the inherited pane is how a Codex seat was
 once registered as a parentless stranger. Callers without `CODEX_THREAD_ID` are
 unaffected.
 
+**Status line and hand-started seats.** A daemon boot (or `pij-rs codex-setup`)
+installs pij's Codex status line (`pij-rs statusline codex`, an MCP provider)
+and a SessionStart hook. The status-line server adopts a hand-started Codex's
+pane once at launch; the hook adopts again at the first prompt as the backstop.
+Neither adopts a spawned seat, which the binder binds. See
+[codex-statusline.md](codex-statusline.md).
+
 ## Verified paneless external admission
 
 `pij inbox register --json` is served through Rust authority for external

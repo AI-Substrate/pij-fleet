@@ -117,6 +117,7 @@ Requires `tmux`.
 | OMP extension | `.omp/extensions/pij/` |
 | Copilot native extension | `.copilot/extensions/pij/` |
 | Claude Code hook + statusline scripts | `harness/scripts/claude-*-pij.sh` |
+| Codex SessionStart hook script | `harness/scripts/codex-session-start-pij.sh` |
 | OMP model overrides / MCP config | `.omp/models.yml`, `.omp/mcp.json` |
 | Link script | `harness/scripts/link-global.ts` |
 | Driver SDK (typed smoke) | `harness/driver/` |

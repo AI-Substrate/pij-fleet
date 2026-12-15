@@ -351,7 +351,7 @@ pub fn plain_id(raw: &str, owns: &dyn Fn(ProcIdentity) -> bool) -> Option<String
 
 /// The local process an `ok` whoami answer records for its seat. A remote seat
 /// (`machine`) or one with no recorded process has none here.
-fn seat_proc(raw: &str) -> Option<ProcIdentity> {
+pub(crate) fn seat_proc(raw: &str) -> Option<ProcIdentity> {
     let value: Value = serde_json::from_str(raw).ok()?;
     let data = value.get("data")?;
     if data
@@ -409,7 +409,7 @@ pub fn runs_under(
 }
 
 /// jq `[(.data.id // ""), (.data.pending_fyis // 0 | tostring)] | join("\u001f")`.
-fn whoami_fields(raw: &str) -> Option<(String, String)> {
+pub(crate) fn whoami_fields(raw: &str) -> Option<(String, String)> {
     let root: Value = serde_json::from_str(raw).ok()?;
     let data = index(&root, "data")?;
     let id = alt(index(data, "id")?, &Value::from("")).clone();

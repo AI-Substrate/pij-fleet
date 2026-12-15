@@ -20,7 +20,7 @@ store under `~/.pij-rs`.
  OMP session ──┐  pij extension (.omp/extensions/pij)
  Claude Code ──┤  SessionStart / prompt / stop hooks + statusline
  Copilot CLI ──┤  native extension (.copilot/extensions/pij)      ┌───────────────────┐
- Codex       ──┤  tmux-bound seat                          ──────▶│ pij-rs daemon     │
+ Codex       ──┤  tmux-bound seat, SessionStart hook + statusline ▶│ pij-rs daemon     │
                │                                                  │ 127.0.0.1:7461    │
  you / scripts ┴─ `pij` CLI (shim)  /  `pij-rs` CLI (native) ────▶│ store: ~/.pij-rs  │
                                                                   └───────────────────┘
@@ -94,6 +94,7 @@ Inside an agent, prefer the skill: `/pij ready`, `/pij peer`, `/pij delegate`,
 | Prime governance and batons | [`docs/how/pij-prime.md`](docs/how/pij-prime.md), [`docs/how/pij-orchestration-baton.md`](docs/how/pij-orchestration-baton.md) |
 | Claude Code seats and statusline | [`docs/how/claude-auto-seat.md`](docs/how/claude-auto-seat.md), [`docs/how/claude-statusline.md`](docs/how/claude-statusline.md) |
 | Copilot CLI native extension | [`docs/how/copilot-native-extension.md`](docs/how/copilot-native-extension.md) |
+| Codex seats and status line | [`docs/how/codex-statusline.md`](docs/how/codex-statusline.md) |
 | Coder + reviewer loops | [`docs/how/flow-pair.md`](docs/how/flow-pair.md) |
 | Telegram bridge | [`docs/how/pij-telegram.md`](docs/how/pij-telegram.md) |
 | Building and the npm supply-chain policy | [`docs/how/build.md`](docs/how/build.md) |
