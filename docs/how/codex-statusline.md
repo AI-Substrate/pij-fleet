@@ -39,6 +39,16 @@ tokens, and the 5-hour limit when Codex reports one. The pij segment is:
 | `⛓ daemon down` | the daemon did not answer within 1.5 s |
 | (none) | not in tmux |
 
+**The daemon reads this line back.** Readiness, composer recognition (before
+any delivery) and the observed model all parse the Codex footer, so they
+recognize this line as well as Codex's own `<model> <effort> · <cwd>`: a pij
+segment (`⛓` as a whole word, or `⚠ double:`) before `•`, and the model as the
+first word after it. It names no cwd. The marks are one set of constants in
+`crates/harnesses/src/codex_setup.rs`, shared by this renderer and the parser,
+and a test renders every pij segment and parses it back. The first version of
+this line was never recognized, so every delivery to such a seat was held
+`unrecognized` to the hold limit (2026-12-15, pane %1711).
+
 A render only asks `whoami --pane`. The one exception is the startup adopt
 below, which happens at most once, early in the server's life, and never from a
 render after that.

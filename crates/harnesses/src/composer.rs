@@ -1,3 +1,7 @@
+use crate::codex_setup::{
+    CODEX_STATUSLINE_DOUBLE_MARK, CODEX_STATUSLINE_MODEL_MARK, CODEX_STATUSLINE_SEAT_MARK,
+};
+
 /// The composer portion recognized in a rendered terminal capture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ComposerRegion {
@@ -255,9 +259,11 @@ fn is_copilot_sidebar_hint(lower: &str) -> bool {
 
 /// The parts of a Codex footer line.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct CodexFooter<'a> {
-    pub(crate) model: &'a str,
-    pub(crate) cwd: Option<&'a str>,
+pub struct CodexFooter<'a> {
+    /// The model's first word.
+    pub model: &'a str,
+    /// The cwd, when the footer shows a path.
+    pub cwd: Option<&'a str>,
 }
 
 /// Codex renders `<model> <effort> · <cwd>` under its prompt, and since 0.164
@@ -277,7 +283,34 @@ pub(crate) struct CodexFooter<'a> {
 /// rest of a footer's shape and was read as model `⚠`, cwd `/status`
 /// (2026-10-26, pane %53). Every recorded footer has a two-word head, so a
 /// longer one reads unrecognized rather than misread.
-pub(crate) fn parse_codex_footer(line: &str) -> Option<CodexFooter<'_>> {
+///
+/// pij's own status line (#373, `crates/cli/src/codex_statusline.rs`) replaces
+/// that footer: `<dir> ⎇ <branch> ⛓ <seat> • <model> <effort> <state> …`.
+/// See [`parse_pij_footer`].
+#[must_use]
+pub fn parse_codex_footer(line: &str) -> Option<CodexFooter<'_>> {
+    parse_default_codex_footer(line).or_else(|| parse_pij_footer(line))
+}
+
+/// pij's Codex status line: a pij segment (a whole-word seat mark, or the
+/// double mark) before the model mark, and the model as the first word after
+/// it. It shows a folder name, never a path, so it names no cwd.
+fn parse_pij_footer(line: &str) -> Option<CodexFooter<'_>> {
+    let (pij, rest) = line.split_once(CODEX_STATUSLINE_MODEL_MARK)?;
+    let seat = pij
+        .split_whitespace()
+        .any(|word| word == CODEX_STATUSLINE_SEAT_MARK)
+        || pij.contains(CODEX_STATUSLINE_DOUBLE_MARK);
+    if !seat {
+        return None;
+    }
+    Some(CodexFooter {
+        model: rest.split_whitespace().next()?,
+        cwd: None,
+    })
+}
+
+fn parse_default_codex_footer(line: &str) -> Option<CodexFooter<'_>> {
     let mut segments = line.split('·').map(str::trim);
     let mut head = segments.next()?.split_whitespace();
     let model = head.next()?;
@@ -707,6 +740,72 @@ mod codex_0_164_warning_lines {
             ComposerRegion::Recognized(String::new()),
             "in-process layout with a session title"
         );
+    }
+}
+
+#[cfg(test)]
+mod codex_pij_statusline {
+    use super::{ComposerRegion, composer_region, is_codex_footer, parse_codex_footer};
+
+    /// Recorded 2026-12-15 from pane %1711 (a Codex seat showing pij's own
+    /// status line, #373), bottom lines only, cursor (2, 0). Its footer has no
+    /// `<model> <effort> · <cwd>` shape, so every delivery was held
+    /// `unrecognized` until the hold limit.
+    const CAPTURE: &str =
+        include_str!("../tests/fixtures/2026-12-15-codex-pij-statusline-pane-1711.txt");
+
+    #[test]
+    fn pij_statusline_composer_is_recognized() {
+        assert_eq!(
+            composer_region(CAPTURE, 2, 0),
+            ComposerRegion::Recognized(String::new())
+        );
+        let draft = CAPTURE.replace("› Ask Codex to do anything", "› human draft");
+        assert_eq!(
+            composer_region(&draft, 13, 0),
+            ComposerRegion::Recognized("human draft".to_string())
+        );
+    }
+
+    #[test]
+    fn pij_statusline_names_the_model_and_no_cwd() {
+        let footer = CAPTURE.lines().nth(2).expect("fixture has the footer");
+        let parsed = parse_codex_footer(footer).expect("pij footer parses");
+        assert_eq!(parsed.model, "GPT-6.3-Astra");
+        assert_eq!(parsed.cwd, None);
+    }
+
+    #[test]
+    fn agents_hint_line_is_not_a_footer() {
+        let hint = CAPTURE.lines().last().expect("fixture ends with the hint");
+        assert!(hint.contains("← for agents"), "{hint:?}");
+        assert!(!is_codex_footer(hint), "{hint:?}");
+    }
+
+    /// Every pij segment the renderer draws marks a footer; prose with a `•`
+    /// but no seat mark, or a seat mark with nothing after the `•`, does not.
+    #[test]
+    fn pij_statusline_variants_and_lookalikes() {
+        for footer in [
+            "  42% pij ⎇ main ⛓ pij-calm-otter (reviewer) ✉2 • GPT-X high working 104k/258k 5h 12%",
+            "  pij ⛓ registering… • GPT-X high",
+            "  pij ⛓ unregistered (pane held) • GPT-X",
+            "  pij ⛓ daemon down • GPT-X high",
+            "  pij ⚠ double: pij-calm-otter in %7 • GPT-X high",
+        ] {
+            assert_eq!(
+                parse_codex_footer(footer).map(|parsed| parsed.model),
+                Some("GPT-X"),
+                "{footer:?}"
+            );
+        }
+        for prose in [
+            "  • a bullet point in the transcript",
+            "  notes ⛓ chained • ",
+            "  ⛓ pij-calm-otter but no model mark",
+        ] {
+            assert!(!is_codex_footer(prose), "{prose:?}");
+        }
     }
 }
 

@@ -1334,6 +1334,27 @@ mod codex_0_153_4_footer {
 }
 
 #[cfg(test)]
+mod codex_pij_statusline_footer {
+    use super::{Harness, Readiness, classify_readiness, observed_cwd, observed_model};
+
+    const CAPTURE: &str =
+        include_str!("../tests/fixtures/2026-12-15-codex-pij-statusline-pane-1711.txt");
+
+    #[test]
+    fn pij_statusline_reads_ready_with_its_model() {
+        assert_eq!(
+            classify_readiness(Harness::Codex, CAPTURE),
+            Readiness::Ready
+        );
+        assert_eq!(
+            observed_model(Harness::Codex, CAPTURE).as_deref(),
+            Some("GPT-6.3-Astra")
+        );
+        assert_eq!(observed_cwd(Harness::Codex, CAPTURE), None);
+    }
+}
+
+#[cfg(test)]
 mod codex_0_164_footer {
     use super::{
         Harness, Readiness, classify_readiness, expand_home, observed_cwd, observed_model,
