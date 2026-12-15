@@ -14,6 +14,7 @@
 use pij_core::double_seat::CONVERSATION_LIVE_CODE;
 use pij_core::model::ProcIdentity;
 use pij_harnesses::codex_setup::{
+    CODEX_STATUSLINE_DOUBLE_MARK, CODEX_STATUSLINE_MODEL_MARK, CODEX_STATUSLINE_SEAT_MARK,
     CODEX_STATUSLINE_SERVER, CODEX_STATUSLINE_TOOL, CODEX_STATUSLINE_URI,
 };
 use serde_json::{Value, json};
@@ -140,7 +141,7 @@ fn pij_node(pij: &Pij) -> Option<Value> {
     Some(match pij {
         Pij::None => return None,
         Pij::Seat { id, role, fyis } => {
-            let mut label = format!("⛓ {id}");
+            let mut label = format!("{CODEX_STATUSLINE_SEAT_MARK} {id}");
             if let Some(role) = role {
                 label.push_str(&format!(" ({role})"));
             }
@@ -150,11 +151,23 @@ fn pij_node(pij: &Pij) -> Option<Value> {
             }
             json!({"type": "text", "children": children})
         }
-        Pij::Double(at) => text("red", format!("⚠ double: {at}")),
-        Pij::Registering => text("yellow", "⛓ registering…"),
-        Pij::Unregistered => text("status-metadata", "⛓ unregistered"),
-        Pij::PaneHeld => text("status-metadata", "⛓ unregistered (pane held)"),
-        Pij::DaemonDown => text("status-metadata", "⛓ daemon down"),
+        Pij::Double(at) => text("red", format!("{CODEX_STATUSLINE_DOUBLE_MARK} {at}")),
+        Pij::Registering => text(
+            "yellow",
+            format!("{CODEX_STATUSLINE_SEAT_MARK} registering…"),
+        ),
+        Pij::Unregistered => text(
+            "status-metadata",
+            format!("{CODEX_STATUSLINE_SEAT_MARK} unregistered"),
+        ),
+        Pij::PaneHeld => text(
+            "status-metadata",
+            format!("{CODEX_STATUSLINE_SEAT_MARK} unregistered (pane held)"),
+        ),
+        Pij::DaemonDown => text(
+            "status-metadata",
+            format!("{CODEX_STATUSLINE_SEAT_MARK} daemon down"),
+        ),
     })
 }
 
@@ -203,7 +216,7 @@ pub fn render(state: &Value, pij: &Pij, branch: Option<&str>) -> Value {
     if let Some(level) = model["reasoning_level"].as_str() {
         model_label.push_str(&format!(" {level}"));
     }
-    children.push(text("status-metadata", "•"));
+    children.push(text("status-metadata", CODEX_STATUSLINE_MODEL_MARK));
     children.push(text("status-model", model_label));
     if let Some(run) = thread["agent"]["state"].as_str() {
         children.push(json!({"type": "italic", "children": [text("status-state", run)]}));

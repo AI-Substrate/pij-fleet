@@ -262,3 +262,64 @@ fn the_startup_adopt_fires_only_for_an_unseated_hand_started_pane_early_on() {
         Some(Duration::from_millis(500))
     ));
 }
+
+/// The line Codex draws for a tree: a row's children one space apart (its
+/// `gap: 1`), a text node's own children run together.
+fn terminal_line(tree: &Value) -> String {
+    tree["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|node| {
+            let mut out = Vec::new();
+            leaves(node, &mut out);
+            out.concat()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The renderer and the daemon's composer recognizer share one shape: every
+/// pij segment this server draws reads back as a Codex footer with its model
+/// (2026-12-15, pane %1711: the first pij footer was never recognized, so
+/// every delivery to the seat was held `unrecognized`).
+#[test]
+fn every_rendered_footer_is_recognized_by_the_composer_parser() {
+    let state = json!({
+        "thread": {
+            "agent": {"state": "ready"},
+            "model": {"display_name": "GPT-6.3-Astra", "reasoning_level": "high"},
+            "workspace": {"cwd": "/w/hack"}
+        }
+    });
+    let seat = Pij::Seat {
+        id: "pij-advisory-bobcat".to_string(),
+        role: None,
+        fyis: 0,
+    };
+    let live = terminal_line(&render(&state, &seat, Some("main")));
+    assert_eq!(
+        live, "hack ⎇ main ⛓ pij-advisory-bobcat • GPT-6.3-Astra high ready",
+        "the line recorded live from pane %1711"
+    );
+    for pij in [
+        seat,
+        Pij::Seat {
+            id: "pij-calm-otter".to_string(),
+            role: Some("reviewer".to_string()),
+            fyis: 2,
+        },
+        Pij::Double("pij-calm-otter in %7".to_string()),
+        Pij::Registering,
+        Pij::Unregistered,
+        Pij::PaneHeld,
+        Pij::DaemonDown,
+    ] {
+        let line = format!("  {}", terminal_line(&render(&state, &pij, Some("main"))));
+        assert_eq!(
+            pij_harnesses::parse_codex_footer(&line).map(|footer| footer.model),
+            Some(Some("GPT-6.3-Astra")),
+            "{pij:?}: {line:?}"
+        );
+    }
+}

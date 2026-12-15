@@ -38,6 +38,17 @@ pub const CODEX_STATUSLINE_SERVER: &str = "pij-statusline";
 pub const CODEX_STATUSLINE_TOOL: &str = "pij_statusline";
 /// The resource Codex reads for each footer render.
 pub const CODEX_STATUSLINE_URI: &str = "ui://pij/statusline";
+/// The marks pij's Codex status line draws and the composer parser reads
+/// back: ONE definition, so the footer and its recognizer cannot drift (the
+/// first pij footer was never recognized, so every delivery to a Codex seat
+/// showing it was held `unrecognized`, 2026-12-15, pane %1711). The seat
+/// segment starts with the seat mark (`⛓ <seat>`, `⛓ registering…`), or the
+/// double mark for a second copy of a live conversation.
+pub const CODEX_STATUSLINE_SEAT_MARK: &str = "⛓";
+/// The pij segment shown for a second copy of a live conversation.
+pub const CODEX_STATUSLINE_DOUBLE_MARK: &str = "⚠ double:";
+/// The separator before `<model> <effort>`; the model is its first word.
+pub const CODEX_STATUSLINE_MODEL_MARK: &str = "•";
 /// The managed SessionStart hook script, under the daemon's hook dir.
 pub const CODEX_SESSION_START_SCRIPT_NAME: &str = "codex-session-start-pij.sh";
 const CODEX_SESSION_START_SCRIPT: &str =
