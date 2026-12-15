@@ -15,6 +15,7 @@ pub mod claude_display;
 pub mod claude_hooks;
 pub mod claude_stop;
 pub mod client;
+pub mod codex_statusline;
 pub mod decisions;
 pub mod docs;
 pub mod fleet_report;

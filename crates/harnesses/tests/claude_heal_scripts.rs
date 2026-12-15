@@ -474,6 +474,7 @@ fn scripts_spell_the_conversation_live_code_as_rust_defines_it() {
         "claude-session-start-pij.sh",
         "claude-user-prompt-submit-pij.sh",
         "claude-statusline-pij.sh",
+        "codex-session-start-pij.sh",
     ] {
         let text = std::fs::read_to_string(script(name)).unwrap();
         assert!(
@@ -608,5 +609,99 @@ fn status_line_heal_refused_as_closed_stops_adopting() {
     let (third, _, _) = hook(&root, "claude-statusline-pij.sh", &payload);
     assert!(third.contains("⛓ pij-closed-seat"), "{third:?}");
     assert!(!marker.exists(), "the closed marker is cleared");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Run the Codex SessionStart hook with the fake bin first on PATH, outside
+/// any spawn (`PIJ_SPAWN_ID` unset unless `spawn` names one) and in pane `%9`
+/// unless `pane` is `None`.
+fn codex_hook(root: &Path, pane: Option<&str>, spawn: Option<&str>) -> (String, i32) {
+    let path = format!(
+        "{}:{}",
+        root.join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let mut command = Command::new("sh");
+    command
+        .arg(script("codex-session-start-pij.sh"))
+        .env("PATH", path)
+        .env("HOME", root)
+        .env("PIJ_RS_STATE_DIR", root.join("state"))
+        .env("PIJ_RS_HOOK_RETRIES", "1")
+        .env_remove("TMUX_PANE")
+        .env_remove("PIJ_SPAWN_ID");
+    if let Some(pane) = pane {
+        command.env("TMUX_PANE", pane);
+    }
+    if let Some(spawn) = spawn {
+        command.env("PIJ_SPAWN_ID", spawn);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("run script");
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"session_id":"01a27751-356b-70d3-8348-dc4f9238168e","source":"startup"}"#)
+        .unwrap();
+    let output = child.wait_with_output().expect("script output");
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        output.status.code().unwrap_or(-1),
+    )
+}
+
+/// A hand-started Codex in tmux adopts its pane with its own thread; a spawned
+/// one (the binder's) and one outside tmux never adopt; a double warns the
+/// human and the model. Every path exits zero and leaves a log line.
+#[test]
+fn codex_session_start_hook_adopts_only_a_hand_started_codex_in_tmux() {
+    let root = pij_testkit::fresh_dir("pij-codex-session-start");
+    install(
+        &root,
+        "pij-rs",
+        "#!/bin/sh\ndir=$(dirname \"$0\")\ncase \" $* \" in\n  *\" ping \"*) exit 0 ;;\n  *\" adopt \"*) printf '%s\\n' \"$*\" >>\"$dir/adopts\"; [ -f \"$dir/refusal\" ] || exit 0; cat \"$dir/refusal\"; exit 1 ;;\nesac\n",
+    );
+
+    let (stdout, code) = codex_hook(&root, Some("%9"), None);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("adopted this Codex session"), "{stdout}");
+    assert_eq!(
+        adopts(&root),
+        ["adopt %9 --harness codex --harness-session 01a27751-356b-70d3-8348-dc4f9238168e"]
+    );
+
+    for (pane, spawn) in [(Some("%9"), Some("s-1")), (None, None)] {
+        let (stdout, code) = codex_hook(&root, pane, spawn);
+        assert_eq!((code, stdout.as_str()), (0, ""), "{pane:?} {spawn:?}");
+    }
+    assert_eq!(
+        adopts(&root).len(),
+        1,
+        "a spawned or paneless Codex never adopts"
+    );
+
+    std::fs::write(
+        root.join("bin/refusal"),
+        format!("pij adopt: FAILED — {}\n", double_meta()),
+    )
+    .unwrap();
+    let (stdout, code) = codex_hook(&root, Some("%9"), None);
+    assert_eq!(code, 0, "never blocks Codex's start");
+    assert_double_warning("SessionStart", &stdout);
+
+    let log = std::fs::read_to_string(root.join("state/hook.log")).unwrap();
+    for needle in [
+        "codex:adopted pane=%9",
+        "codex:skip:spawned pane=%9",
+        "codex:skip:no-tmux",
+        "codex:refused:adopt pane=%9",
+    ] {
+        assert!(log.contains(needle), "{needle} missing from {log}");
+    }
     let _ = std::fs::remove_dir_all(root);
 }

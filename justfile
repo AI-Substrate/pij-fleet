@@ -75,7 +75,8 @@ rs-install:
     echo "✓ $bin/pij-rs → $copy ($("$copy" --version))"
 
 # Read-only audit of the installed surfaces: CLI shim, pij-rs, OMP policy,
-# skill link, pij-managed Claude hooks, the Copilot extension, daemon health
+# skill link, pij-managed Claude hooks, pij's Codex status line and hook, the
+# Copilot extension, daemon health
 # and the Copilot cache proxy. Each one missing or stale prints its fix.
 doctor:
     @global_npm_root="$(npm root -g)"; \
@@ -86,6 +87,7 @@ doctor:
     @echo "skill:      $(readlink ~/.agents/skills/pij 2>/dev/null || echo '(unlinked — run: just pij-skill-link-global)')"
     just omp-doctor
     @pij-rs doctor claude-hooks 2>/dev/null || echo 'claude hooks: (unknown: pij-rs is missing or predates this check — run: just rs-install)'
+    @pij-rs doctor codex 2>/dev/null || echo 'codex:      (unknown: pij-rs is missing or predates this check — run: just rs-install)'
     @just _copilot-native-install-check || echo 'copilot:    (not ready — the fix is printed above)'
     @just copilot-sdk-contract || echo 'copilot sdk: (the installed Copilot SDK would not register pij: see above, and D-F208-1 in docs/how/copilot-native-extension.md)'
     @printf 'daemon:     '; pij-rs ping 2>/dev/null || echo '(not running — run: just bounce-rs)'

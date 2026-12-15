@@ -57,13 +57,14 @@ refuse() {
 	exit 1
 }
 
-# R271-002: crates embed these from outside crates/ (claude_settings.rs,
+# R271-002: crates embed these from outside crates/ (claude_settings.rs, codex_setup.rs,
 # community/layout.rs, community/templates.rs), so they are build inputs too.
 dirty=$(git status --porcelain --untracked-files=all -- Cargo.toml Cargo.lock .cargo crates \
 	.copilot/extensions/pij .omp/extensions/pij \
 	harness/scripts/claude-session-start-pij.sh harness/scripts/claude-user-prompt-submit-pij.sh \
 	harness/scripts/claude-stop-pij.sh harness/scripts/claude-message-display-pij.sh \
 	harness/scripts/claude-statusline-pij.sh harness/scripts/copilot-statusline-pij.sh \
+	harness/scripts/codex-session-start-pij.sh \
 	.dd/schemas/pij templates/roles)
 [ -z "$dirty" ] || refuse "build inputs differ from HEAD (commit or remove them first):
 $dirty"

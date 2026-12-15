@@ -135,6 +135,10 @@ enum Command {
         #[arg(long, required = true)]
         remove: bool,
     },
+    /// Install pij's Codex status line and SessionStart auto-seat hook in the
+    /// Codex home now, as a daemon boot does (docs/how/codex-statusline.md).
+    /// Additive: backs files up first and never replaces a user's own choice.
+    CodexSetup,
     /// A pij-managed harness hook's pij side (run by the hook scripts).
     Hook {
         #[command(subcommand)]
@@ -231,12 +235,14 @@ enum Command {
     /// Render a harness status line from the payload on stdin (plan 180).
     ///
     /// `copilot`: the Copilot CLI status line, byte-identical to the plan-156
-    /// script it replaces, in one process instead of ~20. Hidden, like
-    /// `__spawn-child`: it is the managed script's plumbing, not an agent verb.
+    /// script it replaces, in one process instead of ~20. `codex`: the stdio
+    /// MCP server Codex's custom footer reads, one process per Codex session
+    /// (docs/how/codex-statusline.md). Hidden, like `__spawn-child`: it is
+    /// managed plumbing, not an agent verb.
     #[command(hide = true)]
     Statusline {
         /// Which status line to render.
-        #[arg(value_parser = ["copilot"])]
+        #[arg(value_parser = ["copilot", "codex"])]
         kind: String,
     },
     /// Name the seat this caller is, from the store it registered into.
@@ -1149,6 +1155,9 @@ enum DoctorAction {
     /// Report every pij-managed Claude hook, missing or stale, with its fix (plan 226).
     #[command(name = "claude-hooks")]
     Hooks,
+    /// Report pij's Codex status line and SessionStart hook, missing or stale, with its fix.
+    #[command(name = "codex")]
+    Codex,
 }
 
 /// The fix for a flag conflict clap would otherwise only name, or `None` to
@@ -1284,7 +1293,10 @@ async fn run_with_runtime(cli: Cli) -> ExitCode {
 }
 
 async fn run(cli: Cli) -> ExitCode {
-    if let Command::Statusline { .. } = &cli.command {
+    if let Command::Statusline { kind } = &cli.command {
+        if kind == "codex" {
+            return statusline_codex(&cli).await;
+        }
         return statusline_copilot(&cli).await;
     }
     if let Command::SpawnChild {
@@ -1519,7 +1531,12 @@ async fn run(cli: Cli) -> ExitCode {
                 println!("{}", pij_cli::claude_hooks::render_doctor(&rows));
                 ExitCode::SUCCESS
             }
+            DoctorAction::Codex => run_codex_doctor(cli.json, &hook_dir),
         };
+    }
+
+    if let Command::CodexSetup = &cli.command {
+        return run_codex_setup(cli.json, &hook_dir);
     }
 
     if let Command::ClaudeHooks { .. } = &cli.command {
@@ -1660,6 +1677,7 @@ async fn run(cli: Cli) -> ExitCode {
         Command::ClaudeHooks { .. } => {
             unreachable!("claude-hooks returned before client construction")
         }
+        Command::CodexSetup => unreachable!("codex-setup returned before client construction"),
         Command::Peers { .. } => unreachable!("peers returned before client construction"),
         Command::CacheProxy { .. } => {
             unreachable!("cache-proxy returned before client construction")
@@ -2815,6 +2833,254 @@ fn caller_claude_warning(harness: &str, config_dir: Option<OsString>) -> Option<
 /// `pij-rs statusline copilot` (plan 180): what the plan-156 script printed,
 /// rendered in this one process. The script's own launches (jq, awk, git,
 /// basename, a `pij-rs whoami` CLI, subshells) were ~20 per refresh.
+/// How long the Codex line reuses one whoami answer: a named seat for 5 s,
+/// anything else (registering, unregistered) for 2 s so a new seat shows soon.
+const CODEX_SEAT_TTL: Duration = Duration::from_secs(5);
+const CODEX_UNSEATED_TTL: Duration = Duration::from_secs(2);
+/// A whoami slower than this renders `daemon down`: Codex gives a read 5 s and
+/// stops its reader after three timeouts, so a stuck daemon must not reach it.
+const CODEX_WHOAMI_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// `pij-rs statusline codex`: the stdio MCP server Codex's custom footer reads
+/// about once a second (docs/how/codex-statusline.md). One process per Codex
+/// session; a read launches nothing: the daemon is asked over HTTP at most
+/// once per TTL, the branch is read from files (cached the same). A
+/// hand-started Codex's pane is adopted once, in-process, early in this
+/// server's life (`startup_adopt_due`).
+async fn statusline_codex(cli: &Cli) -> ExitCode {
+    use pij_cli::codex_statusline::{Pij, pij_state, render, reply, startup_adopt_due};
+    use std::io::BufRead;
+
+    let read = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
+    let pane = read("TMUX_PANE");
+    let spawned = read("PIJ_SESSION_ID");
+    let spawn_launch = read("PIJ_SPAWN_ID").is_some();
+    let born = std::time::Instant::now();
+    let mut adopt_tries = 0;
+    let mut last_adopt: Option<std::time::Instant> = None;
+    let mut seat: Option<(std::time::Instant, Pij)> = None;
+    let mut branch: Option<(std::time::Instant, String, Option<String>)> = None;
+    let mut stdin = std::io::stdin().lock();
+    let mut stdout = std::io::stdout();
+    loop {
+        let mut line = String::new();
+        match tokio::task::block_in_place(|| stdin.read_line(&mut line)) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = line.trim_end();
+        if line.contains("\"resources/read\"") {
+            let stale = seat.as_ref().is_none_or(|(at, pij)| {
+                let ttl = if matches!(pij, Pij::Seat { .. }) {
+                    CODEX_SEAT_TTL
+                } else {
+                    CODEX_UNSEATED_TTL
+                };
+                at.elapsed() >= ttl
+            });
+            if stale {
+                let raw = match &pane {
+                    Some(pane) => Some(
+                        tokio::time::timeout(
+                            CODEX_WHOAMI_TIMEOUT,
+                            statusline_whoami_text(cli, pane),
+                        )
+                        .await
+                        .unwrap_or_default(),
+                    ),
+                    None => None,
+                };
+                let mut pij = pij_state(raw.as_deref(), &statusline_owns, spawned.as_deref());
+                if let Some(pane) = &pane
+                    && startup_adopt_due(
+                        &pij,
+                        true,
+                        spawn_launch,
+                        adopt_tries,
+                        born.elapsed(),
+                        last_adopt.map(|at| at.elapsed()),
+                    )
+                {
+                    adopt_tries += 1;
+                    last_adopt = Some(std::time::Instant::now());
+                    let thread = serde_json::from_str::<Value>(line).ok().and_then(|request| {
+                        request["params"]["_meta"]["com.openai/codex-statusline-state"]["thread"]
+                            ["id"]
+                            .as_str()
+                            .map(str::to_string)
+                    });
+                    if statusline_codex_adopt(cli, pane, thread.as_deref()).await {
+                        adopt_tries = u32::MAX;
+                        let raw = tokio::time::timeout(
+                            CODEX_WHOAMI_TIMEOUT,
+                            statusline_whoami_text(cli, pane),
+                        )
+                        .await
+                        .unwrap_or_default();
+                        pij = pij_state(Some(&raw), &statusline_owns, spawned.as_deref());
+                    }
+                }
+                seat = Some((std::time::Instant::now(), pij));
+            }
+        }
+        let pij = seat.as_ref().map_or(Pij::None, |(_, pij)| pij.clone());
+        let mut footer = |state: &Value| {
+            let cwd = state["thread"]["workspace"]["cwd"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let fresh = branch
+                .as_ref()
+                .is_some_and(|(at, dir, _)| *dir == cwd && at.elapsed() < CODEX_SEAT_TTL);
+            if !fresh {
+                let name = (!cwd.is_empty())
+                    .then(|| pij_cli::statusline::git_branch(Path::new(&cwd)))
+                    .flatten();
+                branch = Some((std::time::Instant::now(), cwd, name));
+            }
+            render(
+                state,
+                &pij,
+                branch.as_ref().and_then(|(_, _, name)| name.as_deref()),
+            )
+        };
+        if let Some(answer) = reply(line, &mut footer)
+            && (writeln!(stdout, "{answer}").is_err() || stdout.flush().is_err())
+        {
+            break;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// The startup adopt's one daemon call: `pij-rs adopt <pane> --harness codex
+/// --harness-session <thread>`, made in-process (no launch). Logged to
+/// `hook.log` as the SessionStart hook logs, `codex:statusline:…`.
+async fn statusline_codex_adopt(cli: &Cli, pane: &str, thread: Option<&str>) -> bool {
+    let Ok(client) = statusline_client(cli) else {
+        return false;
+    };
+    let mut argv = adopt_argv(Some(pane), "codex", None);
+    if let Some(thread) = thread {
+        argv.extend(["--harness-session".to_string(), thread.to_string()]);
+    }
+    let mut caller = caller_context();
+    caller.session_id = None;
+    let request = IdentityRequest {
+        argv,
+        caller: Some(caller),
+        ..IdentityRequest::default()
+    };
+    let response = tokio::time::timeout(Duration::from_secs(3), client.adopt(&request)).await;
+    let (ok, outcome) = match response {
+        Ok(response) if response.ok => (true, "adopted".to_string()),
+        Ok(response) => (
+            false,
+            format!(
+                "refused:adopt reason={}",
+                render(&response, true).replace('\n', " ")
+            ),
+        ),
+        Err(_) => (false, "refused:adopt reason=timed out".to_string()),
+    };
+    let state_dir = std::env::var_os("PIJ_RS_STATE_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".pij-rs")));
+    if let Some(state_dir) = state_dir
+        && let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(state_dir.join("hook.log"))
+    {
+        let at = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default();
+        let _ = writeln!(log, "{at} codex:statusline:{outcome} pane={pane}");
+    }
+    ok
+}
+
+/// Install pij's Codex footprint in the Codex home now (`pij-rs codex-setup`,
+/// and a daemon boot).
+fn codex_setup_now(hook_dir: &Path) -> Option<pij_harnesses::codex_setup::CodexEnsureReport> {
+    use pij_harnesses::codex_setup::{AppServer, CodexConfigApi, ensure_codex};
+    let home = pij_harnesses::codex::codex_home()?;
+    let mut connect = |home: &Path| -> Result<Box<dyn CodexConfigApi>, String> {
+        AppServer::connect(home).map(|server| Box::new(server) as Box<dyn CodexConfigApi>)
+    };
+    Some(ensure_codex(&home, hook_dir, &mut connect))
+}
+
+fn codex_setup_summary(report: &pij_harnesses::codex_setup::CodexEnsureReport) -> String {
+    let mut parts = Vec::new();
+    if let Some(error) = &report.error {
+        parts.push(format!("error: {error}"));
+    }
+    if report.hooks_changed {
+        parts.push("hooks.json SessionStart hook installed".to_string());
+    }
+    if !report.config_edits.is_empty() {
+        parts.push(format!(
+            "config.toml set {}",
+            report.config_edits.join(", ")
+        ));
+    }
+    for backup in &report.backups {
+        parts.push(format!("backup {}", backup.display()));
+    }
+    for note in &report.left_alone {
+        parts.push(format!("left alone: {note}"));
+    }
+    if parts.is_empty() {
+        parts.push("already installed".to_string());
+    }
+    format!("{}: {}", report.home.display(), parts.join("; "))
+}
+
+fn run_codex_setup(json: bool, hook_dir: &Path) -> ExitCode {
+    let Some(report) = codex_setup_now(hook_dir) else {
+        eprintln!("pij-rs codex-setup: no Codex home (set CODEX_HOME or HOME)");
+        return ExitCode::FAILURE;
+    };
+    if json {
+        let body = json!({
+            "home": report.home,
+            "hooks_changed": report.hooks_changed,
+            "config_edits": report.config_edits,
+            "backups": report.backups,
+            "left_alone": report.left_alone,
+            "launched_codex": report.launched_codex,
+            "error": report.error,
+        });
+        emit(&Envelope::ok("pij codex-setup", body), true);
+    } else {
+        println!("pij-rs codex: {}", codex_setup_summary(&report));
+    }
+    if report.error.is_some() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn run_codex_doctor(json: bool, hook_dir: &Path) -> ExitCode {
+    let Some(home) = pij_harnesses::codex::codex_home() else {
+        println!("codex:      (no Codex home: set CODEX_HOME or HOME)");
+        return ExitCode::SUCCESS;
+    };
+    let rows = pij_harnesses::codex_setup::doctor_codex(&home, hook_dir);
+    if json {
+        return emit(&Envelope::ok("pij doctor codex", rows), true);
+    }
+    for row in rows {
+        match row.fix {
+            Some(fix) => println!("codex {}: {} — {fix}", row.item, row.status),
+            None => println!("codex {}: {}", row.item, row.status),
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 async fn statusline_copilot(cli: &Cli) -> ExitCode {
     let mut payload = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut payload);
@@ -3279,6 +3545,14 @@ async fn run_daemon(
     }
     match pij_daemon::boot(&config, state_dir).await {
         Ok(daemon) => {
+            // The Codex status line and auto-seat hook (docs/how/codex-statusline.md),
+            // off the boot path: drift may start `codex app-server` once.
+            let codex_hook_dir = hook_dir.clone();
+            std::thread::spawn(move || {
+                if let Some(report) = codex_setup_now(&codex_hook_dir) {
+                    println!("pij-rs codex: {}", codex_setup_summary(&report));
+                }
+            });
             for (kind, label, reports) in [
                 (
                     "config.claude-inbound-ensured",
@@ -5551,6 +5825,7 @@ impl Command {
             Command::Daemon { .. } => "pij daemon",
             Command::Doctor { .. } => "pij doctor",
             Command::ClaudeHooks { .. } => "pij claude-hooks",
+            Command::CodexSetup => "pij codex-setup",
             Command::Hook { .. } => "pij hook",
             Command::Peers { .. } => "pij peers",
             Command::CacheProxy { .. } => "pij cache-proxy",
@@ -6820,12 +7095,14 @@ PEC notice";
                 // `report` (u-report), adopt/whoami/phonehome (u-identity) and
                 // `state` (u-readback), `doctor` (plan 126) and `fleet-report` (plan 162),
                 // `claude-hooks` and `hook` (plan 226), `cache-proxy` (plan 228).
+                // `codex-setup` (the Codex status line and SessionStart hook).
                 "daemon",
                 "cache-proxy",
                 "peers",
                 "ping",
                 "doctor",
                 "claude-hooks",
+                "codex-setup",
                 "hook",
                 "register",
                 "adopt",
@@ -6956,7 +7233,8 @@ PEC notice";
                 "claude-inbound",
                 "claude-hook",
                 "claude-statusline",
-                "claude-hooks"
+                "claude-hooks",
+                "codex"
             ]
         );
         assert!(Cli::try_parse_from(["pij-rs", "doctor", "claude-hook"]).is_ok());
