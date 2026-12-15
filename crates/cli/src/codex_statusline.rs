@@ -84,9 +84,17 @@ pub fn pij_state(
                 Pij::PaneHeld
             }
         }
-        Some(false) if spawned.is_some() => Pij::Registering,
-        Some(false) => Pij::Unregistered,
-        None => Pij::DaemonDown,
+        // Only the daemon declining (no seat on this pane) means no seat. An
+        // adapter, auth or version failure means the daemon wasn't reached or
+        // couldn't be trusted, so it reads as down (review of #373).
+        Some(false) if matches!(value["error"].as_str(), Some("refused" | "not_found")) => {
+            if spawned.is_some() {
+                Pij::Registering
+            } else {
+                Pij::Unregistered
+            }
+        }
+        Some(false) | None => Pij::DaemonDown,
     }
 }
 

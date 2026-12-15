@@ -62,6 +62,47 @@ fn a_second_copy_of_a_live_conversation_says_double() {
     );
 }
 
+/// Review of #373: the status line's own client answers a daemon it can't
+/// reach (no key, connection refused, a bad address) with an adapter refusal
+/// envelope, not bare text. That is a down daemon, never "unregistered", and
+/// so never a reason to adopt.
+#[test]
+fn an_unreached_daemon_is_down_never_unregistered() {
+    let unreached = crate::render(
+        &crate::setup_refusal::<Value>(
+            "pij whoami",
+            pij_core::error::PijError::Adapter {
+                adapter: "transport".to_string(),
+                message: "connection refused".to_string(),
+            },
+        ),
+        true,
+    );
+    assert!(unreached.contains("\"ok\":false"), "{unreached}");
+    for spawned in [None, Some("pij-calm-otter")] {
+        let pij = pij_state(Some(&unreached), &mine, spawned);
+        assert_eq!(pij, Pij::DaemonDown, "{spawned:?}");
+        assert!(!startup_adopt_due(
+            &pij,
+            true,
+            false,
+            0,
+            Duration::ZERO,
+            None
+        ));
+    }
+    for kind in ["auth", "skew", "adapter"] {
+        let raw = format!(r#"{{"ok":false,"command":"pij whoami","v":2,"error":"{kind}"}}"#);
+        assert_eq!(
+            pij_state(Some(&raw), &mine, None),
+            Pij::DaemonDown,
+            "{kind}"
+        );
+    }
+    let absent = r#"{"ok":false,"command":"pij whoami","v":2,"error":"not_found"}"#;
+    assert_eq!(pij_state(Some(absent), &mine, None), Pij::Unregistered);
+}
+
 #[test]
 fn no_pane_no_segment_and_no_answer_is_daemon_down() {
     assert_eq!(pij_state(None, &mine, None), Pij::None);

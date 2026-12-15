@@ -79,6 +79,13 @@ read from the repository files at most once per 5 s. Measured with two Codex
 seats running: 0 daemon launches in 30 s (`pij-rs --json ping`, `spawns`) and 0
 children of either status-line process in 20 s.
 
+The SessionStart hook (below) costs about 6 launches once per session, at the
+first prompt (`sh`, `date`, `mkdir`, `jq`, `pij-rs ping`, `pij-rs adopt`); a
+spawned seat's hook stops after about 3. With the daemon down it instead
+retries in the background: up to 30 rounds a second apart, each a `sleep` and a
+`pij-rs ping`, then one adopt or a give-up log line (`date`). That is at most
+about 62 launches over 30 s, once per session, never steady-state.
+
 ## The automatic seat
 
 A hand-started Codex in tmux gets its seat at launch, with no typing, from two
