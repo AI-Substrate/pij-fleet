@@ -1325,10 +1325,14 @@ impl RegistrationService {
             (None, _) => None,
         };
 
+        // A closed human seat's shell keeps running and may adopt again as a
+        // new seat (F149: a closed id never returns); its retired row is not
+        // a parent to be a subagent of.
+        let human = Harness::parse(&claim.harness) == Some(Harness::Human);
         let collision = proc.and_then(|identity| {
             seats.iter().find(|seat| {
                 seat.proc == Some(identity)
-                    && (!(native || paneless.is_some()) || seat.tombstoned_at.is_none())
+                    && (!(native || paneless.is_some() || human) || seat.tombstoned_at.is_none())
                     && seat.id != claimed_id
                     && predecessor.as_ref().is_none_or(|prev| prev.id != seat.id)
                     && spawn_predecessor.is_none_or(|previous| previous.id != seat.id)

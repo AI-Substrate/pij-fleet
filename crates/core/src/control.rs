@@ -13,6 +13,8 @@ pub const COPILOT_COMMANDS: [&str; 2] = ["compact", "restart"];
 /// Every other control is left to Copilot's native, user-operated controls.
 pub const COPILOT_CONTROL_REFUSAL: &str =
     "E-RS-CONTROL-UNSUPPORTED: use Copilot's native user controls";
+/// A human seat (`pij adopt --human`) has no harness to run a control in.
+pub const HUMAN_CONTROL_REFUSAL: &str = "E-RS-CONTROL-HUMAN: a human seat runs no harness, so it takes no remote control (compact, clear, restart); send it a message instead";
 /// A Copilot-only control sent to another harness.
 pub const COPILOT_ONLY_REFUSAL: &str = "E-RS-CONTROL-UNSUPPORTED: `restart` is Copilot's /restart; other harnesses have no such control";
 
@@ -59,6 +61,9 @@ pub fn validate_command(command: &str, body: &str) -> Result<(), String> {
 /// Copilot controls other than [`COPILOT_COMMANDS`] and paneless targets return
 /// stable refusal codes.
 pub fn validate_target(command: &str, target: &SeatDescriptor) -> Result<(), String> {
+    if !target.harness.is_agent() {
+        return Err(HUMAN_CONTROL_REFUSAL.to_string());
+    }
     if target.harness == Harness::Copilot && !COPILOT_COMMANDS.contains(&command) {
         return Err(COPILOT_CONTROL_REFUSAL.to_string());
     }
@@ -131,6 +136,18 @@ mod tests {
         copilot.pane = None;
         let refusal = validate_target("compact", &copilot).expect_err("paneless");
         assert!(refusal.starts_with("E-RS-CONTROL-PANELESS"), "{refusal}");
+    }
+
+    #[test]
+    fn a_human_seat_takes_no_control_at_all() {
+        let mut human = SeatDescriptor::new("person", Harness::Human, "/tree");
+        human.pane = Some("%1".into());
+        for command in ALLOWED_COMMANDS.iter().chain(&COPILOT_COMMANDS) {
+            assert_eq!(
+                validate_target(command, &human),
+                Err(HUMAN_CONTROL_REFUSAL.to_string())
+            );
+        }
     }
 
     /// F212: `restart` is Copilot's `/restart`. Typed into an OMP, Claude or

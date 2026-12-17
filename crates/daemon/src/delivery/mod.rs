@@ -169,6 +169,15 @@ pub(crate) fn carrying_fyis(count: usize) -> String {
     )
 }
 
+/// A human seat (`pij adopt --human`): bound to its pane's shell, never typed
+/// into, and read only by `pij inbox` from that pane.
+pub(crate) fn human_pull(seat: &SeatDescriptor) -> bool {
+    seat.harness == Harness::Human && !seat.relay && seat.pane.is_some() && seat.proc.is_some()
+}
+
+/// The receipt reason for a message queued for a human seat.
+pub(crate) const HUMAN_PULL_REASON: &str = "human-pull: read with `pij inbox --wait` in its pane";
+
 pub(crate) fn paneless_pull(seat: &SeatDescriptor) -> bool {
     matches!(
         seat.harness,
@@ -1639,7 +1648,7 @@ impl DeliveryService {
                 // Copilot controls are typed into its pane, like Claude's (plan 186).
                 let extension_stream = matches!(recipient.harness, Harness::Omp | Harness::Pi)
                     || (recipient.harness == Harness::Copilot && msg.command.is_none());
-                let rung = if extension_stream {
+                let rung = if extension_stream || !recipient.harness.is_agent() {
                     DeliveryRung::Observe
                 } else {
                     let socket_available = msg.command.is_none()
@@ -1848,6 +1857,8 @@ impl DeliveryService {
                             (DeliveryEnqueue::Queued { not_before_ms, .. }, carried) => {
                                 let reason = if paneless_pull(&recipient) {
                                     None
+                                } else if !recipient.harness.is_agent() {
+                                    Some(HUMAN_PULL_REASON.to_string())
                                 } else if extension_stream {
                                     Some(
                                         if recipient.harness == Harness::Copilot
@@ -2229,9 +2240,11 @@ impl DeliveryService {
             let mut native_guard = self.native_lock.clone().lock_owned().await;
             let observed = self.inbox_recipient(seat, identity).await?;
             if let Some(liveness) = pull_liveness {
-                let recipient = observed.as_ref().filter(|seat| paneless_pull(seat))
-                    .ok_or_else(|| native_refusal("inbox --wait requires a verified paneless pull seat; pushed seats cannot wait"))?;
-                if !identity.matches(recipient) {
+                let recipient = observed.as_ref().filter(|seat| paneless_pull(seat) || human_pull(seat))
+                    .ok_or_else(|| native_refusal("inbox --wait requires a verified paneless pull seat or a human seat; pushed seats cannot wait"))?;
+                // A human seat has no native session: the shim resolved it
+                // from its own pane, and its shell must still be live.
+                if !human_pull(recipient) && !identity.matches(recipient) {
                     return Err(native_refusal(
                         "native incarnation mismatch for paneless pull",
                     ));

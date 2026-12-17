@@ -2168,3 +2168,159 @@ async fn take_over_is_for_the_prime_or_the_panes_own_process_and_retires_only_ot
     assert_eq!(world.queue.peek(&kinds).await.unwrap(), before);
     world.server.abort();
 }
+
+/// A plain process standing in for a person's shell: no children, no harness.
+struct PlainShell(std::process::Child);
+
+impl PlainShell {
+    fn new() -> Self {
+        Self(
+            std::process::Command::new("/bin/sleep")
+                .arg("60")
+                .spawn()
+                .expect("plain shell fixture"),
+        )
+    }
+}
+
+impl Drop for PlainShell {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A daemon whose pane `%77` runs `pid`, with real process liveness.
+async fn human_world(
+    registry: Arc<FakeRegistry>,
+    pid: u32,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let mut services = test_services(
+        registry,
+        Arc::new(FakeQueue::new(1_024).expect("queue")),
+        Arc::new(FakeSpine::new()),
+    )
+    .await;
+    services.tmux = Arc::new(FakeTmux::new().with_pane_process(
+        PANE,
+        PaneProcess {
+            pid,
+            cwd: FOLDER.to_string(),
+        },
+    ));
+    services.liveness = Arc::new(pij_harnesses::proc::ProcLiveness::new());
+    spawn(router_with_config(services, config("key", &[]))).await
+}
+
+/// `pij adopt --human`: the pane's own shell is the seat's process, the
+/// harness is recorded as `human`, and a re-adopt keeps the one seat.
+#[tokio::test]
+async fn adopt_human_binds_the_pane_shell_as_a_human_seat() {
+    let shell = PlainShell::new();
+    let registry = Arc::new(FakeRegistry::new());
+    let (addr, server) = human_world(registry.clone(), shell.0.id()).await;
+    let response = adopt(addr, &["adopt", PANE, "--harness", "human"]).await;
+    let status = response.status();
+    let body = response.text().await.expect("response");
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    let seats = live_seats(&registry).await;
+    assert_eq!(seats.len(), 1, "{seats:?}");
+    let seat = &seats[0];
+    assert_eq!(seat.harness, Harness::Human);
+    assert_eq!(seat.pane.as_deref(), Some(PANE));
+    assert_eq!(seat.proc.expect("bound to the shell").pid, shell.0.id());
+    assert_eq!(seat.harness_session, None);
+    assert_eq!(seat.folder, FOLDER);
+
+    // `--human` is the canonical spelling the `pij` shim forwards as is.
+    let again = adopt(addr, &["adopt", PANE, "--human"]).await;
+    assert_eq!(again.status(), reqwest::StatusCode::OK);
+    refusal_envelope(adopt(addr, &["adopt", PANE, "--human", "--harness", "claude"]).await).await;
+    let seats = live_seats(&registry).await;
+    assert_eq!(seats.len(), 1, "a re-adopt keeps the one seat: {seats:?}");
+    assert_eq!(seats[0].id, seat.id);
+    server.abort();
+
+    // Closed (a closed id never returns, F149), the same shell adopts again
+    // as a new seat: its retired row is not a parent to be a subagent of.
+    let mut closed = seats[0].clone();
+    closed.tombstoned_at = Some(1);
+    closed.tombstone_reason = Some(pij_core::model::OWNER_CLOSE.to_string());
+    let registry = Arc::new(FakeRegistry::new());
+    registry.put(closed.clone()).await.unwrap();
+    let (addr, server) = human_world(registry.clone(), shell.0.id()).await;
+    let response = adopt(addr, &["adopt", PANE, "--human"]).await;
+    let status = response.status();
+    let body = response.text().await.expect("response");
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    let seats = live_seats(&registry).await;
+    assert_eq!(seats.len(), 1, "{seats:?}");
+    assert_ne!(seats[0].id, closed.id);
+    assert_eq!(seats[0].proc, closed.proc);
+    server.abort();
+}
+
+/// Every `adopt --human` refusal writes nothing and carries its code.
+#[tokio::test]
+async fn adopt_human_refuses_agent_panes_paneless_calls_and_agent_flags() {
+    // An agent anywhere in the pane: adopt it as its harness instead.
+    let child = HarnessChild::new();
+    let registry = Arc::new(FakeRegistry::new());
+    let (addr, server) = human_world(registry.clone(), child.shell.id()).await;
+    let refusal = refusal_envelope(adopt(addr, &["adopt", PANE, "--harness", "human"]).await).await;
+    assert_eq!(
+        refusal.details.as_ref().unwrap()["code"],
+        identity::ADOPT_HUMAN
+    );
+    let message = refusal.meta.clone().unwrap_or_default();
+    assert!(message.contains("runs claude"), "{message}");
+    assert!(live_seats(&registry).await.is_empty());
+    server.abort();
+
+    let shell = PlainShell::new();
+    let registry = Arc::new(FakeRegistry::new());
+    let (addr, server) = human_world(registry.clone(), shell.0.id()).await;
+    // Not in tmux: no pane to bind.
+    let refusal = refusal_envelope(adopt(addr, &["adopt", "--harness", "human"]).await).await;
+    assert_eq!(
+        refusal.details.as_ref().unwrap()["code"],
+        identity::ADOPT_HUMAN
+    );
+    // Agent-only flags.
+    for flag in ["--harness-session", "--reclaim"] {
+        let refusal =
+            refusal_envelope(adopt(addr, &["adopt", PANE, "--harness", "human", flag, "x"]).await)
+                .await;
+        assert_eq!(
+            refusal.details.as_ref().unwrap()["code"],
+            identity::ADOPT_HUMAN
+        );
+    }
+    assert!(live_seats(&registry).await.is_empty());
+    server.abort();
+
+    // The pane already holds a live agent seat: never turned into a person.
+    let registry = Arc::new(FakeRegistry::new());
+    let mut agent = SeatDescriptor::new("pij-agent", Harness::Claude, FOLDER);
+    agent.pane = Some(PANE.into());
+    use pij_core::ports::LivenessPort as _;
+    agent.proc = Some(ProcIdentity {
+        pid: shell.0.id(),
+        proc_start: pij_harnesses::proc::ProcLiveness::new()
+            .proc_start(shell.0.id())
+            .await
+            .unwrap()
+            .expect("live fixture"),
+    });
+    registry.put(agent).await.unwrap();
+    let (addr, server) = human_world(registry.clone(), shell.0.id()).await;
+    let refusal = refusal_envelope(adopt(addr, &["adopt", PANE, "--harness", "human"]).await).await;
+    assert_eq!(
+        refusal.details.as_ref().unwrap()["code"],
+        identity::ADOPT_HUMAN
+    );
+    let seats = live_seats(&registry).await;
+    assert_eq!(seats.len(), 1);
+    assert_eq!(seats[0].harness, Harness::Claude);
+    server.abort();
+}

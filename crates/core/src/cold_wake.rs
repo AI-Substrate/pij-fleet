@@ -207,6 +207,11 @@ impl ColdCheck {
     }
 }
 
+/// The receipt's `cold_check` for a human seat (`pij adopt --human`): no
+/// model runs behind it, so there is no cache to wake cold and the guard does
+/// not apply.
+pub const HUMAN_SEAT_LABEL: &str = "n/a: human seat";
+
 /// `5m native`, `30m native`, `1h proxy`, `5m table@v1`: a TTL with its basis.
 pub fn ttl_text(ttl: &Fact<CacheTtl>) -> Option<String> {
     match ttl {

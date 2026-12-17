@@ -203,16 +203,19 @@ pub(crate) async fn after_hold(
 /// cache is known warm, deliver them now as one message. Cold or unknown keeps
 /// holding, so a flush can never be a cold wake. Best effort: a failure leaves
 /// the FYIs pending for the next real turn and never fails the caller.
+///
+/// A human seat (`pij adopt --human`) has no turn to ride and no cache to
+/// wake: each FYI flushes at once into its queue, read with `pij inbox`.
 async fn flush_if_warm(state: &AppState, recipient: &SeatId, now_ms: u64) {
     let delivery = &state.services.delivery;
-    match delivery.pending_fyi_count(recipient).await {
-        Ok(count) if count >= FLUSH_AT => {}
-        Ok(_) => return,
+    let count = match delivery.pending_fyi_count(recipient).await {
+        Ok(0) => return,
+        Ok(count) => count,
         Err(error) => {
             eprintln!("pij-rs could not count FYIs for {recipient}; not flushing: {error}");
             return;
         }
-    }
+    };
     let seat = match state.services.registry.get(recipient).await {
         Ok(Some(seat)) if seat.tombstoned_at.is_none() => seat,
         Ok(_) => return,
@@ -221,7 +224,9 @@ async fn flush_if_warm(state: &AppState, recipient: &SeatId, now_ms: u64) {
             return;
         }
     };
-    if !super::cold_wake::is_known_warm(state, &seat, now_ms).await {
+    if seat.harness.is_agent()
+        && (count < FLUSH_AT || !super::cold_wake::is_known_warm(state, &seat, now_ms).await)
+    {
         return;
     }
     if let Err(error) = delivery.flush_fyis(&seat).await {

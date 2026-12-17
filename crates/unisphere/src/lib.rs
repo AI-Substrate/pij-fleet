@@ -186,6 +186,8 @@ fn unisphere_harness(harness: Harness) -> Option<&'static str> {
         Harness::Copilot => Some(COPILOT_CLI),
         // A fold exists upstream but is provisional until Unisphere verifies it.
         Harness::Pi => None,
+        // No model, no transcript, no usage.
+        Harness::Human => None,
     }
 }
 
@@ -219,7 +221,7 @@ impl SessionStatusPort for UnisphereSessionStatus {
                 .copilot_sessions
                 .as_ref()
                 .map(|root| root.join(&target.session).join("events.jsonl")),
-            Harness::Claude | Harness::Omp | Harness::Codex | Harness::Pi => None,
+            Harness::Claude | Harness::Omp | Harness::Codex | Harness::Pi | Harness::Human => None,
         };
         let request = StatusTarget {
             harness: harness.to_string(),

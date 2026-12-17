@@ -139,6 +139,14 @@ pub fn validate_executable_override(harness: Harness, executable: Option<&str>) 
 /// Refuses `--effort` with a Copilot HydraFusion model, which routes effort itself.
 /// Executable overrides must be absolute paths and cannot name another harness.
 pub fn build_spawn_plan(input: SpawnPlanInput) -> Result<SpawnPlan> {
+    if input.harness == Harness::Human {
+        return Err(PijError::Adapter {
+            adapter: "spawn".to_string(),
+            message: "a human seat is not spawned: run `pij adopt --human` in the person's own \
+                      tmux pane"
+                .to_string(),
+        });
+    }
     if let Some(bin) = input.alt.as_ref().and_then(|alt| alt.bin.as_deref())
         && input.executable.is_some()
     {
@@ -227,6 +235,7 @@ pub fn build_spawn_plan(input: SpawnPlanInput) -> Result<SpawnPlan> {
             Harness::Copilot | Harness::Omp => args.push(format!("--resume={session}")),
             Harness::Pi => args.extend(["--session".to_string(), session.clone()]),
             Harness::Codex => args.extend(["resume".to_string(), session.clone()]),
+            Harness::Human => {}
         }
     }
     match input.harness {
@@ -300,6 +309,8 @@ pub fn build_spawn_plan(input: SpawnPlanInput) -> Result<SpawnPlan> {
                 args.extend(["-c".to_string(), format!("model_reasoning_effort={effort}")]);
             }
         }
+        // Refused at the top of this function.
+        Harness::Human => {}
     }
     if let Some(alt) = &input.alt {
         args.extend(alt.args.iter().cloned());

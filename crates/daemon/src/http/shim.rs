@@ -60,7 +60,7 @@ use pij_core::ports::SeatFilter;
 
 use super::identity::{self, CallerContext, Resolved};
 use super::{AppState, envelope, internal, refused};
-use crate::delivery::{NativeInboxIdentity, paneless_pull};
+use crate::delivery::{NativeInboxIdentity, human_pull, paneless_pull};
 
 pub(crate) const SEND: &str = "pij send";
 pub(crate) const INBOX: &str = "pij inbox";
@@ -926,15 +926,30 @@ pub(crate) async fn shim_inbox(State(state): State<AppState>, body: axum::body::
         Ok(seat) => seat,
         Err(response) => return *response,
     };
-    let pull = paneless_pull(&reader);
+    let human = human_pull(&reader);
+    let pull = paneless_pull(&reader) || human;
     if wait != InboxWait::NoWait && !pull {
         return refused(
             INBOX,
-            "inbox --wait requires a verified paneless pull seat; pushed seats cannot wait",
+            "inbox --wait requires a verified paneless pull seat or a human seat; pushed seats cannot wait",
+        );
+    }
+    // A human seat is read from its own pane only: no native session exists
+    // to prove the reader, so the pane it was adopted in is the proof.
+    if human
+        && request
+            .caller
+            .as_ref()
+            .and_then(|caller| caller.pane.as_ref())
+            != reader.pane.as_ref()
+    {
+        return refused(
+            INBOX,
+            "a human seat's inbox is read from its own tmux pane (the one `pij adopt --human` bound)",
         );
     }
     let identity = inbox_identity(request.caller.as_ref(), &reader);
-    if wait != InboxWait::NoWait && !identity.matches(&reader) {
+    if wait != InboxWait::NoWait && !human && !identity.matches(&reader) {
         return refused(
             INBOX,
             "inbox --wait requires the registered native session and live host tuple",
@@ -950,7 +965,7 @@ pub(crate) async fn shim_inbox(State(state): State<AppState>, body: axum::body::
             .delivery
             .claim_manual_native_inbox(&reader.id, &identity)
             .await
-    } else if pull && identity.native_session.is_some() {
+    } else if pull && (human || identity.native_session.is_some()) {
         state
             .services
             .delivery

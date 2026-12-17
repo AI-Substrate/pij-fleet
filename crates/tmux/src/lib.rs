@@ -1973,6 +1973,10 @@ fn harness_process_from_snapshot(
 }
 
 fn harness_command(command: &str, harness: Harness) -> bool {
+    // No process is a person: a binary named `human` is not a harness.
+    if harness == Harness::Human {
+        return false;
+    }
     let mut args = command.split_whitespace();
     let Some(executable) = args
         .next()
@@ -2000,8 +2004,62 @@ fn harness_command(command: &str, harness: Harness) -> bool {
         Harness::Codex => "/@openai/codex/",
         Harness::Pi => "/@earendil-works/pi-coding-agent/",
         Harness::Omp => "/@oh-my-pi/pi-coding-agent/",
+        Harness::Human => return false,
     };
     script.contains(package)
+}
+
+/// The agent harnesses `pij adopt --human` refuses to stand in for.
+const AGENT_HARNESSES: [Harness; 5] = [
+    Harness::Claude,
+    Harness::Copilot,
+    Harness::Codex,
+    Harness::Pi,
+    Harness::Omp,
+];
+
+/// The agent harness running anywhere in a pane's process tree, root
+/// included, if any: a pane running one adopts as that harness, never as a
+/// human seat. One `ps` snapshot, once per `adopt --human`, never per tick.
+#[must_use]
+pub fn agent_harness_in_pane(pane_pid: u32) -> Option<Harness> {
+    pij_core::spawns::record("ps.tmux-agent-harness-in-pane");
+    let output = Command::new("/bin/ps")
+        .args(["-Awwo", "pid=,ppid=,lstart=,command="])
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = std::str::from_utf8(&output.stdout).ok()?;
+    let processes: Vec<_> = text.lines().filter_map(process_row).collect();
+    agent_harness_from_snapshot(pane_pid, &processes)
+}
+
+fn agent_harness_from_snapshot(
+    pane_pid: u32,
+    processes: &[(ProcIdentity, u32, &str)],
+) -> Option<Harness> {
+    let mut tree = vec![pane_pid];
+    let mut next = 0;
+    while next < tree.len() {
+        let parent = tree[next];
+        next += 1;
+        for (proc, ppid, _) in processes {
+            if *ppid == parent && !tree.contains(&proc.pid) {
+                tree.push(proc.pid);
+            }
+        }
+    }
+    processes
+        .iter()
+        .filter(|(proc, _, _)| tree.contains(&proc.pid))
+        .find_map(|(_, _, command)| {
+            AGENT_HARNESSES
+                .into_iter()
+                .find(|harness| harness_command(command, *harness))
+        })
 }
 
 /// Plan 182: tmux is resolved through PATH once and launched by the path found,
@@ -2168,6 +2226,38 @@ mod tests {
             None,
             "an unread start rejects the selection"
         );
+    }
+
+    /// `pij adopt --human`: an agent anywhere in the pane's tree, root
+    /// included, is named; a plain shell running `pij` is not an agent.
+    #[test]
+    fn agent_harness_in_a_pane_is_found_anywhere_in_its_tree() {
+        let proc = |pid| ProcIdentity {
+            pid,
+            proc_start: 10,
+        };
+        let plain = [
+            (proc(1), 0, "-zsh"),
+            (proc(2), 1, "node /usr/local/bin/pij adopt --human"),
+            (proc(3), 2, "pij-rs adopt %1 --harness human"),
+            (proc(9), 0, "/opt/bin/claude"),
+        ];
+        assert_eq!(super::agent_harness_from_snapshot(1, &plain), None);
+        let nested = [
+            (proc(1), 0, "-zsh"),
+            (proc(2), 1, "sh"),
+            (proc(3), 2, "/opt/bin/codex resume x"),
+        ];
+        assert_eq!(
+            super::agent_harness_from_snapshot(1, &nested),
+            Some(Harness::Codex)
+        );
+        let root = [(proc(1), 0, "/opt/bin/copilot")];
+        assert_eq!(
+            super::agent_harness_from_snapshot(1, &root),
+            Some(Harness::Copilot)
+        );
+        assert!(!super::harness_command("human", Harness::Human));
     }
 
     #[test]

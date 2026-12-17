@@ -19,6 +19,9 @@ use super::{
 
 const COMMAND: &str = "pij revive";
 
+/// A human seat (`pij adopt --human`) is never revived: nothing to relaunch.
+pub const REVIVE_HUMAN: &str = "E-RS-REVIVE-HUMAN";
+
 /// The one model `revive --cheap` relaunches on (plan 225): Sonnet 5.5, whose
 /// cache writes cost half of Opus's. Never Haiku: its 200k window can't hold
 /// the seats this is for.
@@ -481,6 +484,20 @@ pub(super) async fn revive_seat(
         }
         Err(error) => return internal(COMMAND, error),
     };
+    // A human seat has no harness to relaunch: its person re-adopts.
+    if !prior.harness.is_agent() {
+        let mut answer: Envelope<Value> = Envelope::refused(
+            COMMAND,
+            ErrorKind::Refused,
+            format!(
+                "{REVIVE_HUMAN} seat `{}` is a human seat: there is no harness to relaunch. \
+                 Its person runs `pij adopt --human` in their own tmux pane instead",
+                prior.id
+            ),
+        );
+        answer.details = Some(json!({"code": REVIVE_HUMAN, "seat": prior.id}));
+        return envelope(StatusCode::CONFLICT, &answer);
+    }
     // F267 step 2: a revive holds the spawn lock from here, so it names
     // itself for a stop that gives up on it (its folder only if printable).
     spawn_guard.name(if pij_core::admission::printable_path(&prior.folder) {
