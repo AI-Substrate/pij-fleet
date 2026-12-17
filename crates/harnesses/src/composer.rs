@@ -286,10 +286,35 @@ pub struct CodexFooter<'a> {
 ///
 /// pij's own status line (#373, `crates/cli/src/codex_statusline.rs`) replaces
 /// that footer: `<dir> ⎇ <branch> ⛓ <seat> • <model> <effort> <state> …`.
-/// See [`parse_pij_footer`].
+/// See [`parse_pij_footer`]. When that provider stops, Codex draws a
+/// failure line in its place: see [`parse_statusline_failure_footer`].
 #[must_use]
 pub fn parse_codex_footer(line: &str) -> Option<CodexFooter<'_>> {
-    parse_default_codex_footer(line).or_else(|| parse_pij_footer(line))
+    parse_default_codex_footer(line)
+        .or_else(|| parse_pij_footer(line))
+        .or_else(|| parse_statusline_failure_footer(line))
+}
+
+/// What Codex (0.178) draws where a stopped status line provider's line was,
+/// strings from its binary. A provider that misses Codex's 5 s read three
+/// times is stopped for the rest of the session (a paged-out provider on a
+/// swapping machine, 2026-12-17, pane %1748), and every delivery was held
+/// `unrecognized`. Delivery must not depend on the status line being healthy,
+/// so these are footers too, naming no model and no cwd.
+const CODEX_STATUSLINE_FAILURES: [&str; 3] = [
+    "Status line timed out",
+    "Status line failed",
+    "Status line unavailable",
+];
+
+fn parse_statusline_failure_footer(line: &str) -> Option<CodexFooter<'static>> {
+    let (head, tail) = line.trim().split_once('·')?;
+    (CODEX_STATUSLINE_FAILURES.contains(&head.trim()) && tail.trim() == "/statusline").then_some(
+        CodexFooter {
+            model: None,
+            cwd: None,
+        },
+    )
 }
 
 /// pij's Codex status line. Codex wraps it at its segments, and past three
@@ -861,6 +886,72 @@ mod codex_pij_statusline {
             "  • a bullet point in the transcript",
             "  a chain ⛓",
             "  ⛓ • GPT-X high",
+        ] {
+            assert!(!is_codex_footer(prose), "{prose:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod codex_statusline_failure {
+    use super::{
+        CodexFooter, ComposerRegion, codex_footer_model, composer_region, is_codex_footer,
+        parse_codex_footer,
+    };
+
+    /// Recorded 2026-12-17 from pane %1748 (Codex 0.178, 115 columns), bottom
+    /// lines only, cursor (2, 0): the pij status line provider was stopped
+    /// after missing Codex's read, and every delivery was held `unrecognized`.
+    const CAPTURE: &str =
+        include_str!("../tests/fixtures/2026-12-17-codex-statusline-timed-out-pane-1748.txt");
+
+    #[test]
+    fn timed_out_statusline_composer_is_recognized() {
+        assert_eq!(
+            composer_region(CAPTURE, 2, 0),
+            ComposerRegion::Recognized(String::new())
+        );
+        let draft = CAPTURE.replace("› Ask Codex to do anything", "› human draft");
+        assert_eq!(
+            composer_region(&draft, 13, 0),
+            ComposerRegion::Recognized("human draft".to_string())
+        );
+        assert_eq!(codex_footer_model(CAPTURE), None);
+    }
+
+    #[test]
+    fn every_failure_footer_names_no_model_and_no_cwd() {
+        for failure in ["timed out", "failed", "unavailable"] {
+            let footer = format!("Status line {failure} · /statusline");
+            for width in [115, 80, 60, 57] {
+                let line = format!("  {footer:<width$}", width = width - 2);
+                assert_eq!(
+                    parse_codex_footer(&line),
+                    Some(CodexFooter {
+                        model: None,
+                        cwd: None
+                    }),
+                    "{line:?}"
+                );
+            }
+            let capture =
+                CAPTURE.replace("Status line timed out", &format!("Status line {failure}"));
+            assert_eq!(
+                composer_region(&capture, 2, 0),
+                ComposerRegion::Recognized(String::new()),
+                "{failure}"
+            );
+        }
+    }
+
+    #[test]
+    fn statusline_prose_is_not_a_footer() {
+        for prose in [
+            "  Status line timed out",
+            "  Status line timed out · /status",
+            "  Status line slow · /statusline",
+            "  the Status line timed out · /statusline",
+            "  Status line timed out · /statusline · again",
         ] {
             assert!(!is_codex_footer(prose), "{prose:?}");
         }
