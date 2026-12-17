@@ -61,6 +61,14 @@ and a test renders every pij segment and parses it back. The first version of
 this line was never recognized, so every delivery to such a seat was held
 `unrecognized` to the hold limit (2026-12-15, pane %1711).
 
+**When the provider stops, delivery still works.** Codex stops reading the
+line for the rest of the session after the provider misses its 5 s read three
+times (on a swapping machine an idle provider can be paged out), and draws
+`Status line timed out · /statusline` in its place (or `failed`,
+`unavailable`). The parser reads those three lines as a footer with no model
+and no cwd, so deliveries are typed as usual (2026-12-17, pane %1748: they
+were held `unrecognized` before).
+
 A render only asks `whoami --pane`. The one exception is the startup adopt
 below, which happens at most once, early in the server's life, and never from a
 render after that.
