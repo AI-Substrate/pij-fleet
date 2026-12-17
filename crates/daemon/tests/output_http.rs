@@ -8,7 +8,7 @@ use std::sync::Arc;
 use pij_core::config::{AdapterChoice, Adapters, Config};
 use pij_core::delivery::delivery_kind;
 use pij_core::model::{Harness, Msg, SeatDescriptor, SeatId};
-use pij_core::ports::Queue;
+use pij_core::ports::{LivenessPort, Queue};
 use pij_daemon::community::Refusal;
 use pij_daemon::community::ddocs::Validator;
 use pij_daemon::community::directory::{DirectoryService, NoHook};
@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 const KEY: &str = "output-test-key";
 const WRITER: &str = "pij-writer";
 const PANE: &str = "%61";
+const PERSON: &str = "pij-person";
+const PERSON_PANE: &str = "%65";
 
 struct Validates;
 
@@ -115,6 +117,7 @@ async fn rig(name: &str) -> Rig {
             registry: AdapterChoice::Real,
             spine: AdapterChoice::Real,
             queue: AdapterChoice::Real,
+            liveness: AdapterChoice::Real,
             ..Adapters::default()
         },
         store_path: fresh.path(),
@@ -151,6 +154,17 @@ async fn rig(name: &str) -> Rig {
         seat.parent = parent.map(SeatId::from);
         services.registry.put(seat).await.expect("seat");
     }
+    // A person's seat (`pij adopt --human`), bound to this live process.
+    let mut person = SeatDescriptor::new(PERSON, Harness::Human, "/tmp");
+    person.pane = Some(PERSON_PANE.to_string());
+    let pid = std::process::id();
+    let proc_start = pij_harnesses::proc::ProcLiveness::new()
+        .proc_start(pid)
+        .await
+        .unwrap()
+        .expect("test process is live");
+    person.proc = Some(pij_core::model::ProcIdentity { pid, proc_start });
+    services.registry.put(person).await.expect("person");
     store
         .replace_assignments(
             "fleet",
@@ -637,4 +651,76 @@ async fn two_outputs_at_once_both_notify_under_their_own_commits() {
         b["data"]["notified"]["msg_id"]
     );
     assert_eq!(fyis(&rig, "pij-pm").await, 2, "both notices survive");
+}
+
+/// R376-001: a role output answered `--reply fyi` holds its notice through
+/// `DeliveryService::hold_fyi`, never the send route. A human requester
+/// already waiting in `pij inbox --wait` is woken with it at once.
+#[tokio::test]
+async fn a_role_output_fyi_reaches_a_waiting_human_requester_at_once() {
+    let rig = rig("pij-output-human").await;
+    rig.store
+        .record_role_request(&RoleRequest {
+            id: "req-person".into(),
+            project: "fleet".into(),
+            role: "reviewer".into(),
+            instance: String::new(),
+            requester: PERSON.into(),
+            body: "review #200".into(),
+            in_reply_to: None,
+            fyi: false,
+            reply: ReplyMode::Fyi,
+            limit_ms: None,
+            state: RequestState::Delivered,
+            holder: Some(WRITER.into()),
+            created_at: 1,
+            delivered_at: Some(1),
+            checkin_at: None,
+            escalated_at: None,
+            answered_at: None,
+        })
+        .await
+        .unwrap();
+    let addr = rig.addr;
+    let waiting = tokio::spawn(async move {
+        reqwest::Client::new()
+            .post(format!("http://{addr}/v1/shim/inbox"))
+            .bearer_auth(KEY)
+            .json(&json!({
+                "argv": ["inbox", "--wait", "20000", "--json"],
+                "caller": {"TMUX_PANE": PERSON_PANE},
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+    // The wait is subscribed before the output lands.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished(), "nothing to read yet");
+
+    let answered = call(
+        &rig,
+        "/v1/output",
+        &verdict("abcdef12", "pass", Some("req-person")),
+    )
+    .await;
+    assert_eq!(answered["data"]["notified"]["seat"], PERSON, "{answered}");
+    assert_eq!(answered["data"]["notified"]["mode"], "fyi", "{answered}");
+    assert_eq!(
+        fyis(&rig, PERSON).await,
+        0,
+        "nothing stays held for a person"
+    );
+
+    let page = tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+        .await
+        .expect("the waiting human is woken, not left to its timeout")
+        .unwrap();
+    let claims = page["data"].as_array().expect("claims").clone();
+    assert_eq!(claims.len(), 1, "{page}");
+    let body = claims[0]["message"]["body"].as_str().unwrap_or_default();
+    assert!(body.contains("[pij output]"), "{page}");
 }
