@@ -1218,7 +1218,7 @@ impl DeliveryService {
         }
         pij_core::delivery::require_recovery_authority(self.recovery_authority_shared)?;
         let at = (self.clock)()?;
-        let recipient =
+        let descriptor =
             self.registry
                 .get(&msg.to)
                 .await?
@@ -1227,7 +1227,7 @@ impl DeliveryService {
                     store: "the daemon registry".to_string(),
                 })?;
         if let DeliveryRoute::Tombstoned { reason } =
-            route(&msg.from, msg.from_machine.as_deref(), &recipient, true)?
+            route(&msg.from, msg.from_machine.as_deref(), &descriptor, true)?
         {
             return Err(PijError::SeatIsGone {
                 seat: msg.to,
@@ -1265,6 +1265,13 @@ impl DeliveryService {
                     pij_core::render::msg_id(&msg.msg_id)
                 ),
             });
+        }
+        // A human seat (`pij adopt --human`) has no turn for an FYI to ride
+        // and no cache to wake cold: whoever held it, it flushes now into the
+        // queue its person pulls with `pij inbox`, which also wakes a waiting
+        // `inbox --wait`. One flush per held FYI; no loop.
+        if !descriptor.harness.is_agent() {
+            self.flush_fyis(&descriptor).await?;
         }
         Ok(Receipt {
             msg_id: msg.msg_id,
@@ -5588,6 +5595,36 @@ mod tests {
                 .unwrap();
         }
         bodies
+    }
+
+    /// A human seat's FYI is flushed into its pull queue by `hold_fyi` itself,
+    /// whoever holds it (role replies, output notices, background notes call
+    /// this directly, never the send route's warm flush): nothing waits for a
+    /// turn a person never takes.
+    #[tokio::test]
+    async fn an_fyi_held_for_a_human_seat_is_queued_for_its_pull_at_once() {
+        let fixture = fixture(FakeTransport::reachable());
+        let mut seat = bound("pij-fyi-human");
+        seat.harness = Harness::Human;
+        seat.pane = Some("%human".into());
+        register(&fixture, seat).await;
+        let receipt = fixture
+            .service
+            .hold_fyi(fyi_to("pij-fyi-human", "fyi-1"))
+            .await
+            .expect("hold");
+        assert!(matches!(receipt.outcome, DeliveryOutcome::Held { .. }));
+        assert_eq!(
+            fixture
+                .queue
+                .pending_fyi_count(&SeatId::from("pij-fyi-human"))
+                .await
+                .unwrap(),
+            0,
+            "nothing stays held for a person"
+        );
+        let queued = queued_bodies(&fixture, "pij-fyi-human").await;
+        assert_eq!(queued.len(), 1, "{queued:?}");
     }
 
     /// Plan 158 review MEDIUM-1: an FYI claim that fails must never fail the send

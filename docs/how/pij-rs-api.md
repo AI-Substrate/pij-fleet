@@ -647,8 +647,10 @@ pij send "$PEER_ID" 'reply' --in-reply-to "$MSG_ID"
   seat's own pane only** (a reader that resolves to it any other way is refused),
   and the shell must still be live at its recorded start. `pij send` from that
   pane sends as the human seat.
-- **FYIs** are not held for a turn (a person has none): each `--fyi` flushes at
-  once into the same inbox, as one `pij-bg` message listing it. `pij-rs fyi-read`
+- **FYIs** are not held for a turn (a person has none): every FYI, whoever holds
+  it (`--fyi` sends, `--reply fyi` output notices, role and directory notes,
+  background notes), flushes at once into the same inbox as one `pij-bg` message
+  (`DeliveryService::hold_fyi`), which also wakes a waiting `inbox --wait`. `pij-rs fyi-read`
   works as for any seat.
 - **Rules.** `pij list` shows harness `human`, type `human-window`, and `-` for
   CTX, IDLE and CACHE (no session is read). The [cold-wake
