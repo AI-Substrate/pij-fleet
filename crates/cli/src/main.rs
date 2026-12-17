@@ -199,12 +199,21 @@ enum Command {
     /// The pane form is the one `/pij ready` types. Identity is derived from the
     /// pane by the daemon, never asserted here: this process is a short-lived
     /// child of the seat, so its own pid is not the seat's.
+    ///
+    /// `--human` adopts a person's plain shell pane as a human seat (type
+    /// human-window): no harness, bound to the pane's shell. Nothing is ever
+    /// typed into it; read its mail with `pij inbox --wait [ms] [--json]` from
+    /// that pane, and `pij send` there sends as it. Refused outside tmux, and
+    /// in a pane running an agent harness (adopt that as its harness).
     Adopt {
         /// Pane to adopt. Defaults to `$TMUX_PANE`.
         pane: Option<String>,
-        /// Host harness.
+        /// Host harness: claude, copilot, codex, pi or omp.
+        #[arg(long, required_unless_present = "human", conflicts_with = "human")]
+        harness: Option<String>,
+        /// Adopt a person's plain shell as a human seat (no harness).
         #[arg(long)]
-        harness: String,
+        human: bool,
         /// Governing seat. Omitted means UNSAID — an existing parent survives.
         #[arg(long)]
         parent: Option<String>,
@@ -1745,6 +1754,7 @@ async fn run(cli: Cli) -> ExitCode {
         Command::Adopt {
             pane,
             harness,
+            human,
             parent,
             role,
             extension_build,
@@ -1754,9 +1764,22 @@ async fn run(cli: Cli) -> ExitCode {
             take_over,
             why,
         } => {
+            let harness = if human {
+                pij_core::model::Harness::Human.as_str().to_string()
+            } else {
+                harness.expect("clap requires --harness unless --human")
+            };
+            let pane = pane.or_else(|| std::env::var("TMUX_PANE").ok());
+            if human && pane.is_none() {
+                eprintln!(
+                    "pij adopt --human: not in tmux ($TMUX_PANE is unset). A human seat is bound \
+                     to a tmux pane: run it inside tmux."
+                );
+                return ExitCode::from(2);
+            }
             warn_caller_claude_home(&harness);
             let mut argv = adopt_argv(
-                pane.or_else(|| std::env::var("TMUX_PANE").ok()).as_deref(),
+                pane.as_deref(),
                 &harness,
                 parent
                     .or_else(|| std::env::var("PIJ_PARENT_ID").ok())

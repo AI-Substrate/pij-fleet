@@ -580,6 +580,7 @@ pub(crate) fn models_for_harness(kind: Harness) -> Result<Vec<ModelRow>> {
         ),
         Harness::Codex => codex_rows(),
         Harness::Omp => omp_rows_with(run_omp_command)?,
+        Harness::Human => Vec::new(),
     };
     if rows.is_empty() {
         Err(error(

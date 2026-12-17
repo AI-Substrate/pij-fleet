@@ -1167,6 +1167,15 @@ async fn register(
         let claim = claim.clone();
         async move { registration.count_early(path, &claim, outcome).await }
     };
+    // A human seat is bound from its own pane by `adopt --human`; register
+    // takes a harness process's claim, which a person's shell never makes.
+    if Harness::parse(&request.claim.harness) == Some(Harness::Human) {
+        early(&request.claim, Outcome::Refused).await;
+        return refused(
+            "pij register",
+            "a human seat is not registered: run `pij adopt --human` in the person's tmux pane",
+        );
+    }
     // Vocabulary is a refusal, never a serde rejection (plan 166).
     if let Some(Err(reason)) = request
         .claim
@@ -2926,7 +2935,8 @@ pub(crate) async fn note_turn_wait(state: &AppState, to: &SeatId, receipt: &mut 
         return;
     }
     let why = match seat.harness {
-        Harness::Omp | Harness::Pi => return,
+        // A human seat has no turn: it pulls with `pij inbox --wait`.
+        Harness::Omp | Harness::Pi | Harness::Human => return,
         Harness::Claude if seat.cross_session_inbound_accept == Some(true) => return,
         Harness::Copilot if seat.native_extension_delivery => {
             match state
@@ -4782,6 +4792,9 @@ struct SeatProjection<'a> {
     types: Vec<String>,
 }
 
+/// The seat type a human seat (`pij adopt --human`) shows when its roles name none.
+const HUMAN_WINDOW_TYPE: &str = "human-window";
+
 /// A seat's one label (PRD 006 req-05): the type of the roles it holds when
 /// they agree; with none, its seat role's (`prime`, `pm` as
 /// `project-manager`, `pa`); `None` when it holds two types or nothing typed.
@@ -4819,7 +4832,9 @@ async fn list_sizes(
     let now_ms = system_time_ms().unwrap_or_default();
     let mut reads = tokio::task::JoinSet::new();
     for (index, seat) in seats.iter().enumerate() {
-        if seat.machine.as_deref() != Some(state.machine_alias.as_str()) {
+        // A human seat has no session to read: its columns are `-`.
+        if seat.machine.as_deref() != Some(state.machine_alias.as_str()) || !seat.harness.is_agent()
+        {
             continue;
         }
         let source = Arc::clone(&state.services.session_status);
@@ -4991,14 +5006,22 @@ async fn seats(State(state): State<AppState>, Query(query): Query<SeatQuery>) ->
                     .flatten()
                     .map(|(_, renewed)| receiver_lapse_label(*renewed));
                 let types = held.get(seat.id.as_str()).cloned().unwrap_or_default();
+                let human = !seat.harness.is_agent();
                 SeatProjection {
-                    seat_type: seat_type(&types, seat.role.as_deref()),
+                    seat_type: seat_type(&types, seat.role.as_deref())
+                        .or_else(|| human.then(|| HUMAN_WINDOW_TYPE.to_string())),
                     types,
                     seat,
                     generation: "rs",
                     badge: seat.badge.as_deref(),
                     last_event_at: seat.last_event_at,
-                    size_columns: size.as_ref().map(pij_core::cold_wake::size_columns),
+                    // No context, cache or idle cost behind a person: `-`.
+                    size_columns: size
+                        .as_ref()
+                        .map(pij_core::cold_wake::size_columns)
+                        .or_else(|| {
+                            (human && local).then(|| ["-", "-", "-", ""].map(str::to_string))
+                        }),
                     session_status,
                     size,
                     dialog,

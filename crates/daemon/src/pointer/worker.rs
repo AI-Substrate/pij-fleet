@@ -267,7 +267,8 @@ impl DrainWorker {
         // native body (review S1). A paneless claim is released with backoff.
         let mut kinds: Vec<String> = seats
             .iter()
-            .filter(|seat| !matches!(seat.harness, Harness::Omp | Harness::Pi))
+            // A human seat's rows are its own `pij inbox` pull's, never drained.
+            .filter(|seat| !matches!(seat.harness, Harness::Omp | Harness::Pi | Harness::Human))
             .filter(|seat| {
                 seat.harness == Harness::Copilot
                     || seat.pane.is_some()

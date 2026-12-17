@@ -613,6 +613,65 @@ Sources: [`registration.rs`](../../crates/daemon/src/registration.rs),
 [`shim.rs`](../../crates/daemon/src/http/shim.rs),
 [`generation-router.ts`](../../.omp/extensions/pij/adapters/generation-router.ts).
 
+## Human seats: `pij adopt --human`
+
+A plain tmux shell a person uses (or a desktop assistant driving one) joins the
+fleet as a **human seat**: harness `human`, seat type `human-window` (the
+`one-person` rule). `--human` is the one spelling; on the wire it is
+`--harness human`, and `/v1/adopt` accepts either.
+
+```bash
+pij adopt --human                      # in the person's own tmux pane
+pij inbox --wait 30000 --json          # read mail, from that same pane
+pij send "$PEER_ID" 'reply' --in-reply-to "$MSG_ID"
+```
+
+- **Binding.** The seat is the pane's own shell (`pid` + start, `proc_source:
+  pane`), with no harness session and no harness process. Liveness and the
+  [death sweep](#death-sweep) read that shell: exiting it retires the seat.
+- **Refusals** (`details.code:"E-RS-ADOPT-HUMAN"`, nothing written): no pane (not in
+  tmux; the CLI refuses first); any agent harness (`claude`, `copilot`, `codex`,
+  `pi`, `omp`) anywhere in the pane's process tree, root included (adopt it as
+  that harness; one `ps` per adopt); the pane already held by a live **agent**
+  seat; `--harness-session` or `--reclaim`; `--human` with `--harness`.
+  `/v1/register` refuses `harness: human` (a person is adopted, never registered),
+  and spawn refuses it. The normal double-seat rules hold: a re-adopt in the same
+  pane keeps its seat. A **closed** human seat's id never returns (F149); the same
+  shell adopting again gets a new seat, and its retired row does not refuse it as
+  a subagent.
+- **Delivery.** Nothing is ever typed into a human seat and it has no composer:
+  every message queues (receipt reason `human-pull: …`), the drain worker skips
+  it, and its pane is never tapped by the pane observer. `pij inbox --wait [ms]
+  [--json]` claims exactly once and acknowledges after output, as for a
+  [paneless pull](#verified-paneless-external-admission); it is read **from the
+  seat's own pane only** (a reader that resolves to it any other way is refused),
+  and the shell must still be live at its recorded start. `pij send` from that
+  pane sends as the human seat.
+- **FYIs** are not held for a turn (a person has none): every FYI, whoever holds
+  it (`--fyi` sends, `--reply fyi` output notices, role and directory notes,
+  background notes), flushes at once into the same inbox as one `pij-bg` message
+  (`DeliveryService::hold_fyi`), which also wakes a waiting `inbox --wait`. `pij-rs fyi-read`
+  works as for any seat.
+- **Rules.** `pij list` shows harness `human`, type `human-window`, and `-` for
+  CTX, IDLE and CACHE (no session is read). The [cold-wake
+  guard](#cold-wake-guard-plan-157-phase-2) does not apply: the receipt's
+  `cold_check` is `n/a: human seat`. Controls refuse with `E-RS-CONTROL-HUMAN`;
+  revive refuses with `E-RS-REVIVE-HUMAN` (the person re-adopts); idle nudges,
+  compaction wakes and modal-stall watches never select it. `pij close` of a
+  human seat by anyone but itself or a prime needs `--why "<reason>"` (alias of
+  `--reason`), else `E-RS-CLOSE-HUMAN-WHY`; `--stop` refuses (pij never signals a
+  person's shell) and the close names no `kill_pane`.
+- **Trust (C33).** Same-user, local only, no new network surface. Federation
+  addresses it as `seat@machine` like any other seat.
+
+A CLI older than the daemon cannot decode a `human` descriptor; update both
+together (`just bounce-rs` installs one binary for both).
+
+Sources: [`identity.rs`](../../crates/daemon/src/http/identity.rs),
+[`shim.rs`](../../crates/daemon/src/http/shim.rs),
+[`delivery/mod.rs`](../../crates/daemon/src/delivery/mod.rs),
+[`lifecycle.rs`](../../crates/daemon/src/http/lifecycle.rs).
+
 ## Extension inbox recovery
 
 In OMP and in Pi, body delivery is acknowledged only when that harness emits the matching

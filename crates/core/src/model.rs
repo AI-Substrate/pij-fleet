@@ -143,6 +143,10 @@ pub enum Harness {
     Pi,
     /// Oh My Pi.
     Omp,
+    /// No harness: a plain shell a person uses (`pij adopt --human`). Never a
+    /// model, never a composer: messages queue and are pulled with
+    /// `pij inbox --wait`, and no cost, context or revive path applies.
+    Human,
 }
 
 impl Harness {
@@ -154,6 +158,7 @@ impl Harness {
             Harness::Codex => "codex",
             Harness::Pi => "pi",
             Harness::Omp => "omp",
+            Harness::Human => "human",
         }
     }
 
@@ -167,8 +172,17 @@ impl Harness {
             "codex" => Some(Harness::Codex),
             "pi" => Some(Harness::Pi),
             "omp" => Some(Harness::Omp),
+            "human" => Some(Harness::Human),
             _ => None,
         }
+    }
+}
+
+impl Harness {
+    /// Whether a model runs behind this seat. `false` only for
+    /// [`Harness::Human`]: nothing to price, compact, restart or type into.
+    pub const fn is_agent(self) -> bool {
+        !matches!(self, Harness::Human)
     }
 }
 

@@ -1407,3 +1407,162 @@ async fn a_staging_refusal_keeps_every_live_copy() {
     server.abort();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// `pij adopt --human`: a message to a person's seat is queued, never typed,
+/// with no cold-wake check; `pij inbox --wait` from its own pane claims it
+/// once and acks it; a reply from that pane is sent as the human seat; an FYI
+/// is flushed into the same inbox at once; and the inbox refuses a reader
+/// that is not in the seat's pane.
+#[tokio::test]
+async fn a_human_seat_pulls_its_mail_from_its_pane_and_replies_as_itself() {
+    let pid = std::process::id();
+    let proc_start = pij_harnesses::proc::ProcLiveness::new()
+        .proc_start(pid)
+        .await
+        .unwrap()
+        .expect("test host is live");
+    let mut human = SeatDescriptor::new(RECIPIENT, Harness::Human, "/abs/tree");
+    human.pane = Some(RECIPIENT_PANE.into());
+    human.proc = Some(ProcIdentity { pid, proc_start });
+    let mut sender = SeatDescriptor::new(SENDER, Harness::Claude, "/abs/tree");
+    sender.pane = Some(PANE.into());
+    let (addr, server, _store) = daemon_with_seats(vec![sender, human]).await;
+    let me = serde_json::json!({"tmuxPane": RECIPIENT_PANE});
+
+    let sent: Envelope<serde_json::Value> = post(
+        addr,
+        "/v1/shim/send",
+        serde_json::json!({"argv": ["send", RECIPIENT, "ping"], "caller": {"tmuxPane": PANE}}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let receipt = sent.data.expect("send receipt");
+    assert_eq!(receipt["outcome"]["outcome"], "queued", "{receipt}");
+    assert!(
+        receipt.to_string().contains("human-pull"),
+        "queued for the pull, never typed: {receipt}"
+    );
+    assert_eq!(receipt["cold_check"], "n/a: human seat", "{receipt}");
+    let message_id = receipt["msg_id"].clone();
+
+    // Only the seat's own pane reads it.
+    let elsewhere = post(
+        addr,
+        "/v1/shim/inbox",
+        serde_json::json!({"argv": ["inbox", "--wait", "10"], "caller": {"PIJ_SESSION_ID": RECIPIENT}}),
+    )
+    .await;
+    assert_eq!(elsewhere.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let claims: Envelope<Vec<serde_json::Value>> = post(
+        addr,
+        "/v1/shim/inbox",
+        serde_json::json!({"argv": ["inbox", "--wait", "1000", "--json"], "caller": me}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let claims = claims.data.unwrap();
+    assert_eq!(claims.len(), 1, "{claims:?}");
+    assert_eq!(claims[0]["message"]["body"], "ping");
+    assert_eq!(claims[0]["message"]["msg_id"], message_id);
+    assert_eq!(
+        post(
+            addr,
+            "/v1/shim/inbox/ack",
+            serde_json::json!({"caller": me, "job_id": claims[0]["job_id"]})
+        )
+        .await
+        .status(),
+        reqwest::StatusCode::OK
+    );
+    // Exactly once: a second wait times out empty.
+    let empty: Envelope<Vec<serde_json::Value>> = post(
+        addr,
+        "/v1/shim/inbox",
+        serde_json::json!({"argv": ["inbox", "--wait", "10"], "caller": me}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert!(empty.data.unwrap().is_empty());
+
+    // The reply goes out as the human seat.
+    let reply: Envelope<serde_json::Value> = post(
+        addr,
+        "/v1/shim/send",
+        serde_json::json!({
+            "argv": ["send", SENDER, "pong", "--in-reply-to", message_id], "caller": me
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert!(reply.ok, "{reply:?}");
+    let replies: Envelope<Vec<serde_json::Value>> = post(
+        addr,
+        "/v1/shim/inbox",
+        serde_json::json!({"argv": ["inbox"], "caller": {"tmuxPane": PANE}}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let replies = replies.data.unwrap();
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0]["message"]["from"], RECIPIENT);
+    assert_eq!(replies[0]["message"]["in_reply_to"], message_id);
+
+    // An FYI wakes nobody, and a person reads it in the same inbox at once.
+    let fyi: Envelope<serde_json::Value> = post(
+        addr,
+        "/v1/shim/send",
+        serde_json::json!({
+            "argv": ["send", RECIPIENT, "heads-up", "--fyi"], "caller": {"tmuxPane": PANE}
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert!(fyi.ok, "{fyi:?}");
+    let flushed: Envelope<Vec<serde_json::Value>> = post(
+        addr,
+        "/v1/shim/inbox",
+        serde_json::json!({"argv": ["inbox", "--wait", "1000"], "caller": me}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let flushed = flushed.data.unwrap();
+    assert_eq!(flushed.len(), 1, "{flushed:?}");
+    assert!(flushed[0].to_string().contains("heads-up"), "{flushed:?}");
+
+    // `pij list`: harness `human`, type human-window, no size columns.
+    let listed: serde_json::Value = get(addr, "/v1/seats?sizes=true")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let row = listed["data"]["seats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|seat| seat["id"] == RECIPIENT)
+        .expect("human row")
+        .clone();
+    assert_eq!(row["harness"], "human", "{row}");
+    assert_eq!(row["type"], "human-window", "{row}");
+    assert_eq!(
+        row["sizeColumns"],
+        serde_json::json!(["-", "-", "-", ""]),
+        "{row}"
+    );
+    server.abort();
+}

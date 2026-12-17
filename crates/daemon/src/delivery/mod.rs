@@ -169,6 +169,15 @@ pub(crate) fn carrying_fyis(count: usize) -> String {
     )
 }
 
+/// A human seat (`pij adopt --human`): bound to its pane's shell, never typed
+/// into, and read only by `pij inbox` from that pane.
+pub(crate) fn human_pull(seat: &SeatDescriptor) -> bool {
+    seat.harness == Harness::Human && !seat.relay && seat.pane.is_some() && seat.proc.is_some()
+}
+
+/// The receipt reason for a message queued for a human seat.
+pub(crate) const HUMAN_PULL_REASON: &str = "human-pull: read with `pij inbox --wait` in its pane";
+
 pub(crate) fn paneless_pull(seat: &SeatDescriptor) -> bool {
     matches!(
         seat.harness,
@@ -1209,7 +1218,7 @@ impl DeliveryService {
         }
         pij_core::delivery::require_recovery_authority(self.recovery_authority_shared)?;
         let at = (self.clock)()?;
-        let recipient =
+        let descriptor =
             self.registry
                 .get(&msg.to)
                 .await?
@@ -1218,7 +1227,7 @@ impl DeliveryService {
                     store: "the daemon registry".to_string(),
                 })?;
         if let DeliveryRoute::Tombstoned { reason } =
-            route(&msg.from, msg.from_machine.as_deref(), &recipient, true)?
+            route(&msg.from, msg.from_machine.as_deref(), &descriptor, true)?
         {
             return Err(PijError::SeatIsGone {
                 seat: msg.to,
@@ -1256,6 +1265,13 @@ impl DeliveryService {
                     pij_core::render::msg_id(&msg.msg_id)
                 ),
             });
+        }
+        // A human seat (`pij adopt --human`) has no turn for an FYI to ride
+        // and no cache to wake cold: whoever held it, it flushes now into the
+        // queue its person pulls with `pij inbox`, which also wakes a waiting
+        // `inbox --wait`. One flush per held FYI; no loop.
+        if !descriptor.harness.is_agent() {
+            self.flush_fyis(&descriptor).await?;
         }
         Ok(Receipt {
             msg_id: msg.msg_id,
@@ -1639,7 +1655,7 @@ impl DeliveryService {
                 // Copilot controls are typed into its pane, like Claude's (plan 186).
                 let extension_stream = matches!(recipient.harness, Harness::Omp | Harness::Pi)
                     || (recipient.harness == Harness::Copilot && msg.command.is_none());
-                let rung = if extension_stream {
+                let rung = if extension_stream || !recipient.harness.is_agent() {
                     DeliveryRung::Observe
                 } else {
                     let socket_available = msg.command.is_none()
@@ -1848,6 +1864,8 @@ impl DeliveryService {
                             (DeliveryEnqueue::Queued { not_before_ms, .. }, carried) => {
                                 let reason = if paneless_pull(&recipient) {
                                     None
+                                } else if !recipient.harness.is_agent() {
+                                    Some(HUMAN_PULL_REASON.to_string())
                                 } else if extension_stream {
                                     Some(
                                         if recipient.harness == Harness::Copilot
@@ -2229,9 +2247,11 @@ impl DeliveryService {
             let mut native_guard = self.native_lock.clone().lock_owned().await;
             let observed = self.inbox_recipient(seat, identity).await?;
             if let Some(liveness) = pull_liveness {
-                let recipient = observed.as_ref().filter(|seat| paneless_pull(seat))
-                    .ok_or_else(|| native_refusal("inbox --wait requires a verified paneless pull seat; pushed seats cannot wait"))?;
-                if !identity.matches(recipient) {
+                let recipient = observed.as_ref().filter(|seat| paneless_pull(seat) || human_pull(seat))
+                    .ok_or_else(|| native_refusal("inbox --wait requires a verified paneless pull seat or a human seat; pushed seats cannot wait"))?;
+                // A human seat has no native session: the shim resolved it
+                // from its own pane, and its shell must still be live.
+                if !human_pull(recipient) && !identity.matches(recipient) {
                     return Err(native_refusal(
                         "native incarnation mismatch for paneless pull",
                     ));
@@ -5575,6 +5595,36 @@ mod tests {
                 .unwrap();
         }
         bodies
+    }
+
+    /// A human seat's FYI is flushed into its pull queue by `hold_fyi` itself,
+    /// whoever holds it (role replies, output notices, background notes call
+    /// this directly, never the send route's warm flush): nothing waits for a
+    /// turn a person never takes.
+    #[tokio::test]
+    async fn an_fyi_held_for_a_human_seat_is_queued_for_its_pull_at_once() {
+        let fixture = fixture(FakeTransport::reachable());
+        let mut seat = bound("pij-fyi-human");
+        seat.harness = Harness::Human;
+        seat.pane = Some("%human".into());
+        register(&fixture, seat).await;
+        let receipt = fixture
+            .service
+            .hold_fyi(fyi_to("pij-fyi-human", "fyi-1"))
+            .await
+            .expect("hold");
+        assert!(matches!(receipt.outcome, DeliveryOutcome::Held { .. }));
+        assert_eq!(
+            fixture
+                .queue
+                .pending_fyi_count(&SeatId::from("pij-fyi-human"))
+                .await
+                .unwrap(),
+            0,
+            "nothing stays held for a person"
+        );
+        let queued = queued_bodies(&fixture, "pij-fyi-human").await;
+        assert_eq!(queued.len(), 1, "{queued:?}");
     }
 
     /// Plan 158 review MEDIUM-1: an FYI claim that fails must never fail the send
