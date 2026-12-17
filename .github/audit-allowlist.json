@@ -4,5 +4,11 @@
 		"package": "picomatch",
 		"reason": "stopgap: dev-only (vitest > vite / tinyglobby / fdir), matches repo-authored test globs only; no patched release as of 2026-11-18 (latest 4.0.7, advisory patched: null); upstream fixes micromatch/picomatch#262-#266 are open. Plan: once the fixed release clears the 7-day npm quarantine, a PR adds package.json overrides {\"picomatch\": \"^4.0.8\"}, re-locks, shows npm audit clean and deletes this entry. The expiry is the forcing function.",
 		"expires": "2026-12-02T00:00:00Z"
+	},
+	{
+		"id": "GHSA-p4f5-76q4-ffq7",
+		"package": "vite",
+		"reason": "stopgap: dev-only (vitest > vite). The fix, vite 8.4.4 (Dependabot #375, released 2026-12-15), is inside the 7-day npm quarantine until 2026-12-22. Plan: merge #375 on or after 2026-12-22, show npm audit clean and delete this entry. The expiry is the forcing function.",
+		"expires": "2026-12-23T00:00:00Z"
 	}
 ]
