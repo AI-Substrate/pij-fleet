@@ -44,7 +44,7 @@ try {
 		while (!check()) {
 			if (Date.now() > deadline) {
 				if (pane)
-					console.log((await fixture.run("tmux", ["capture-pane", "-p", "-t", pane])).stdout);
+					console.log(await fixture.run("tmux", ["capture-pane", "-p", "-S", "-", "-t", pane]));
 				throw new Error(`Codex contract timed out: ${what}\n${fixture.daemonLog.slice(-1600)}`);
 			}
 			await delay(100);
@@ -96,6 +96,8 @@ ${installed}
 	assert.equal((await fixture.run("tmux", ["kill-pane", "-t", seat.pane])).status, 0);
 	pane = undefined;
 	await delay(scaled(1500));
+	// Keep a failed resume's error in scrollback until the timeout can print it.
+	assert.equal((await fixture.run("tmux", ["set-option", "-g", "remain-on-exit", "on"])).status, 0);
 	const revived = await native("revive", seat.id);
 	pane = revived.pane;
 	assert.notEqual(revived.codex_socket, seat.codex_socket);
