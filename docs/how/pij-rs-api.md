@@ -521,8 +521,10 @@ is named by the writer lock its process holds open,
 lock. A daemon-hosted TUI holds none, and its pane's thread cannot be derived.
 
 **Spawn.** `pij-rs spawn --harness codex` launches with
-`-c features.daemon_auto_start=false`, so the seat's thread runs in-process and
-its shells are children of its TUI. It also passes
+`-c features.daemon_auto_start=false`. The wrapper starts a private `codex
+app-server --listen unix://<state>/codex/<spawn-id>.sock` and attaches the TUI
+with `--remote`. Both stay in the pane tree. The server owns the thread lock
+and hosts the shells; it is the child recorded for binding. The TUI also gets
 `-c check_for_update_on_startup=false`, Codex's own key, so the update menu does
 not cover the prompt of a seat nobody is watching. Each of `PIJ_SESSION_ID`,
 `PIJ_SPAWN_ID` and `TMUX_PANE` is also set per thread
@@ -530,6 +532,33 @@ not cover the prompt of a seat nobody is watching. Each of `PIJ_SESSION_ID`,
 identity even if a shared daemon hosts it. The launch wrapper appends
 `TMUX_PANE` once tmux has named the pane, and records
 `<spawn evidence dir>/<spawn id>.child` with its own pid and the Codex child's.
+
+**Endpoint.** `codex_socket` records the per-launch path requested by pij.
+Codex 0.179 creates a symlink there to its actual Unix listener (0600) in
+`/private/tmp/codex-daemon-<euid>/` on macOS (0700, chosen and checked by
+Codex). There is no network listener or separate RPC authentication. C33
+trusts the user account: on a bypass-mode seat a same-user client can drive
+the thread just as it could by typing into the pane.
+On TUI exit or pane hangup the wrapper sends SIGTERM to its own server,
+allows two seconds for Codex to remove both paths, then kills a survivor.
+It unlinks only its own launch path if still a socket or symlink, never the
+target. A forced kill can leave a dead socket and lock file in Codex's directory.
+
+**Delivery.** The existing drain runs every five seconds by default.
+Ordinary sends queue (`reason: codex-socket`); the final `delivery.outcome`
+names `codex-socket` or `typed-to-pane`. Neither proves model completion.
+The worker verifies the bound thread against `thread/loaded/list`, reads
+its status and sends `turn/start` or `turn/steer` with its `expectedTurnId`.
+Both carry `clientUserMessageId = msg_id`. A failure before the turn write
+or an explicit RPC error logs the reason and tries guarded pane delivery.
+An ambiguous write or lost acknowledgment never triggers typing. After the
+three-second exchange budget, or an earlier ambiguous failure, one read-only
+reconnect (up to three seconds) checks the latest turn's user-message
+`clientId`. Without confirmation the worker still acknowledges the queue
+row once, with a `warning` on the outcome event: receipt is uncertain and
+the message may not have arrived.
+Controls stay on their existing path. No socket on the row means the old pane
+path, including hand-started seats. Revive allocates a new socket.
 
 **What binds it.** The daemon's Codex binder, the counterpart of the Claude
 binder, binds a pending spawned Codex row when all of these are observed: the
@@ -542,6 +571,8 @@ and the roster in-process on every tick and launches nothing unless a Codex
 thread started since the last tick or a new pending row appeared. Then it costs
 one process-file read per pending row (`/proc` on Linux, one `/usr/sbin/lsof`
 on macOS), and one tmux call and one `ps` per bind.
+Before binding, the two Codex siblings can make pane-only process selection
+ambiguous. Wait for the recorded thread before issuing seat commands.
 
 **When it cannot bind.** A Codex spawn that times out adds what is on screen to
 `timed out after <n>s waiting for registration:`

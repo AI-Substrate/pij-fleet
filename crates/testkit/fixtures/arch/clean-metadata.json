@@ -247,6 +247,14 @@
       "id": "path+file:///workspace/pij/crates/daemon#pij-daemon@0.1.0",
       "dependencies": [
         {
+          "name": "futures-util",
+          "kind": null
+        },
+        {
+          "name": "tokio-tungstenite",
+          "kind": null
+        },
+        {
           "name": "async-trait",
           "kind": null
         },

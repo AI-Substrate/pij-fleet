@@ -218,12 +218,13 @@ export class PrivateGovernanceFixture {
 	private constructor(
 		readonly root: string,
 		private readonly projectRoot: string,
+		pinnedBinary?: string,
 	) {
 		this.repo = join(root, "repo");
 		this.state = join(root, "state");
 		// A private copy: a build into a shared target mid-run cannot swap it.
 		this.binary = join(root, "bin/pij-rs");
-		this.artifact = fixtureArtifact(projectRoot);
+		this.artifact = pinnedBinary ?? fixtureArtifact(projectRoot);
 		this.label = basename(root);
 		const home = join(root, "home");
 		// Deliberately no ambient identities, credentials, proxies, NODE_OPTIONS,
@@ -262,12 +263,20 @@ export class PrivateGovernanceFixture {
 	get parentPane(): string {
 		return this.parent;
 	}
+	get daemonLog(): string {
+		const output = this.daemon?.output();
+		return output ? `${output.stdout}\n${output.stderr}` : "";
+	}
 	get workerPane(): string {
 		return this.worker;
 	}
 
-	static async open(projectRoot: string): Promise<PrivateGovernanceFixture> {
-		const fixture = new PrivateGovernanceFixture(await mkdtemp("/tmp/p139-"), resolve(projectRoot));
+	static async open(projectRoot: string, pinnedBinary?: string): Promise<PrivateGovernanceFixture> {
+		const fixture = new PrivateGovernanceFixture(
+			await mkdtemp("/tmp/p139-"),
+			resolve(projectRoot),
+			pinnedBinary,
+		);
 		try {
 			await fixture.initialize();
 			return fixture;

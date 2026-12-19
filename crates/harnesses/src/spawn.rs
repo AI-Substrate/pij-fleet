@@ -287,8 +287,11 @@ pub fn build_spawn_plan(input: SpawnPlanInput) -> Result<SpawnPlan> {
             push_option(&mut args, "--effort", input.effort.as_deref());
         }
         Harness::Codex => {
-            args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
-            // Plan 181. Run this seat's thread in-process: a shared Codex
+            // Remote resume restores the thread's permissions and rejects overrides.
+            if input.resume.is_none() {
+                args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
+            }
+            // Plan 181. Keep this seat's thread in the pane tree: a shared Codex
             // app-server keeps the environment of whichever TUI started it, so
             // its tool shells claim that seat. Set this seat's identity per
             // thread too, so a shell gets it even when the daemon hosts it.
@@ -991,6 +994,12 @@ mod tests {
         let mut request = input(Harness::Codex);
         request.resume = Some("01a17f40-5ad4-7ff3-aa69-991589587076".to_string());
         let plan = build_spawn_plan(request).expect("resume plan");
+        assert!(
+            !plan
+                .args
+                .iter()
+                .any(|arg| arg == "--dangerously-bypass-approvals-and-sandbox")
+        );
         assert_eq!(
             &plan.args[2..5],
             ["codex", "resume", "01a17f40-5ad4-7ff3-aa69-991589587076"]

@@ -1655,7 +1655,13 @@ impl DeliveryService {
                 // Copilot controls are typed into its pane, like Claude's (plan 186).
                 let extension_stream = matches!(recipient.harness, Harness::Omp | Harness::Pi)
                     || (recipient.harness == Harness::Copilot && msg.command.is_none());
-                let rung = if extension_stream || !recipient.harness.is_agent() {
+                // Serialize Codex turn selection and fallback under one durable claim.
+                let codex_socket = recipient.harness == Harness::Codex
+                    && recipient.codex_socket.is_some()
+                    && msg.command.is_none();
+                let rung = if codex_socket {
+                    DeliveryRung::Queue
+                } else if extension_stream || !recipient.harness.is_agent() {
                     DeliveryRung::Observe
                 } else {
                     let socket_available = msg.command.is_none()
@@ -1866,6 +1872,8 @@ impl DeliveryService {
                                     None
                                 } else if !recipient.harness.is_agent() {
                                     Some(HUMAN_PULL_REASON.to_string())
+                                } else if codex_socket {
+                                    Some("codex-socket".to_string())
                                 } else if extension_stream {
                                     Some(
                                         if recipient.harness == Harness::Copilot
@@ -3010,10 +3018,14 @@ async fn publish_outcome_with_control(
         DeliveryOutcome::Delivered {
             origin: DeliveryOrigin::TypedToPane,
         } => "tmux",
+        DeliveryOutcome::Delivered {
+            origin: DeliveryOrigin::CodexSocket,
+        } => "codex-socket",
         _ => transport,
     };
     let payload = serde_json::to_string(&OutcomeEvent {
         msg_id: &receipt.msg_id,
+        warning: receipt.warning.as_deref(),
         outcome: &receipt.outcome,
         transport,
         control_outcome,
@@ -3211,6 +3223,8 @@ struct PushedEvent<'a> {
 #[derive(Serialize)]
 struct OutcomeEvent<'a> {
     msg_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<&'a str>,
     outcome: &'a DeliveryOutcome,
     transport: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3251,6 +3265,9 @@ fn outcome_name(outcome: &DeliveryOutcome) -> &'static str {
         DeliveryOutcome::Delivered {
             origin: DeliveryOrigin::TypedToPane,
         } => "delivered:typed-to-pane",
+        DeliveryOutcome::Delivered {
+            origin: DeliveryOrigin::CodexSocket,
+        } => "delivered:codex-socket",
         DeliveryOutcome::Delivered {
             origin: DeliveryOrigin::InjectedToTransport,
         } => "delivered:injected-to-transport",

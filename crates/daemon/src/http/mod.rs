@@ -1830,10 +1830,28 @@ async fn launch_owned(
             );
         }
     };
-    let command = match observed_launch_command(&plan, wrapper_executable, &status_path, &log_path)
-    {
-        Ok(command) => command,
-        Err(error) => return internal(command_name, error),
+    let mut command =
+        match observed_launch_command(&plan, wrapper_executable, &status_path, &log_path) {
+            Ok(command) => command,
+            Err(error) => return internal(command_name, error),
+        };
+    let codex_socket = if plan.harness == Harness::Codex {
+        let path = state
+            .services
+            .codex_sockets
+            .join(format!("{spawn_id}.sock"));
+        let Some(path) = path.to_str().filter(|s| s.len() < 104) else {
+            return internal(
+                command_name,
+                "Codex socket requires a shorter UTF-8 state directory",
+            );
+        };
+        command
+            .args
+            .splice(1..1, ["--codex-socket".into(), path.into()]);
+        Some(path.to_owned())
+    } else {
+        None
     };
     let name = request
         .name
@@ -1877,6 +1895,7 @@ async fn launch_owned(
     descriptor.parent = request.parent;
     descriptor.cross_session_inbound_accept = Some(plan.cross_session_inbound_accept);
     descriptor.spawn_id = Some(spawn_id);
+    descriptor.codex_socket = codex_socket;
     descriptor.model = plan.model;
     descriptor.provider = plan.provider;
     descriptor.effort = plan.effort;
@@ -2957,7 +2976,8 @@ pub(crate) async fn note_turn_wait(state: &AppState, to: &SeatId, receipt: &mut 
         Harness::Claude => {
             "this Claude seat has no inbound socket, so pij can only type at turn end"
         }
-        Harness::Codex => "Codex has no way for pij to reach a running turn",
+        Harness::Codex if seat.codex_socket.is_some() => return,
+        Harness::Codex => "this Codex seat has no app-server socket",
     };
     let note = format!(
         "{} is mid-turn and {why}: this message may wait for that turn to end.",

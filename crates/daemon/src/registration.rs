@@ -1499,6 +1499,9 @@ impl RegistrationService {
         if reclaim {
             descriptor.harness_session = None;
         }
+        if reclaim || descriptor.harness != Harness::Codex || descriptor.pane != claim.pane {
+            descriptor.codex_socket = None;
+        }
         if let Some(harness_session) = harness_session {
             descriptor.harness_session = Some(harness_session);
         }
