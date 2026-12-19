@@ -458,16 +458,33 @@ impl DrainWorker {
             && let Some(path) = recipient.codex_socket.as_deref()
         {
             let text = frame_message(&msg.from, msg.from_machine.as_deref(), &msg.body);
-            match crate::codex_socket::deliver(path, recipient.harness_session.as_deref(), &text)
-                .await
+            match crate::codex_socket::deliver(
+                path,
+                recipient.harness_session.as_deref(),
+                &text,
+                &msg.msg_id,
+            )
+            .await
             {
-                Ok(method) => {
-                    eprintln!(
-                        "pij-rs: Codex {} accepted {method} for {}",
-                        recipient.id, msg.msg_id
-                    );
+                Ok(submission) => {
+                    if let Some(warning) = &submission.warning {
+                        eprintln!(
+                            "pij-rs: Codex {} message {}: {warning}",
+                            recipient.id, msg.msg_id
+                        );
+                    } else {
+                        eprintln!(
+                            "pij-rs: Codex {} accepted {} for {}",
+                            recipient.id, submission.method, msg.msg_id
+                        );
+                    }
                     return self
-                        .ack_delivered_claim(job_id, &msg, DeliveryOrigin::CodexSocket)
+                        .ack_delivered_claim(
+                            job_id,
+                            &msg,
+                            DeliveryOrigin::CodexSocket,
+                            submission.warning,
+                        )
                         .await;
                 }
                 Err(reason) => eprintln!(
@@ -484,7 +501,7 @@ impl DrainWorker {
         match select_rung(&recipient, &msg, socket_available, false, true) {
             DeliveryRung::Socket => match self.transport.deliver(&recipient, &msg).await {
                 Ok(DeliveryOutcome::Delivered { origin }) => {
-                    self.ack_delivered_claim(job_id, &msg, origin).await
+                    self.ack_delivered_claim(job_id, &msg, origin, None).await
                 }
                 Ok(DeliveryOutcome::Queued { reason, .. }) => {
                     self.defer_body(job_id, reason.as_deref().unwrap_or("transport-queued"))
@@ -677,6 +694,7 @@ impl DrainWorker {
         job_id: JobId,
         msg: &Msg,
         origin: DeliveryOrigin,
+        warning: Option<String>,
     ) -> Result<()> {
         // Only completion is serialized with initial enqueue/audit publication;
         // transport and staged typing must never run under this ordering lock.
@@ -693,7 +711,7 @@ impl DrainWorker {
                 outcome: DeliveryOutcome::Delivered { origin },
                 at,
                 cold_check: None,
-                warning: None,
+                warning,
             },
             if msg.command.is_some() {
                 "pty"
@@ -719,7 +737,7 @@ impl DrainWorker {
             .await
         {
             Ok(StagedSubmission::Submitted) => {
-                self.ack_delivered_claim(job_id, msg, DeliveryOrigin::InjectedToTransport)
+                self.ack_delivered_claim(job_id, msg, DeliveryOrigin::InjectedToTransport, None)
                     .await
             }
             // A control command is a moment, not a message: a held one fails by
@@ -817,7 +835,7 @@ impl DrainWorker {
             .await
         {
             Ok(StagedSubmission::Submitted) => {
-                self.ack_delivered_claim(job_id, msg, DeliveryOrigin::TypedToPane)
+                self.ack_delivered_claim(job_id, msg, DeliveryOrigin::TypedToPane, None)
                     .await
             }
             Ok(StagedSubmission::Deferred {
@@ -1698,6 +1716,90 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_str(&events[2].payload).expect("payload");
         assert_eq!(payload["transport"], "pty");
         assert_eq!(payload["outcome"]["origin"], "injected-to-transport");
+    }
+
+    #[tokio::test]
+    async fn codex_lost_turn_reply_never_types_even_if_settlement_is_inconclusive() {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::{Value, json};
+        use tokio::net::UnixListener;
+        use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+        for settled in [false, true] {
+            let dir = pij_testkit::fresh_dir("cdx");
+            let path = dir.join("s");
+            let listener = UnixListener::bind(&path).unwrap();
+            let fixture = fixture(FakeTransport::unreachable(), FakeTmux::new());
+            let mut recipient = seat("pij-codex-lost", Some("%codex"));
+            recipient.harness = Harness::Codex;
+            recipient.codex_socket = Some(path.to_str().unwrap().into());
+            recipient.harness_session = Some("bound".into());
+            register(&fixture, recipient).await;
+            fixture.interaction.observe_composer("%codex", "");
+            let msg = message("pij-codex-lost", "once", None);
+            enqueue(&fixture, &msg).await;
+            let server = async {
+                for lookup in [false, true] {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut ws = accept_async(stream).await.unwrap();
+                    loop {
+                        let frame = ws.next().await.unwrap().unwrap();
+                        let req: Value = serde_json::from_slice(&frame.into_data()).unwrap();
+                        let result = match req["method"].as_str().unwrap() {
+                            "initialize" => json!({}),
+                            "initialized" => continue,
+                            "thread/loaded/list" => json!({"data":["other","bound"]}),
+                            "thread/read" if !lookup => {
+                                json!({"thread":{"status":{"type":"idle"}}})
+                            }
+                            "turn/start" if !lookup => {
+                                assert_eq!(req["params"]["clientUserMessageId"], msg.msg_id);
+                                break; // Drop the connection after accepting the write.
+                            }
+                            "thread/turns/list" if lookup => {
+                                let id = if settled {
+                                    msg.msg_id.as_str()
+                                } else {
+                                    "other"
+                                };
+                                json!({"data":[{"items":[{"type":"userMessage","clientId":id}]}]})
+                            }
+                            other => panic!("unexpected request: {other}"),
+                        };
+                        let reply = json!({"id":req["id"],"result":result});
+                        ws.send(Message::text(reply.to_string())).await.unwrap();
+                        if req["method"] == "thread/turns/list" {
+                            break;
+                        }
+                    }
+                }
+            };
+            let work = async {
+                let (_, result) = tokio::join!(server, fixture.worker.drain_once());
+                assert_eq!(result.unwrap(), 1);
+            };
+            tokio::time::timeout(Duration::from_secs(8), work)
+                .await
+                .expect("bounded RPCs");
+            assert_eq!(fixture.queue.live_len(), 0);
+            assert!(
+                !fixture
+                    .tmux
+                    .calls()
+                    .iter()
+                    .any(|call| call.starts_with("submit:"))
+            );
+            let events = fixture
+                .spine
+                .tail(Some(&msg.to), pij_core::model::Seq(0))
+                .await
+                .unwrap();
+            let outcome: Value = serde_json::from_str(&events.last().unwrap().payload).unwrap();
+            assert_eq!(outcome["outcome"]["origin"], "codex-socket");
+            assert_eq!(outcome["warning"].is_string(), !settled);
+            std::fs::remove_file(path).unwrap();
+            std::fs::remove_dir(dir).unwrap();
+        }
     }
 
     #[tokio::test]

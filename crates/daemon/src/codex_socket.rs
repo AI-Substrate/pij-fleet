@@ -1,4 +1,4 @@
-//! One bounded WebSocket exchange per queued body. No per-seat idle task.
+//! One bounded exchange per body, plus a read-only lookup after a lost reply.
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -7,6 +7,12 @@ use tokio::net::UnixStream;
 use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 
 type Socket = WebSocketStream<UnixStream>;
+const BUDGET: Duration = Duration::from_secs(3);
+
+pub(crate) struct Submission {
+    pub method: &'static str,
+    pub warning: Option<String>,
+}
 
 async fn send(ws: &mut Socket, value: Value) -> Result<(), String> {
     ws.send(Message::text(value.to_string()))
@@ -16,6 +22,27 @@ async fn send(ws: &mut Socket, value: Value) -> Result<(), String> {
 
 async fn call(ws: &mut Socket, id: u32, method: &str, params: Value) -> Result<Value, String> {
     send(ws, json!({"id":id,"method":method,"params":params})).await?;
+    let response = reply(ws, id, method).await?;
+    if let Some(reason) = refusal(&response, method) {
+        return Err(reason);
+    }
+    response
+        .get("result")
+        .filter(|v| v.is_object())
+        .cloned()
+        .ok_or_else(|| format!("invalid {method} result"))
+}
+
+fn refusal(response: &Value, method: &str) -> Option<String> {
+    // Never log the peer's error text: it may echo the message body.
+    let code = response["error"]["code"].as_i64()?;
+    response
+        .get("result")
+        .is_none()
+        .then(|| format!("{method} refused (code {code})"))
+}
+
+async fn reply(ws: &mut Socket, id: u32, method: &str) -> Result<Value, String> {
     while let Some(frame) = ws.next().await {
         let Message::Text(text) = frame.map_err(|e| e.to_string())? else {
             continue;
@@ -24,18 +51,7 @@ async fn call(ws: &mut Socket, id: u32, method: &str, params: Value) -> Result<V
         if response["id"] != id || response.get("method").is_some() {
             continue;
         }
-        // Never log the peer's error text: it may echo the message body.
-        if let Some(error) = response.get("error") {
-            return Err(format!(
-                "{method} refused (code {:?})",
-                error["code"].as_i64()
-            ));
-        }
-        return response
-            .get("result")
-            .filter(|v| v.is_object())
-            .cloned()
-            .ok_or_else(|| format!("invalid {method} result"));
+        return Ok(response);
     }
     Err(format!("closed before {method} reply"))
 }
@@ -62,16 +78,76 @@ pub(crate) async fn deliver(
     path: &str,
     thread: Option<&str>,
     text: &str,
-) -> Result<&'static str, String> {
-    tokio::time::timeout(
-        Duration::from_secs(3),
-        exchange(path, thread.ok_or("no bound thread")?, text),
-    )
-    .await
-    .map_err(|_| "app-server timeout".to_string())?
+    msg_id: &str,
+) -> Result<Submission, String> {
+    let thread = thread.ok_or("no bound thread")?;
+    let deadline = tokio::time::Instant::now() + BUDGET;
+    let (mut ws, method, mut params) =
+        tokio::time::timeout_at(deadline, prepare(path, thread, text))
+            .await
+            .map_err(|_| "app-server setup timeout".to_string())??;
+    params["clientUserMessageId"] = json!(msg_id);
+    // From the first write attempt even a failed flush can mean acceptance.
+    // Only a matching RPC refusal can authorize another delivery path now.
+    let exchange = async {
+        send(&mut ws, json!({"id":5,"method":method,"params":params})).await?;
+        reply(&mut ws, 5, method).await
+    };
+    let accepted = Submission {
+        method,
+        warning: None,
+    };
+    let reason = match tokio::time::timeout_at(deadline, exchange).await {
+        Ok(Ok(response)) => {
+            if let Some(reason) = refusal(&response, method) {
+                return Err(reason);
+            }
+            let result = &response["result"];
+            let id = if method == "turn/start" {
+                &result["turn"]["id"]
+            } else {
+                &result["turnId"]
+            };
+            if id.as_str().is_some_and(|id| !id.is_empty()) {
+                return Ok(accepted);
+            }
+            "missing acknowledgment".to_string()
+        }
+        Ok(Err(reason)) => reason,
+        Err(_) => "app-server timeout".to_string(),
+    };
+    drop(ws);
+    if matches!(
+        tokio::time::timeout(BUDGET, recorded(path, thread, msg_id)).await,
+        Ok(Ok(true))
+    ) {
+        return Ok(accepted);
+    }
+    Ok(Submission {
+        method,
+        warning: Some(format!(
+            "{method} outcome unknown ({reason}); not retried to avoid duplicate delivery"
+        )),
+    })
 }
 
-async fn exchange(path: &str, thread: &str, text: &str) -> Result<&'static str, String> {
+async fn recorded(path: &str, thread: &str, msg_id: &str) -> Result<bool, String> {
+    let mut ws = connect(path, thread).await?;
+    let latest = call(
+        &mut ws,
+        3,
+        "thread/turns/list",
+        json!({"threadId":thread,"limit":1,"itemsView":"full"}),
+    )
+    .await?;
+    Ok(latest["data"][0]["items"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item["type"] == "userMessage" && item["clientId"] == msg_id)
+    }))
+}
+
+async fn connect(path: &str, thread: &str) -> Result<Socket, String> {
     let stream = UnixStream::connect(path).await.map_err(|e| e.to_string())?;
     let (mut ws, _) = client_async("ws://localhost/", stream)
         .await
@@ -91,6 +167,15 @@ async fn exchange(path: &str, thread: &str, text: &str) -> Result<&'static str, 
     {
         return Err("seat thread is not loaded".into());
     }
+    Ok(ws)
+}
+
+async fn prepare(
+    path: &str,
+    thread: &str,
+    text: &str,
+) -> Result<(Socket, &'static str, Value), String> {
+    let mut ws = connect(path, thread).await?;
     // Until the first user input a loaded thread has no persisted turns:
     // Codex rejects turns/list. A second client sees notLoaded even though
     // loaded/list above confirmed the bound thread is resident in this server.
@@ -115,16 +200,7 @@ async fn exchange(path: &str, thread: &str, text: &str) -> Result<&'static str, 
         _ => return Err("thread not ready".into()),
     };
     let (method, params) = turn(thread, latest.as_ref(), text)?;
-    let result = call(&mut ws, 5, method, params).await?;
-    let id = if method == "turn/start" {
-        &result["turn"]["id"]
-    } else {
-        &result["turnId"]
-    };
-    if id.as_str().is_none_or(str::is_empty) {
-        return Err(format!("missing {method} acknowledgment"));
-    }
-    Ok(method)
+    Ok((ws, method, params))
 }
 
 #[cfg(test)]

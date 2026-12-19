@@ -1005,7 +1005,7 @@ pub enum DeliveryOrigin {
     /// Bytes submitted into a tmux pane — and nothing more. The pane accepted
     /// the write, but no recipient process acknowledged or decoded it.
     TypedToPane,
-    /// The seat's app-server accepted a new turn or a mid-turn input.
+    /// Submitted to Codex. A warning marks an unconfirmed, at-most-once send.
     CodexSocket,
     /// Bytes accepted by a socket or RPC endpoint — and nothing more. The
     /// recipient process observed the write, but did not acknowledge the message.

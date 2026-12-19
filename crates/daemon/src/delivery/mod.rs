@@ -3025,6 +3025,7 @@ async fn publish_outcome_with_control(
     };
     let payload = serde_json::to_string(&OutcomeEvent {
         msg_id: &receipt.msg_id,
+        warning: receipt.warning.as_deref(),
         outcome: &receipt.outcome,
         transport,
         control_outcome,
@@ -3222,6 +3223,8 @@ struct PushedEvent<'a> {
 #[derive(Serialize)]
 struct OutcomeEvent<'a> {
     msg_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<&'a str>,
     outcome: &'a DeliveryOutcome,
     transport: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
