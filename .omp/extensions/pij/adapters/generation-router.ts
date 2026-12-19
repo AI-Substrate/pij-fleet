@@ -8,8 +8,10 @@ import {
 	statSync,
 } from "node:fs";
 import { readFile as fsReadFile } from "node:fs/promises";
+import { request } from "node:http";
 import { homedir, constants as osConstants } from "node:os";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import {
 	type AmbientNativeIdentity,
 	resolveAmbientNativeIdentity,
@@ -55,6 +57,7 @@ import {
 
 export interface GenerationRouterDeps {
 	readonly fetch: typeof fetch;
+	readonly longPoll?: typeof fetch;
 	readonly readFile: typeof fsReadFile;
 	readonly readBody: (path: string) => Promise<string>;
 	readonly env: NodeJS.ProcessEnv;
@@ -74,9 +77,26 @@ export function daemonLocationForRouting(env: NodeJS.ProcessEnv, home: string): 
 	return daemonLocation(env, home);
 }
 
+// Node fetch can time out waiting for response headers after five minutes.
+// The daemon owns the answer deadline; use one HTTP request, never a retry loop.
+function longPoll(url: string, init: RequestInit): Promise<Response> {
+	return new Promise((resolve, reject) => {
+		const req = request(
+			url,
+			{ method: "POST", headers: Object.fromEntries(new Headers(init.headers)) },
+			(res) => {
+				text(res).then((body) => resolve(new Response(body, { status: res.statusCode })), reject);
+			},
+		);
+		req.on("error", reject);
+		req.end(init.body);
+	});
+}
+
 export function defaultRouterDeps(): GenerationRouterDeps {
 	return {
 		fetch,
+		longPoll: (url, init) => longPoll(String(url), init ?? {}),
 		readFile: fsReadFile,
 		readBody: (path) =>
 			path === "-"
@@ -159,6 +179,8 @@ export interface RouteResult {
 	readonly rawEnvelope?: string;
 	/** Invoke only after rendering/printing succeeds. */
 	readonly acknowledge?: () => Promise<string | undefined>;
+	/** Start only after the receipt reaches stdout. */
+	readonly waitForAnswer?: () => Promise<RouteResult>;
 }
 
 export type RsProbe = (
@@ -412,7 +434,7 @@ export async function routeVerb(
 			{ kind: "rs-error", verb, addr: location.addr, detail: "inbox register takes only --json" },
 			row,
 		);
-	if (!caller.tmuxPane && ["inbox", "send", "whoami", "phonehome"].includes(verb)) {
+	if (!caller.tmuxPane && ["inbox", "send", "reply", "whoami", "phonehome"].includes(verb)) {
 		const identity = deps.ambientIdentity?.();
 		if (identity) {
 			const registerRow = findRoute("inbox", "register", table);
@@ -532,6 +554,7 @@ async function callRs(
 	caller: CallerContext,
 	query?: URLSearchParams,
 	registration?: Registration,
+	answer?: object,
 ): Promise<RouteResult> {
 	const { addr, stateDir } = location;
 	let key: string;
@@ -571,7 +594,8 @@ async function callRs(
 	let response: Response;
 	let body: string;
 	try {
-		response = await deps.fetch(
+		const send = answer === undefined ? deps.fetch : (deps.longPoll ?? deps.fetch);
+		response = await send(
 			url,
 			row.method === "GET"
 				? { headers }
@@ -581,7 +605,7 @@ async function callRs(
 						body: JSON.stringify(
 							registration ??
 								(bodyLiteral === undefined
-									? { argv, caller }
+									? { argv, caller, answer }
 									: { argv, caller, body_literal: bodyLiteral }),
 						),
 					},
@@ -601,9 +625,29 @@ async function callRs(
 	let envelopeDecoded = false;
 	let wasRefused = false;
 	let payload: unknown;
+	let waitForAnswer: RouteResult["waitForAnswer"];
 	let detail: string | undefined;
 	try {
-		payload = decodeEnvelope<unknown>(body).data;
+		const decoded = decodeEnvelope<unknown>(body);
+		payload = decoded.data;
+		const wait = decoded.details?.answer_wait;
+		if ((verb === "send" || verb === "reply") && wait !== undefined) {
+			const inbox = findRoute("inbox", undefined);
+			if (
+				!inbox ||
+				!("rsPath" in inbox) ||
+				typeof wait !== "object" ||
+				wait === null ||
+				!("ms" in wait) ||
+				typeof wait.ms !== "number" ||
+				!Number.isSafeInteger(wait.ms) ||
+				wait.ms <= 0
+			)
+				throw new Error("send succeeded but the daemon returned an invalid answer wait");
+			const args = ["inbox", "--wait", String(wait.ms)];
+			waitForAnswer = () =>
+				callRs("inbox", inbox, args, location, deps, forced, caller, undefined, undefined, wait);
+		}
 		envelopeDecoded = true;
 	} catch (error) {
 		if (error instanceof DaemonRefusalError) {
@@ -631,6 +675,7 @@ async function callRs(
 		payload,
 		row,
 		rawEnvelope: body,
+		...(waitForAnswer === undefined ? {} : { waitForAnswer }),
 		...(acknowledge === undefined ? {} : { acknowledge }),
 	};
 }

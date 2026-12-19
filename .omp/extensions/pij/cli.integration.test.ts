@@ -556,6 +556,45 @@ describe("complete HTTP output", () => {
 		expect(result).toEqual({ code: 0, stdout: `${raw}\n`, stderr: "" });
 	});
 
+	it("prints the receipt, makes one filtered pull and acknowledges only its answer", async () => {
+		const wait = {
+			reader: "pij-human",
+			ms: 600000,
+			filter: { sender: { seat: "pij-peer" }, sent_id: "sent", after: 4 },
+		};
+		const receipt = JSON.stringify({
+			ok: true,
+			v: 2,
+			command: "pij send",
+			data: { msg_id: "sent", outcome: { outcome: "queued" } },
+			details: { answer_wait: wait },
+		});
+		const inbox = JSON.stringify({
+			ok: true,
+			v: 2,
+			command: "pij inbox",
+			data: [{ job_id: 6, message: { from: "pij-peer", body: "answer", msg_id: "received" } }],
+		});
+		reply = ({ path }) => ({
+			status: 200,
+			body: path.endsWith("/send") ? receipt : path.endsWith("/ack") ? SUCCESS : inbox,
+		});
+		const result = await launch(["reply", "follow up", "--json"], { env: { TMUX_PANE: "%1" } });
+		expect(result).toEqual({ code: 0, stderr: "", stdout: `${receipt}\n${inbox}\n` });
+		const operations = operationRequests();
+		expect(operations.map(({ path }) => path)).toEqual([
+			"/v1/shim/send",
+			"/v1/shim/inbox",
+			"/v1/shim/inbox/ack",
+		]);
+		expect(JSON.parse(operations[1]?.body ?? "")).toMatchObject({
+			argv: ["inbox", "--wait", "600000"],
+			answer: wait,
+			caller: JSON.parse(operations[0]?.body ?? "").caller,
+		});
+		expect(JSON.parse(operations[2]?.body ?? "").job_id).toBe(6);
+	});
+
 	it("acknowledges inbox jobs only after successfully writing their complete output", async () => {
 		const raw = JSON.stringify({
 			ok: true,

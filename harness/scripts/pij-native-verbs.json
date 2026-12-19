@@ -30,5 +30,5 @@
 		"--reply",
 		"--to"
 	],
-	"routed_send_value_flags": ["--caption", "--file"]
+	"routed_send_value_flags": ["--caption", "--file", "--wait"]
 }

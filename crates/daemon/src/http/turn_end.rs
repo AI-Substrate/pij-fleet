@@ -220,6 +220,9 @@ fn validate(caller: &CallerContext, verb: Verb, argv: &[String]) -> Result<(), I
 /// stricter here: `--force` needs its reason on every non-FYI send, a role
 /// send that would only queue included, as `pij send --help` says.
 fn send_rules(caller: &CallerContext, call: &SendCall) -> Result<(), Invalid> {
+    if call.explicit_wait() {
+        return Err(("a turn-end block cannot wait for a reply".into(), None));
+    }
     if let Some(attachment) = &call.attachment {
         return super::shim::attachment_path(&attachment.path, Some(caller))
             .map(|_| ())
@@ -260,6 +263,7 @@ async fn dispatch(
                     argv,
                     caller: Some(caller.clone()),
                     body_literal: None,
+                    answer: None,
                 },
             )
             .await

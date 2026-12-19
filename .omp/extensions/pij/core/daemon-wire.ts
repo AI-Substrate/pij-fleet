@@ -18,6 +18,7 @@ export interface DaemonEnvelope<T> {
 	readonly data?: T;
 	readonly meta?: string;
 	readonly error?: DaemonErrorKind;
+	readonly details?: Readonly<Record<string, unknown>>;
 }
 export type SuccessfulDaemonEnvelope<T> = DaemonEnvelope<T> & {
 	readonly ok: true;
@@ -340,6 +341,10 @@ export function decodeEnvelope<T>(text: string): SuccessfulDaemonEnvelope<T> {
 	) {
 		throw new Error("daemon envelope error must be a known ErrorKind");
 	}
+	const details =
+		typeof value.details === "object" && value.details !== null && !Array.isArray(value.details)
+			? (value.details as Record<string, unknown>)
+			: undefined;
 	const envelope: DaemonEnvelope<T> = {
 		ok: value.ok,
 		command,
@@ -347,12 +352,9 @@ export function decodeEnvelope<T>(text: string): SuccessfulDaemonEnvelope<T> {
 		...(value.data === undefined ? {} : { data: value.data as T }),
 		...(typeof value.meta === "string" ? { meta: value.meta } : {}),
 		...(kind === undefined ? {} : { error: kind }),
+		...(details === undefined ? {} : { details }),
 	};
 	if (!envelope.ok) {
-		const details =
-			typeof value.details === "object" && value.details !== null && !Array.isArray(value.details)
-				? (value.details as Record<string, unknown>)
-				: undefined;
 		throw new DaemonRefusalError(
 			command,
 			envelope.error,

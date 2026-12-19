@@ -2,7 +2,12 @@
 // The executable shim has one authority: the explicit rs routing inventory.
 // Identity, authorization, command grammar and state belong to the daemon.
 import { readFileSync } from "node:fs";
-import { defaultRouterDeps, probeDecisionOnly, routeVerb } from "./adapters/generation-router.js";
+import {
+	defaultRouterDeps,
+	probeDecisionOnly,
+	type RouteResult,
+	routeVerb,
+} from "./adapters/generation-router.js";
 import {
 	describeOutcome,
 	findRoute,
@@ -15,7 +20,11 @@ import {
 	routingRefusalEnvelope,
 } from "./core/generation-routing.js";
 
-const SEND_USAGE = `pij send <id> <text> [--json]
+const SEND_USAGE = `pij send <id> <text> [--wait <ms> | --no-wait] [--json]
+  pij reply <text> [--wait <ms> | --no-wait] [--json]
+  Reply addresses the last message this seat read via the CLI since daemon start.
+  Human seats wait 10 minutes for a direct answer by default; Ctrl-C stops the wait.
+  Agents send without waiting. With --json a wait prints receipt and inbox envelopes in order.
   pij send <id> --body-file <path|-> [--json]
   pij send <id> --force --reason "<why>" <text> [--json]
   --in-reply-to <msg-id> preserves reply correlation without changing the body.
@@ -51,7 +60,7 @@ const LIST_USAGE = `pij list [--here] [--harness <h>] [--folder <path>] [--paren
 const INBOX_USAGE = `pij inbox register [--json]
   Register a verified external Claude/Copilot/Codex host through rs; existing panes are read back.
   pij inbox [check] [--wait [ms]] [--json]
-  Paneless pull only for --wait; omit ms to wait for mail, or set a finite timeout.
+  Human or paneless pull seats only for --wait; omit ms to wait for mail, or set a finite timeout.
   JSON is the complete v2 envelope; received claims are acknowledged only after output.`;
 
 const BG_USAGE = `pij bg create --title <text> --command <shell> [--cwd <dir>] [--timeout <dur>] [--json]
@@ -169,7 +178,7 @@ async function bootThroughGenerationRouting(): Promise<void> {
 		argv[1] === "--help" && (argv.length === 2 || (argv.length === 3 && argv[2] === "--json"));
 	if (localHelp && helpRow !== undefined && "rsPath" in helpRow) {
 		await writeOutput(
-			verb === "send"
+			verb === "send" || verb === "reply"
 				? SEND_USAGE
 				: verb === "list"
 					? LIST_USAGE
@@ -198,6 +207,14 @@ async function bootThroughGenerationRouting(): Promise<void> {
 		await emitRefusal(outcome, argv, routingRefusalEnvelope(outcome));
 		return;
 	}
+	await printResult(result, argv);
+	if (result.waitForAnswer) {
+		const answer = await result.waitForAnswer();
+		await printResult(answer, argv);
+	}
+}
+
+async function printResult(result: RouteResult, argv: readonly string[]): Promise<void> {
 	const { outcome, payload, row, acknowledge, rawEnvelope } = result;
 	if (process.env.PIJ_ROUTE_DIAGNOSTIC === "1")
 		process.stderr.write(`pij route: ${describeOutcome(outcome)}\n`);
@@ -219,7 +236,7 @@ async function bootThroughGenerationRouting(): Promise<void> {
 		case "json-refused": {
 			const refusal: RouteOutcome = {
 				kind: "rs-error",
-				verb,
+				verb: outcome.verb,
 				addr: outcome.addr,
 				detail: rendered.message,
 			};

@@ -2856,7 +2856,7 @@ async fn send(
     }
     let request = request.message;
     if request.to.machine.is_some() {
-        return send_remote(&state, "pij send", request).await;
+        return send_remote(&state, "pij send", request, None).await;
     }
     // ONE delivery path. This route used to enqueue a payload shape of its own
     // and synthesise a Queued receipt, which meant it consulted no routing
@@ -3189,7 +3189,12 @@ fn at_in_msg_id(msg_id: &str) -> Option<Response> {
 /// The receiver decides coldness and holds FYIs (plan 164 ruling 6); this
 /// daemon only refuses a `--force` with no reason, which the receiver would
 /// refuse anyway, so the sender hears it without a round trip.
-pub(crate) async fn send_remote(state: &AppState, command: &str, request: SendRequest) -> Response {
+pub(crate) async fn send_remote(
+    state: &AppState,
+    command: &str,
+    request: SendRequest,
+    answer: Option<shim::AnswerWait>,
+) -> Response {
     let Some(federation) = state.federation.as_ref() else {
         return refused(
             command,
@@ -3213,7 +3218,7 @@ pub(crate) async fn send_remote(state: &AppState, command: &str, request: SendRe
     let machine = request.to.machine.clone().unwrap_or_default();
     match federation.send_remote(&request).await {
         Ok(FirstAttempt::Forwarded(receipt) | FirstAttempt::Queued(receipt)) => {
-            envelope(StatusCode::OK, &Envelope::ok(command, receipt))
+            shim::send_receipt(command, receipt, answer)
         }
         Ok(FirstAttempt::Refused { reason, details }) => {
             let mut refusal = Envelope::<()>::refused(command, ErrorKind::Refused, reason);
@@ -3248,7 +3253,7 @@ async fn hold_fyi(
     }
     let request = request.message;
     if request.to.machine.is_some() {
-        return send_remote(state, "pij send", request).await;
+        return send_remote(state, "pij send", request, None).await;
     }
     let msg = Msg {
         from: request.from,

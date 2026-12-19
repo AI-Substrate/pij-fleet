@@ -23,8 +23,8 @@ use pij_core::model::{
     Receipt, SeatDescriptor, SeatId, SystemState,
 };
 use pij_core::ports::{
-    DeliveryAck, DeliveryEnqueue, ExtensionLease, LivenessPort, Queue, Registry, SeatFilter,
-    Transport,
+    AnswerFilter, DeliveryAck, DeliveryEnqueue, ExtensionLease, LivenessPort, Queue, Registry,
+    SeatFilter, Transport,
 };
 use pij_harnesses::{InteractionGate, StagedSubmission};
 use serde::{Deserialize, Serialize};
@@ -178,6 +178,18 @@ pub(crate) fn human_pull(seat: &SeatDescriptor) -> bool {
 /// The receipt reason for a message queued for a human seat.
 pub(crate) const HUMAN_PULL_REASON: &str = "human-pull: read with `pij inbox --wait` in its pane";
 
+struct Pull<'a> {
+    liveness: &'a dyn LivenessPort,
+    answer: Option<&'a AnswerFilter>,
+}
+
+/// Only the address and correlation ID survive a CLI read, never the body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LastRead {
+    pub sender: pij_core::model::Destination,
+    pub msg_id: String,
+}
+
 pub(crate) fn paneless_pull(seat: &SeatDescriptor) -> bool {
     matches!(
         seat.harness,
@@ -263,6 +275,7 @@ pub struct DeliveryService {
     next_id: AtomicU64,
     clock: Arc<Clock>,
     native_lock: Arc<tokio::sync::Mutex<()>>,
+    last_reads: std::sync::Mutex<HashMap<SeatId, LastRead>>,
     native_receivers: tokio::sync::Mutex<HashMap<SeatId, NativeReceiverLease>>,
     /// D1: the seats whose lease lapse has been told (`native.receiver.lapsed`)
     /// and that have not renewed since. Edge state only, so a lapse is told once
@@ -397,6 +410,7 @@ impl DeliveryService {
             next_id: AtomicU64::new(0),
             clock: sources.clock,
             native_lock: Arc::new(tokio::sync::Mutex::new(())),
+            last_reads: std::sync::Mutex::new(HashMap::new()),
             native_receivers: tokio::sync::Mutex::new(HashMap::new()),
             native_lapsed: tokio::sync::Mutex::new(std::collections::HashSet::new()),
             native_renewal_owed: tokio::sync::Mutex::new(std::collections::HashSet::new()),
@@ -2026,7 +2040,7 @@ impl DeliveryService {
             .await
     }
 
-    /// Pull only from a verified paneless host. Subscribe before claiming and
+    /// Pull from a verified paneless host or human pane. Subscribe before claiming and
     /// cancel only the idle wait on timeout; never abandon an in-flight claim.
     pub(crate) async fn claim_pull_inbox(
         &self,
@@ -2035,10 +2049,12 @@ impl DeliveryService {
         timeout: Option<Duration>,
         identity: &NativeInboxIdentity,
         liveness: &dyn LivenessPort,
+        answer: Option<&AnswerFilter>,
     ) -> Result<NativeInboxPage> {
+        let pull = Pull { liveness, answer };
         if !wait {
             return self
-                .claim_inbox_inner(seat, false, identity, Some(liveness), false, None)
+                .claim_inbox_inner(seat, false, identity, Some(&pull), false, None)
                 .await;
         }
         let mut wake = self.event_bus.subscribe_live(
@@ -2061,7 +2077,7 @@ impl DeliveryService {
             .transpose()?;
         loop {
             let page = self
-                .claim_inbox_inner(seat, false, identity, Some(liveness), false, None)
+                .claim_inbox_inner(seat, false, identity, Some(&pull), false, None)
                 .await?;
             if !page.claims.is_empty() {
                 return Ok(page);
@@ -2219,7 +2235,7 @@ impl DeliveryService {
         seat: &SeatId,
         wait: bool,
         identity: &NativeInboxIdentity,
-        pull_liveness: Option<&dyn LivenessPort>,
+        pull: Option<&Pull<'_>>,
         manual_native: bool,
         during_turn: Option<&SteeringGate>,
     ) -> Result<NativeInboxPage> {
@@ -2246,7 +2262,7 @@ impl DeliveryService {
             // Keep mutation excluded through handoff; no pane IO occurs here.
             let mut native_guard = self.native_lock.clone().lock_owned().await;
             let observed = self.inbox_recipient(seat, identity).await?;
-            if let Some(liveness) = pull_liveness {
+            if let Some(pull) = pull {
                 let recipient = observed.as_ref().filter(|seat| paneless_pull(seat) || human_pull(seat))
                     .ok_or_else(|| native_refusal("inbox --wait requires a verified paneless pull seat or a human seat; pushed seats cannot wait"))?;
                 // A human seat has no native session: the shim resolved it
@@ -2257,7 +2273,10 @@ impl DeliveryService {
                     ));
                 }
                 let proc = recipient.proc.expect("paneless pull has a host identity");
-                if liveness.proc_start(proc.pid).await? != Some(proc.proc_start) {
+                if pull.answer.is_some() && !human_pull(recipient) {
+                    return Err(native_refusal("only a human seat can wait for an answer"));
+                }
+                if pull.liveness.proc_start(proc.pid).await? != Some(proc.proc_start) {
                     return Err(native_refusal(
                         "paneless pull host is no longer live at its registered process start",
                     ));
@@ -2378,6 +2397,8 @@ impl DeliveryService {
                     })
                     .await?;
                 (result.claimed, native_guard)
+            } else if let Some(filter) = pull.and_then(|p| p.answer) {
+                (self.queue.claim_answer(seat, filter).await?, native_guard)
             } else {
                 let worker = manual_native.then(|| format!("native-cli:{seat}"));
                 (
@@ -2740,6 +2761,24 @@ impl DeliveryService {
         Ok(())
     }
 
+    pub(crate) fn last_read(&self, seat: &SeatId) -> Option<LastRead> {
+        self.last_reads
+            .lock()
+            .expect("last reads")
+            .get(seat)
+            .cloned()
+    }
+
+    pub(crate) async fn acknowledge_cli_read(
+        &self,
+        seat: &SeatId,
+        job_id: JobId,
+        identity: &NativeInboxIdentity,
+    ) -> Result<DeliveryAck> {
+        self.acknowledge_read(seat, job_id, identity, None, true)
+            .await
+    }
+
     /// Record `ReaderRead` and return the authority-owned job identity committed.
     ///
     /// # Errors
@@ -2751,6 +2790,18 @@ impl DeliveryService {
         identity: &NativeInboxIdentity,
         control_outcome: Option<&ControlOutcome>,
     ) -> Result<DeliveryAck> {
+        self.acknowledge_read(seat, job_id, identity, control_outcome, false)
+            .await
+    }
+
+    async fn acknowledge_read(
+        &self,
+        seat: &SeatId,
+        job_id: JobId,
+        identity: &NativeInboxIdentity,
+        control_outcome: Option<&ControlOutcome>,
+        remember: bool,
+    ) -> Result<DeliveryAck> {
         let _native_guard = self.native_lock.lock().await;
         let job = self
             .queue
@@ -2761,6 +2812,11 @@ impl DeliveryService {
                 message: format!("job {} is not a running delivery claim", job_id.0),
             })?;
         let recipient = SeatId::from(job.serial_key);
+        if remember && seat != &recipient {
+            return Err(native_refusal(
+                "inbox acknowledgement must match the reading seat",
+            ));
+        }
         let payload: ClaimedPayload =
             serde_json::from_str(&job.payload).map_err(|error| PijError::Adapter {
                 adapter: "daemon/delivery".into(),
@@ -2866,6 +2922,18 @@ impl DeliveryService {
             .queue
             .ack_delivery(job_id, DeliveryOrigin::ReaderRead)
             .await?;
+        if remember {
+            self.last_reads.lock().expect("last reads").insert(
+                seat.clone(),
+                LastRead {
+                    sender: pij_core::model::Destination {
+                        seat: payload.message.from,
+                        machine: payload.message.from_machine,
+                    },
+                    msg_id: payload.message.msg_id,
+                },
+            );
+        }
         drop(_native_guard);
         let at = (self.clock)()?;
         publish_socket_released(&self.event_bus, &ack.recipient, &ack.msg_id, at).await?;
@@ -6484,7 +6552,7 @@ mod tests {
                 assert!(
                     fixture
                         .service
-                        .claim_pull_inbox(&seat.id, false, None, &wrong, &liveness)
+                        .claim_pull_inbox(&seat.id, false, None, &wrong, &liveness, None)
                         .await
                         .is_err()
                 );
@@ -6493,13 +6561,13 @@ mod tests {
             assert!(
                 fixture
                     .service
-                    .claim_pull_inbox(&seat.id, false, None, &identity, &FakeLiveness::new())
+                    .claim_pull_inbox(&seat.id, false, None, &identity, &FakeLiveness::new(), None)
                     .await
                     .is_err()
             );
             let page = fixture
                 .service
-                .claim_pull_inbox(&seat.id, false, None, &identity, &liveness)
+                .claim_pull_inbox(&seat.id, false, None, &identity, &liveness, None)
                 .await
                 .unwrap();
             assert_eq!(page.claims.len(), 1);
@@ -6558,7 +6626,7 @@ mod tests {
             assert!(
                 fixture
                     .service
-                    .claim_pull_inbox(&seat.id, false, None, &identity, &liveness)
+                    .claim_pull_inbox(&seat.id, false, None, &identity, &liveness, None)
                     .await
                     .unwrap()
                     .claims
@@ -6584,6 +6652,7 @@ mod tests {
                 Some(Duration::from_millis(25)),
                 &identity,
                 &liveness,
+                None,
             )
             .await
             .unwrap();
@@ -6594,7 +6663,7 @@ mod tests {
         {
             let waiting = fixture
                 .service
-                .claim_pull_inbox(&seat.id, true, None, &identity, &liveness);
+                .claim_pull_inbox(&seat.id, true, None, &identity, &liveness, None);
             tokio::pin!(waiting);
             tokio::select! {
                 biased;
@@ -6604,7 +6673,7 @@ mod tests {
         }
         let waiting = fixture
             .service
-            .claim_pull_inbox(&seat.id, true, None, &identity, &liveness);
+            .claim_pull_inbox(&seat.id, true, None, &identity, &liveness, None);
         tokio::pin!(waiting);
         tokio::select! {
             biased;
@@ -6638,7 +6707,7 @@ mod tests {
             assert!(
                 fixture
                     .service
-                    .claim_pull_inbox(&seat.id, true, None, &identity, &liveness)
+                    .claim_pull_inbox(&seat.id, true, None, &identity, &liveness, None)
                     .await
                     .is_err()
             );
@@ -6659,7 +6728,7 @@ mod tests {
         register(&fixture, seat.clone()).await;
         let waiting = fixture
             .service
-            .claim_pull_inbox(&seat.id, true, None, &identity, &liveness);
+            .claim_pull_inbox(&seat.id, true, None, &identity, &liveness, None);
         tokio::pin!(waiting);
         tokio::select! {
             biased;
@@ -6697,7 +6766,7 @@ mod tests {
             .unwrap();
         let page = fixture
             .service
-            .claim_pull_inbox(&seat.id, true, None, &identity, &liveness)
+            .claim_pull_inbox(&seat.id, true, None, &identity, &liveness, None)
             .await
             .unwrap();
         assert_eq!(page.claims.len(), 1);
@@ -6724,7 +6793,7 @@ mod tests {
         };
         let held = fixture
             .service
-            .claim_pull_inbox(&seat.id, false, None, &replacement, &liveness)
+            .claim_pull_inbox(&seat.id, false, None, &replacement, &liveness, None)
             .await
             .unwrap();
         assert!(held.claims.is_empty());

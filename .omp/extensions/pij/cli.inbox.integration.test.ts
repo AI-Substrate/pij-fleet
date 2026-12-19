@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { scaled } from "../../../harness/driver/time-scale.js";
 import { observedProcessStart } from "./adapters/daemon-http.js";
 
 const nodeRequire = createRequire(import.meta.url);
@@ -374,16 +375,20 @@ describeWithDaemon("public pij inbox lifecycle against a private Rust daemon", (
 		expect(health.data.status).toBe("healthy");
 	}
 
-	function runPij(argv: readonly string[], env: Record<string, string> = {}): Promise<CliRun> {
+	function launchPij(argv: readonly string[], env: Record<string, string> = {}): OwnedProcess {
 		return own(
 			spawn(process.execPath, ["--import", TSX, CLI, ...argv], {
 				cwd: folder,
 				env: cliEnv(env),
 				stdio: "pipe",
-				timeout: 20_000,
+				timeout: scaled(20_000),
 				killSignal: "SIGKILL",
 			}),
-		).completed;
+		);
+	}
+
+	function runPij(argv: readonly string[], env: Record<string, string> = {}): Promise<CliRun> {
+		return launchPij(argv, env).completed;
 	}
 
 	function ambientFixture(harness: Harness, session: string): Record<string, string> {
@@ -661,6 +666,84 @@ send({ type: "ready", pid: process.pid });
 			data: { ...persisted, pending_fyis: 0 },
 		});
 		expect(answer.data.proc.pid).toBe(host.process.child.pid);
+	});
+
+	it("a human waits for a peer, replies, and interrupts without consuming other mail", {
+		timeout: scaled(60_000),
+	}, async () => {
+		const peer = await startHost("claude", "human-answer-peer");
+		const third = await startHost("claude", "human-answer-third");
+		const agent = await register(peer);
+		const other = await register(third);
+		const pane = await runTmux([
+			"new-window",
+			"-d",
+			"-P",
+			"-F",
+			"#{pane_id}",
+			"-t",
+			"pij-inbox-fixture",
+			"exec /bin/sh",
+		]);
+		expect(pane.code, pane.stderr).toBe(0);
+		const env = { TMUX_PANE: pane.stdout.trim() };
+		const human = success<Descriptor>(
+			await runPij(["adopt", "--human", "--json"], env),
+			"pij adopt",
+		).data;
+		refusal(await runPij(["reply", "nothing", "--json"], env), /nothing read/);
+		const readQuestion = async () => {
+			const run = await peer.run(["inbox", "--wait", "5000", "--json"]);
+			const claims = success<Claim[]>(run, "pij inbox").data;
+			expect(claims).toHaveLength(1);
+			const [claim] = claims;
+			if (!claim) throw new Error("agent did not receive the question");
+			return claim.message;
+		};
+		const ask = launchPij(["send", agent.id, "question"], env);
+		const question = await readQuestion();
+		expect(question).toMatchObject({ from: human.id, body: "question" });
+		const unrelated = success<Receipt>(
+			await third.run(["send", human.id, "unrelated", "--json"]),
+			"pij send",
+		).data;
+		const answer = success<Receipt>(
+			await peer.run(["send", human.id, "threaded", "--in-reply-to", question.msg_id, "--json"]),
+			"pij send",
+		).data;
+		const first = await ask.completed;
+		expect(first.code, first.stderr).toBe(0);
+		expect(first.stdout).toContain(
+			`msg_id="${answer.msg_id}"]\nthreaded\nReply: pij send ${agent.id} "reply" --in-reply-to ${answer.msg_id}`,
+		);
+		const follow = launchPij(["reply", "follow-up", "--wait", "10000"], env);
+		expect(await readQuestion()).toMatchObject({ body: "follow-up", in_reply_to: answer.msg_id });
+		const plain = success<Receipt>(
+			await peer.run(["send", human.id, "plain", "--json"]),
+			"pij send",
+		).data;
+		expect((await follow.completed).stdout).toContain(`msg_id="${plain.msg_id}"]\nplain\nReply:`);
+		const stopped = launchPij(["send", agent.id, "cancel"], env);
+		expect((await readQuestion()).body).toBe("cancel");
+		await until("send receipt", () => stopped.output().stdout.includes("sent (rs)") || undefined);
+		expect((await stop(stopped, "SIGINT")).code).not.toBe(0);
+		const late = success<Receipt>(
+			await peer.run(["send", human.id, "late", "--json"]),
+			"pij send",
+		).data;
+		for (const [from, id] of [
+			[other.id, unrelated.msg_id],
+			[agent.id, late.msg_id],
+		]) {
+			const mail = success<Claim[]>(await runPij(["inbox", "--json"], env), "pij inbox").data;
+			expect(mail).toMatchObject([{ message: { from, msg_id: id } }]);
+		}
+		expect(success<Claim[]>(await runPij(["inbox", "--json"], env), "pij inbox").data).toEqual([]);
+		const timeout = await runPij(["send", agent.id, "timeout", "--wait", "20"], env);
+		expect(timeout.stdout).toContain("inbox: empty");
+		expect((await readQuestion()).body).toBe("timeout");
+		success<Receipt>(await runPij(["reply", "last", "--no-wait", "--json"], env), "pij send");
+		expect(await readQuestion()).toMatchObject({ body: "last", in_reply_to: late.msg_id });
 	});
 
 	it("delivers literal raw text and correlated replies through public CLI inbox reads", {

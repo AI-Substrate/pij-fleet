@@ -419,7 +419,7 @@ async fn shapes_rs_cannot_serve_refuse_by_name() {
         ),
         (
             serde_json::json!(["send", RECIPIENT, "text", "--wait"]),
-            "blocks the sender",
+            "positive integer duration",
         ),
     ] {
         let response = post(
@@ -1429,6 +1429,26 @@ async fn a_human_seat_pulls_its_mail_from_its_pane_and_replies_as_itself() {
     let (addr, server, _store) = daemon_with_seats(vec![sender, human]).await;
     let me = serde_json::json!({"tmuxPane": RECIPIENT_PANE});
 
+    let reply = || {
+        post(
+            addr,
+            "/v1/shim/send",
+            serde_json::json!({
+                "argv": ["reply", "pong"], "caller": me,
+            }),
+        )
+    };
+    let wait_as_agent = post(
+        addr,
+        "/v1/shim/send",
+        serde_json::json!({
+            "argv": ["send", RECIPIENT, "should not send", "--wait", "100"],
+            "caller": {"tmuxPane": PANE},
+        }),
+    )
+    .await;
+    assert_eq!(wait_as_agent.status(), reqwest::StatusCode::BAD_REQUEST);
+
     let sent: Envelope<serde_json::Value> = post(
         addr,
         "/v1/shim/send",
@@ -1469,6 +1489,9 @@ async fn a_human_seat_pulls_its_mail_from_its_pane_and_replies_as_itself() {
     assert_eq!(claims.len(), 1, "{claims:?}");
     assert_eq!(claims[0]["message"]["body"], "ping");
     assert_eq!(claims[0]["message"]["msg_id"], message_id);
+    // A claim without a successful output acknowledgement cannot change reply's target.
+    let unread: Envelope<serde_json::Value> = reply().await.json().await.unwrap();
+    assert!(!unread.ok && unread.meta.unwrap().contains("nothing read"));
     assert_eq!(
         post(
             addr,
@@ -1492,18 +1515,13 @@ async fn a_human_seat_pulls_its_mail_from_its_pane_and_replies_as_itself() {
     assert!(empty.data.unwrap().is_empty());
 
     // The reply goes out as the human seat.
-    let reply: Envelope<serde_json::Value> = post(
-        addr,
-        "/v1/shim/send",
-        serde_json::json!({
-            "argv": ["send", SENDER, "pong", "--in-reply-to", message_id], "caller": me
-        }),
-    )
-    .await
-    .json()
-    .await
-    .unwrap();
+    let reply: Envelope<serde_json::Value> = reply().await.json().await.unwrap();
     assert!(reply.ok, "{reply:?}");
+    let wait = &reply.details.unwrap()["answer_wait"];
+    assert_eq!(wait["reader"], RECIPIENT);
+    assert_eq!(wait["ms"], 600_000);
+    assert_eq!(wait["filter"]["sender"]["seat"], SENDER);
+    assert_eq!(wait["filter"]["sent_id"], reply.data.unwrap()["msg_id"]);
     let replies: Envelope<Vec<serde_json::Value>> = post(
         addr,
         "/v1/shim/inbox",
