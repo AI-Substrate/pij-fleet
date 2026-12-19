@@ -622,9 +622,13 @@ fleet as a **human seat**: harness `human`, seat type `human-window` (the
 
 ```bash
 pij adopt --human                      # in the person's own tmux pane
-pij inbox --wait 30000 --json          # read mail, from that same pane
-pij send "$PEER_ID" 'reply' --in-reply-to "$MSG_ID"
+pij inbox --wait 30000                 # read mail, from that same pane
 ```
+
+Each message starts with `[pij from "<seat>"; msg_id="<id>"]` and ends with
+`Reply: pij send <seat> "reply" --in-reply-to <id>` using that message's
+sender and ID. Replace `"reply"` with your answer. With `--json`, read
+`message.from` and `message.msg_id` on each claim instead.
 
 - **Binding.** The seat is the pane's own shell (`pid` + start, `proc_source:
   pane`), with no harness session and no harness process. Liveness and the

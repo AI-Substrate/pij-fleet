@@ -105,6 +105,29 @@ describe("the explicit rs routing inventory", () => {
 		);
 	});
 
+	it("prints each claimed message's reply address and id, not its acknowledgement job id", () => {
+		const claims = [
+			{ job_id: 1, message: { from: "pij-peer", msg_id: "m1", body: "first\nline two" } },
+			{
+				job_id: 2,
+				message: { from: "pij-peer", from_machine: "lab", msg_id: "m2", body: "second" },
+			},
+		];
+		expect(
+			renderRsAnswer(findRoute("inbox", undefined), claims, ["inbox", "--wait", "30000"]),
+		).toEqual({
+			kind: "rendered",
+			text: `inbox: 2 claimed
+[pij from "pij-peer"; msg_id="m1"]
+first
+line two
+Reply: pij send pij-peer "reply" --in-reply-to m1
+[pij from "pij-peer@lab"; msg_id="m2"]
+second
+Reply: pij send pij-peer@lab "reply" --in-reply-to m2`,
+		});
+	});
+
 	it("human send receipts expose native receiver refusal reasons", () => {
 		const reason =
 			"native-extension-unavailable: native receiver for pij-copilot has not renewed its lease";
