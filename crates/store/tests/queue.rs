@@ -43,6 +43,47 @@ async fn the_sqlite_queue_honours_the_same_contract_the_fake_does() {
     queue_contract(&crate_queue(&fresh).await).await;
 }
 
+#[tokio::test]
+async fn answer_claim_prefers_the_thread_then_new_sender_mail_without_touching_the_rest() {
+    let fresh = FreshStore::new();
+    let real = crate_queue(&fresh).await;
+    let fake = FakeQueue::new(1_024).unwrap();
+    for queue in [&real as &dyn Queue, &fake] {
+        let seat = SeatId::from("pij-human");
+        let kinds = [pij_core::delivery::delivery_kind(&seat)];
+        let old = job(&kinds[0], seat.as_str(), "old");
+        queue.enqueue(old).await.unwrap();
+        let filter = pij_core::ports::AnswerFilter {
+            sender: pij_core::model::Destination::local("pij-sender"),
+            sent_id: "sent".into(),
+            after: queue.answer_boundary().await.unwrap(),
+        };
+        for (id, from, origin, thread) in [
+            ("other", "pij-third", None, Some("sent")),
+            ("remote", "pij-sender", Some("lab"), Some("sent")),
+            ("fallback", "pij-sender", None, None),
+            ("exact", "pij-sender", None, Some("sent")),
+        ] {
+            let mut mail = job(&kinds[0], seat.as_str(), id);
+            mail.dedupe_origin = origin.map(str::to_owned);
+            mail.payload = serde_json::json!({"from":from,"in_reply_to":thread}).to_string();
+            queue.enqueue(mail).await.unwrap();
+        }
+        for expected in ["exact", "fallback"] {
+            let (id, mail) = queue.claim_answer(&seat, &filter).await.unwrap().unwrap();
+            assert_eq!(mail.dedupe_key, expected);
+            assert!(queue.claim(&kinds, "reader").await.unwrap().is_none());
+            queue.ack(id, Outcome::Done).await.unwrap();
+        }
+        assert!(queue.claim_answer(&seat, &filter).await.unwrap().is_none());
+        for expected in ["old", "other", "remote"] {
+            let (id, mail) = queue.claim(&kinds, "reader").await.unwrap().unwrap();
+            assert_eq!((mail.dedupe_key.as_str(), mail.attempt), (expected, 0));
+            queue.ack(id, Outcome::Done).await.unwrap();
+        }
+    }
+}
+
 async fn deferral_diagnostics_contract(queue: &dyn Queue, spine: &dyn pij_core::ports::Spine) {
     let seat = SeatId::from("pij-deferral");
     let body = job("delivery:pij-deferral", seat.as_str(), "preserved");

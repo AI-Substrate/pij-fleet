@@ -28,6 +28,9 @@ use pij_core::ports::{
 
 use crate::migrate::{begin_write, owned_write, require_current_schema};
 
+/// Default duration of a human seat's event-driven answer wait.
+pub const HUMAN_ANSWER_WAIT_MS: u64 = 10 * 60 * 1000;
+
 /// A [`Queue`] backed by the SQLite store.
 pub struct SqliteQueue {
     pool: Pool<Sqlite>,
@@ -107,6 +110,7 @@ impl SqliteQueue {
         extension_lease: Option<ExtensionLease>,
         at: u64,
         recovery_allowed: bool,
+        answer: Option<pij_core::ports::AnswerFilter>,
     ) -> Result<ExtensionClaim> {
         require_current_schema(&self.pool).await?;
         if kinds.is_empty() {
@@ -249,9 +253,26 @@ impl SqliteQueue {
         // files. Scoped to those kinds only; every other kind still claims the
         // lowest-id ELIGIBLE row. Bounded because the worker's attempt cap ends
         // a stuck head terminally, and a failed row no longer blocks.
-        let row = sqlx::query(CLAIM_NEXT_SQL)
-        .bind(&kinds_json)
-        .bind(FIFO_KIND_PATTERN)
+        let row = match &answer {
+            Some(filter) => sqlx::query(
+                "SELECT id, kind, serial_key, payload, dedupe_key, dedupe_origin, attempt FROM jobs \
+                 WHERE state = 'pending' AND not_before <= unixepoch() AND kind IN (SELECT value FROM json_each(?1)) \
+                   AND id > ?2 AND dedupe_sender = ?3 AND dedupe_origin = ?4 \
+                   AND serial_key NOT IN (SELECT serial_key FROM jobs WHERE state = 'running') \
+                 ORDER BY (json_extract(payload, '$.in_reply_to') IS ?5) DESC, id LIMIT 1",
+            )
+            .bind(&kinds_json)
+            .bind(i64::try_from(filter.after.0).map_err(|_| PijError::Adapter {
+                adapter: "store/queue".into(),
+                message: "answer boundary exceeds the queue id range".into(),
+            })?)
+            .bind(filter.sender.seat.as_str())
+            .bind(filter.sender.machine.as_deref().unwrap_or_default())
+            .bind(&filter.sent_id),
+            None => sqlx::query(CLAIM_NEXT_SQL)
+                .bind(&kinds_json)
+                .bind(FIFO_KIND_PATTERN),
+        }
         .fetch_optional(&mut *tx)
         .await
         .map_err(adapter_error)?;
@@ -784,7 +805,28 @@ impl Queue for SqliteQueue {
 
     async fn claim(&self, kinds: &[String], worker: &str) -> Result<Option<(JobId, Job)>> {
         Ok(self
-            .claim_inner(kinds, worker, None, 0, true)
+            .claim_inner(kinds, worker, None, 0, true, None)
+            .await?
+            .claimed)
+    }
+
+    async fn answer_boundary(&self) -> Result<JobId> {
+        require_current_schema(&self.pool).await?;
+        let id: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM jobs")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(adapter_error)?;
+        Ok(JobId(id as u64))
+    }
+
+    async fn claim_answer(
+        &self,
+        seat: &SeatId,
+        filter: &pij_core::ports::AnswerFilter,
+    ) -> Result<Option<(JobId, Job)>> {
+        let kinds = [pij_core::delivery::delivery_kind(seat)];
+        Ok(self
+            .claim_inner(&kinds, seat.as_str(), None, 0, true, Some(filter.clone()))
             .await?
             .claimed)
     }
@@ -798,7 +840,7 @@ impl Queue for SqliteQueue {
         _spine: &dyn pij_core::ports::Spine,
         recovery_allowed: bool,
     ) -> Result<ExtensionClaim> {
-        self.claim_inner(kinds, worker, Some(lease), at, recovery_allowed)
+        self.claim_inner(kinds, worker, Some(lease), at, recovery_allowed, None)
             .await
     }
 
