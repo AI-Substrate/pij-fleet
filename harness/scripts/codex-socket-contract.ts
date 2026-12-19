@@ -1,6 +1,6 @@
 // Real installed Codex, private daemon and tmux, loopback-only model fixture.
 import assert from "node:assert/strict";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { lstat, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -93,9 +93,14 @@ ${installed}
 	await rename(seat.codex_socket, `${seat.codex_socket}.offline`);
 	await deliver("fallback", "typed-to-pane");
 	assert.match(fixture.daemonLog, /falling back to tmux/);
+	await rename(`${seat.codex_socket}.offline`, seat.codex_socket);
+	const listener = await realpath(seat.codex_socket);
 	assert.equal((await fixture.run("tmux", ["kill-pane", "-t", seat.pane])).status, 0);
 	pane = undefined;
-	await delay(scaled(1500));
+	await delay(scaled(2500));
+	await assert.rejects(lstat(seat.codex_socket), { code: "ENOENT" });
+	await assert.rejects(lstat(listener), { code: "ENOENT" });
+	console.log("shutdown removed the launch path and listener");
 	// Keep a failed resume's error in scrollback until the timeout can print it.
 	assert.equal((await fixture.run("tmux", ["set-option", "-g", "remain-on-exit", "on"])).status, 0);
 	const revived = await native("revive", seat.id);

@@ -5569,6 +5569,63 @@ async fn run_codex_tui(
     Ok(status.code().unwrap_or(1))
 }
 
+async fn stop_codex_server(child: &mut std::process::Child, socket: &Path) {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    use std::os::unix::fs::FileTypeExt;
+
+    // The server owns the real listener. Give it time to unlink that file
+    // itself; never follow the alias into Codex's shared directory.
+    let mut exited = match child.try_wait() {
+        Ok(status) => status.is_some(),
+        Err(error) => {
+            eprintln!("pij-rs: checking Codex app-server exit: {error}");
+            false
+        }
+    };
+    if !exited {
+        let pid = Pid::from_raw(i32::try_from(child.id()).expect("child pid fits pid_t"));
+        if let Err(error) = kill(pid, Signal::SIGTERM) {
+            eprintln!("pij-rs: terminating Codex app-server: {error}");
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    exited = true;
+                    break;
+                }
+                Ok(None) => tokio::time::sleep(Duration::from_millis(25)).await,
+                Err(error) => {
+                    eprintln!("pij-rs: polling Codex app-server exit: {error}");
+                    break;
+                }
+            }
+        }
+    }
+    if !exited && let Err(error) = child.kill() {
+        eprintln!("pij-rs: stopping Codex app-server: {error}");
+    }
+    if let Err(error) = child.wait() {
+        eprintln!("pij-rs: waiting for Codex app-server: {error}");
+    }
+    let cleanup = socket.symlink_metadata().and_then(|meta| {
+        let kind = meta.file_type();
+        if kind.is_socket() || kind.is_symlink() {
+            std::fs::remove_file(socket)
+        } else {
+            Err(std::io::Error::other(
+                "not a socket or symlink; left in place",
+            ))
+        }
+    });
+    if let Err(error) = cleanup
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("pij-rs: removing Codex socket: {error}");
+    }
+}
+
 async fn run_spawn_child(
     status_file: &Path,
     log_file: &Path,
@@ -5659,21 +5716,7 @@ async fn run_spawn_child(
             _ = hup.recv() => Ok(129),
             _ = term.recv() => Ok(143),
         };
-        if let Err(error) = child.kill() {
-            eprintln!("pij-rs: stopping Codex app-server: {error}");
-        }
-        if let Err(error) = child.wait() {
-            eprintln!("pij-rs: waiting for Codex app-server: {error}");
-        }
-        use std::os::unix::fs::FileTypeExt;
-        if socket
-            .symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_socket())
-            && let Err(error) = std::fs::remove_file(socket)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!("pij-rs: removing Codex socket: {error}");
-        }
+        stop_codex_server(&mut child, socket).await;
         result.unwrap_or_else(|error| {
             eprintln!("pij-rs: starting Codex TUI: {error}");
             1

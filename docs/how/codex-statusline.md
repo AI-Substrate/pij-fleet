@@ -15,10 +15,12 @@ ran) is left alone.
 ## Delivery
 
 `pij list` and `pij whoami` show the configured path: socket for spawned seats,
-tmux for hand-started ones. The socket does not depend on footer text. If it
-is unavailable, the daemon logs why and uses the existing tmux composer
-checks. If the app-server itself exits, the remote TUI also loses its backend;
-revive the seat rather than expecting a disconnected TUI to process input.
+tmux for hand-started ones. The socket does not depend on footer text. If
+connection fails or Codex refuses a request, the daemon logs why and uses
+the existing tmux composer checks. A lost reply never triggers retyping.
+Codex 0.179 links the per-launch path to `/tmp/codex-daemon-<uid>/`.
+When the app-server stops (including `pij close --stop`), the remote TUI
+exits and the pane closes. Revive the seat to reconnect.
 After updating Codex run `just codex-socket-contract` before moving seats.
 It uses private tmux, a private daemon and a loopback model stub.
 

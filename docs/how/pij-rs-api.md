@@ -533,14 +533,27 @@ identity even if a shared daemon hosts it. The launch wrapper appends
 `TMUX_PANE` once tmux has named the pane, and records
 `<spawn evidence dir>/<spawn id>.child` with its own pid and the Codex child's.
 
-**Delivery.** `codex_socket` on the seat is the local socket path for that launch.
+**Endpoint.** `codex_socket` records the per-launch path requested by pij.
+Codex 0.179 creates a symlink there to its actual Unix listener in
+`/tmp/codex-daemon-<uid>/` (private to the user, not a network listener).
+On TUI exit or pane hangup the wrapper sends SIGTERM to its own server,
+allows two seconds for Codex to remove both paths, then kills a survivor.
+It unlinks only its own launch path if still a socket or symlink, never the
+target. A forced kill can leave a listener file in Codex's directory.
+
+**Delivery.** The existing drain runs every five seconds by default.
 Ordinary sends queue (`reason: codex-socket`); the final `delivery.outcome`
-names `codex-socket` only after a turn acknowledgment, or `typed-to-pane` for
-tmux submission. Neither proves model completion. Each claim connects once,
-checks the bound thread against `thread/loaded/list`, reads the latest turn
-and sends `turn/start` or `turn/steer` with its `expectedTurnId`. A refusal,
-disconnect or three-second timeout logs the reason and tries guarded pane
-delivery. A lost reply after acceptance can therefore duplicate a message.
+names `codex-socket` or `typed-to-pane`. Neither proves model completion.
+The worker verifies the bound thread against `thread/loaded/list`, reads
+its status and sends `turn/start` or `turn/steer` with its `expectedTurnId`.
+Both carry `clientUserMessageId = msg_id`. A failure before the turn write
+or an explicit RPC error logs the reason and tries guarded pane delivery.
+An ambiguous write or lost acknowledgment never triggers typing. After the
+three-second exchange budget, or an earlier ambiguous failure, one read-only
+reconnect (up to three seconds) checks the latest turn's user-message
+`clientId`. Without confirmation the worker still acknowledges the queue
+row once, with a `warning` on the outcome event: receipt is uncertain and
+the message may not have arrived.
 Controls stay on their existing path. No socket on the row means the old pane
 path, including hand-started seats. Revive allocates a new socket.
 
@@ -555,6 +568,8 @@ and the roster in-process on every tick and launches nothing unless a Codex
 thread started since the last tick or a new pending row appeared. Then it costs
 one process-file read per pending row (`/proc` on Linux, one `/usr/sbin/lsof`
 on macOS), and one tmux call and one `ps` per bind.
+Before binding, the two Codex siblings can make pane-only process selection
+ambiguous. Wait for the recorded thread before issuing seat commands.
 
 **When it cannot bind.** A Codex spawn that times out adds what is on screen to
 `timed out after <n>s waiting for registration:`
