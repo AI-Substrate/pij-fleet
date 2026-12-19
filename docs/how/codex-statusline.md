@@ -18,7 +18,11 @@ ran) is left alone.
 tmux for hand-started ones. The socket does not depend on footer text. If
 connection fails or Codex refuses a request, the daemon logs why and uses
 the existing tmux composer checks. A lost reply never triggers retyping.
-Codex 0.179 links the per-launch path to `/tmp/codex-daemon-<uid>/`.
+`<state>/codex/<spawn-id>.sock` is a symlink. On macOS Codex 0.179 chooses
+and checks `/private/tmp/codex-daemon-<euid>/` (0700) and creates its real
+listener there (0600). The socket has no separate authentication: C33 trusts
+the user account. For a bypass-mode seat, a same-user process that connects
+can drive the thread just as it could by typing into the pane.
 When the app-server stops (including `pij close --stop`), the remote TUI
 exits and the pane closes. Revive the seat to reconnect.
 After updating Codex run `just codex-socket-contract` before moving seats.

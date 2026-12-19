@@ -534,12 +534,15 @@ identity even if a shared daemon hosts it. The launch wrapper appends
 `<spawn evidence dir>/<spawn id>.child` with its own pid and the Codex child's.
 
 **Endpoint.** `codex_socket` records the per-launch path requested by pij.
-Codex 0.179 creates a symlink there to its actual Unix listener in
-`/tmp/codex-daemon-<uid>/` (private to the user, not a network listener).
+Codex 0.179 creates a symlink there to its actual Unix listener (0600) in
+`/private/tmp/codex-daemon-<euid>/` on macOS (0700, chosen and checked by
+Codex). There is no network listener or separate RPC authentication. C33
+trusts the user account: on a bypass-mode seat a same-user client can drive
+the thread just as it could by typing into the pane.
 On TUI exit or pane hangup the wrapper sends SIGTERM to its own server,
 allows two seconds for Codex to remove both paths, then kills a survivor.
 It unlinks only its own launch path if still a socket or symlink, never the
-target. A forced kill can leave a listener file in Codex's directory.
+target. A forced kill can leave a dead socket and lock file in Codex's directory.
 
 **Delivery.** The existing drain runs every five seconds by default.
 Ordinary sends queue (`reason: codex-socket`); the final `delivery.outcome`
