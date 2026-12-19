@@ -454,6 +454,28 @@ impl DrainWorker {
         if msg.command.is_some() {
             return self.submit_command_claim(job_id, job, pane, &msg).await;
         }
+        if recipient.harness == Harness::Codex
+            && let Some(path) = recipient.codex_socket.as_deref()
+        {
+            let text = frame_message(&msg.from, msg.from_machine.as_deref(), &msg.body);
+            match crate::codex_socket::deliver(path, recipient.harness_session.as_deref(), &text)
+                .await
+            {
+                Ok(method) => {
+                    eprintln!(
+                        "pij-rs: Codex {} accepted {method} for {}",
+                        recipient.id, msg.msg_id
+                    );
+                    return self
+                        .ack_delivered_claim(job_id, &msg, DeliveryOrigin::CodexSocket)
+                        .await;
+                }
+                Err(reason) => eprintln!(
+                    "pij-rs: Codex {} socket: {reason}; falling back to tmux",
+                    recipient.id
+                ),
+            }
+        }
         let Some(socket_available) = socket_available else {
             return self.defer_body(job_id, "socket-availability-unknown").await;
         };
@@ -1676,6 +1698,32 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_str(&events[2].payload).expect("payload");
         assert_eq!(payload["transport"], "pty");
         assert_eq!(payload["outcome"]["origin"], "injected-to-transport");
+    }
+
+    #[tokio::test]
+    async fn unavailable_codex_socket_uses_the_same_guarded_pane_submission() {
+        let fixture = fixture(FakeTransport::unreachable(), FakeTmux::new());
+        let mut recipient = seat("pij-codex-fallback", Some("%codex"));
+        recipient.harness = Harness::Codex;
+        recipient.codex_socket = Some("/dev/null/no-socket".into());
+        recipient.harness_session = Some("bound-thread".into());
+        register(&fixture, recipient).await;
+        fixture.interaction.observe_composer("%codex", "");
+        let msg = message("pij-codex-fallback", "once", None);
+        enqueue(&fixture, &msg).await;
+        assert_eq!(fixture.worker.drain_once().await.expect("drain"), 1);
+        assert_eq!(fixture.queue.live_len(), 0);
+        assert_eq!(
+            fixture
+                .tmux
+                .calls()
+                .iter()
+                .filter(
+                    |call| call.as_str() == "submit:%codex:[pij-rs from pij-sender]\nonce\n[/pij]"
+                )
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]

@@ -49,7 +49,8 @@ export function renderRosterTable(payload: unknown): string {
 				machine !== undefined && columns === undefined ? `${id}@${machine}` : id,
 				// PRD 006: the seat's one type, `-` for none or two.
 				str(seat.type) ?? "-",
-				alt === undefined ? harness : `${harness} alt:${alt}`,
+				(alt === undefined ? harness : `${harness} alt:${alt}`) +
+					(harness === "codex" ? (str(seat.codex_socket) ? " socket" : " tmux") : ""),
 				lapse === undefined ? state : `${state}, ${lapse}`,
 				column(0),
 				column(1),

@@ -114,6 +114,9 @@ enum Command {
         /// Durable stderr tail source for a failed launch.
         #[arg(long)]
         log_file: PathBuf,
+        /// Per-launch Codex endpoint selected by the daemon.
+        #[arg(long)]
+        codex_socket: Option<PathBuf>,
         /// Harness being launched, so its pane-dependent arguments can be
         /// appended once tmux has named the pane.
         #[arg(long, value_parser = parse_harness)]
@@ -1311,6 +1314,7 @@ async fn run(cli: Cli) -> ExitCode {
     if let Command::SpawnChild {
         status_file,
         log_file,
+        codex_socket,
         harness,
         command,
     } = &cli.command
@@ -1324,7 +1328,7 @@ async fn run(cli: Cli) -> ExitCode {
                     .map(OsString::from),
             );
         }
-        return run_spawn_child(status_file, log_file, &command);
+        return run_spawn_child(status_file, log_file, &command, codex_socket.as_deref());
     }
     if let Command::Send {
         command: Some(command),
@@ -5010,6 +5014,13 @@ fn render_whoami(envelope: &Envelope<pij_core::model::SeatDescriptor>) -> String
             seat.extension_build.as_deref().unwrap_or("unknown"),
             seat.extension_path.as_deref().unwrap_or("unknown")
         );
+        if seat.harness == pij_core::model::Harness::Codex {
+            output.push_str(if seat.codex_socket.is_some() {
+                "\ndelivery: codex-socket"
+            } else {
+                "\ndelivery: tmux"
+            });
+        }
     }
     output
 }
@@ -5499,7 +5510,69 @@ fn write_exit_status(status_file: &Path, code: i32) -> std::io::Result<()> {
     std::fs::rename(&staged, status_file)
 }
 
-fn run_spawn_child(status_file: &Path, log_file: &Path, command: &[OsString]) -> ExitCode {
+fn codex_server(args: &[OsString], socket: &Path) -> std::io::Result<Vec<OsString>> {
+    use std::os::unix::fs::DirBuilderExt;
+    if socket.try_exists()? {
+        return Err(std::io::Error::other("Codex socket path already occupied"));
+    }
+    let bin = args
+        .iter()
+        .position(|s| Path::new(s).is_absolute() || !s.as_encoded_bytes().contains(&b'='))
+        .ok_or_else(|| std::io::Error::other("missing Codex executable"))?;
+    let mut server = args[..=bin].to_vec();
+    server.extend([
+        "app-server".into(),
+        "--listen".into(),
+        format!("unix://{}", socket.display()).into(),
+    ]);
+    // The server hosts tool shells. Keep seat, pane and config overrides on
+    // both processes; resume, model and approval flags belong to the TUI.
+    for pair in args[bin + 1..].windows(2) {
+        if pair[0] == "-c" {
+            server.extend_from_slice(pair);
+        }
+    }
+    let parent = socket
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing socket directory"))?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)?;
+    Ok(server)
+}
+
+fn run_codex_tui(
+    server: &mut std::process::Child,
+    socket: &Path,
+    command: &[OsString],
+) -> std::io::Result<i32> {
+    let start = std::time::Instant::now();
+    while !socket.try_exists()? {
+        if let Some(status) = server.try_wait()? {
+            return Err(std::io::Error::other(format!(
+                "Codex app-server exited: {status}"
+            )));
+        }
+        if start.elapsed() >= Duration::from_secs(10) {
+            return Err(std::io::Error::other("Codex socket startup timed out"));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let status = ProcessCommand::new(&command[0])
+        .args(&command[1..])
+        .arg("--remote")
+        .arg(format!("unix://{}", socket.display()))
+        .status()?;
+    Ok(status.code().unwrap_or(1))
+}
+
+fn run_spawn_child(
+    status_file: &Path,
+    log_file: &Path,
+    command: &[OsString],
+    socket: Option<&Path>,
+) -> ExitCode {
     let Some((executable, args)) = command.split_first() else {
         eprintln!("pij-rs spawn child: no executable followed `--`");
         return ExitCode::from(2);
@@ -5512,11 +5585,18 @@ fn run_spawn_child(status_file: &Path, log_file: &Path, command: &[OsString]) ->
             parent.display()
         );
     }
-    let mut child = match ProcessCommand::new(executable)
-        .args(args)
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+    let launch = || {
+        let mut cmd = ProcessCommand::new(executable);
+        if let Some(socket) = socket {
+            cmd.args(codex_server(args, socket)?)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null());
+        } else {
+            cmd.args(args);
+        }
+        cmd.stderr(Stdio::piped()).spawn()
+    };
+    let mut child = match launch() {
         Ok(child) => child,
         Err(error) => {
             let message = format!("could not launch {executable:?}: {error}");
@@ -5542,7 +5622,7 @@ fn run_spawn_child(status_file: &Path, log_file: &Path, command: &[OsString]) ->
     let log_file = log_file.to_path_buf();
     let copier = std::thread::spawn(move || {
         let mut input = stderr;
-        let mut terminal = std::io::stderr().lock();
+        let mut terminal = std::io::stderr();
         let mut log = std::fs::File::create(&log_file).ok();
         let mut buffer = [0_u8; 8 * 1024];
         loop {
@@ -5561,11 +5641,34 @@ fn run_spawn_child(status_file: &Path, log_file: &Path, command: &[OsString]) ->
             }
         }
     });
-    let code = match child.wait() {
-        Ok(status) => status.code().unwrap_or(1),
-        Err(error) => {
-            eprintln!("pij-rs spawn child: could not wait for {executable:?}: {error}");
+    let code = if let Some(socket) = socket {
+        let result = run_codex_tui(&mut child, socket, command);
+        if let Err(error) = child.kill() {
+            eprintln!("pij-rs: stopping Codex app-server: {error}");
+        }
+        if let Err(error) = child.wait() {
+            eprintln!("pij-rs: waiting for Codex app-server: {error}");
+        }
+        use std::os::unix::fs::FileTypeExt;
+        if socket
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_socket())
+            && let Err(error) = std::fs::remove_file(socket)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("pij-rs: removing Codex socket: {error}");
+        }
+        result.unwrap_or_else(|error| {
+            eprintln!("pij-rs: starting Codex TUI: {error}");
             1
+        })
+    } else {
+        match child.wait() {
+            Ok(status) => status.code().unwrap_or(1),
+            Err(error) => {
+                eprintln!("pij-rs spawn child: could not wait for {executable:?}: {error}");
+                1
+            }
         }
     };
     let _ = copier.join();

@@ -86,6 +86,9 @@ function renderWhoami(payload: unknown): string {
 		`state:       ${text(payload, "state") ?? "idle"}`,
 		`role:        ${text(payload, "role") ?? "—"}`,
 		`extension: ${text(payload, "extension_build") ?? "unknown"} (${text(payload, "extension_path") ?? "unknown"})`,
+		...(text(payload, "harness") === "codex"
+			? [`delivery: ${text(payload, "codex_socket") ? "codex-socket" : "tmux"}`]
+			: []),
 	].join("\n");
 }
 

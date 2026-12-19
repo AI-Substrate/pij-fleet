@@ -521,8 +521,10 @@ is named by the writer lock its process holds open,
 lock. A daemon-hosted TUI holds none, and its pane's thread cannot be derived.
 
 **Spawn.** `pij-rs spawn --harness codex` launches with
-`-c features.daemon_auto_start=false`, so the seat's thread runs in-process and
-its shells are children of its TUI. It also passes
+`-c features.daemon_auto_start=false`. The wrapper starts a private `codex
+app-server --listen unix://<state>/codex/<spawn-id>.sock` and attaches the TUI
+with `--remote`. Both stay in the pane tree. The server owns the thread lock
+and hosts the shells; it is the child recorded for binding. The TUI also gets
 `-c check_for_update_on_startup=false`, Codex's own key, so the update menu does
 not cover the prompt of a seat nobody is watching. Each of `PIJ_SESSION_ID`,
 `PIJ_SPAWN_ID` and `TMUX_PANE` is also set per thread
@@ -530,6 +532,17 @@ not cover the prompt of a seat nobody is watching. Each of `PIJ_SESSION_ID`,
 identity even if a shared daemon hosts it. The launch wrapper appends
 `TMUX_PANE` once tmux has named the pane, and records
 `<spawn evidence dir>/<spawn id>.child` with its own pid and the Codex child's.
+
+**Delivery.** `codex_socket` on the seat is the local socket path for that launch.
+Ordinary sends queue (`reason: codex-socket`); the final `delivery.outcome`
+names `codex-socket` only after a turn acknowledgment, or `typed-to-pane` for
+tmux submission. Neither proves model completion. Each claim connects once,
+checks the bound thread against `thread/loaded/list`, reads the latest turn
+and sends `turn/start` or `turn/steer` with its `expectedTurnId`. A refusal,
+disconnect or three-second timeout logs the reason and tries guarded pane
+delivery. A lost reply after acceptance can therefore duplicate a message.
+Controls stay on their existing path. No socket on the row means the old pane
+path, including hand-started seats. Revive allocates a new socket.
 
 **What binds it.** The daemon's Codex binder, the counterpart of the Claude
 binder, binds a pending spawned Codex row when all of these are observed: the

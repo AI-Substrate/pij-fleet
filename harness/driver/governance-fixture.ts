@@ -262,6 +262,10 @@ export class PrivateGovernanceFixture {
 	get parentPane(): string {
 		return this.parent;
 	}
+	get daemonLog(): string {
+		const output = this.daemon?.output();
+		return output ? `${output.stdout}\n${output.stderr}` : "";
+	}
 	get workerPane(): string {
 		return this.worker;
 	}

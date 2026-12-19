@@ -53,10 +53,17 @@ pub fn render_table(data: &Value) -> String {
             None => state,
         };
         // F280: a seat launched with an alt shows it beside its harness.
-        let harness = match seat["alt"]["name"].as_str() {
+        let mut harness = match seat["alt"]["name"].as_str() {
             Some(alt) => format!("{} alt:{alt}", text("harness")),
             None => text("harness"),
         };
+        if seat["harness"] == "codex" {
+            harness.push_str(if seat["codex_socket"].is_string() {
+                " socket"
+            } else {
+                " tmux"
+            });
+        }
         // PRD 006: the seat's one type, `-` for none or two.
         rows.push((
             mark,

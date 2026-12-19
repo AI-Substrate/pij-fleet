@@ -288,7 +288,7 @@ pub fn build_spawn_plan(input: SpawnPlanInput) -> Result<SpawnPlan> {
         }
         Harness::Codex => {
             args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
-            // Plan 181. Run this seat's thread in-process: a shared Codex
+            // Plan 181. Keep this seat's thread in the pane tree: a shared Codex
             // app-server keeps the environment of whichever TUI started it, so
             // its tool shells claim that seat. Set this seat's identity per
             // thread too, so a shell gets it even when the daemon hosts it.

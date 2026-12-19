@@ -6,5 +6,6 @@ update:
     case "${PROC_IN_HARNESS:-}" in
       copilot) exec just --justfile "$PROC_ROOT/justfile" --working-directory "$PROC_ROOT" update-copilot ;;
       omp) exec just --justfile "$PROC_ROOT/justfile" --working-directory "$PROC_ROOT" update-omp ;;
-      *) echo "harness is copilot or omp, not '${PROC_IN_HARNESS:-}'" >&2; exit 2 ;;
+      codex) exec just --justfile "$PROC_ROOT/justfile" --working-directory "$PROC_ROOT" codex-socket-contract ;;
+      *) echo "harness is copilot, codex or omp, not '${PROC_IN_HARNESS:-}'" >&2; exit 2 ;;
     esac
