@@ -1328,7 +1328,7 @@ async fn run(cli: Cli) -> ExitCode {
                     .map(OsString::from),
             );
         }
-        return run_spawn_child(status_file, log_file, &command, codex_socket.as_deref());
+        return run_spawn_child(status_file, log_file, &command, codex_socket.as_deref()).await;
     }
     if let Command::Send {
         command: Some(command),
@@ -5542,7 +5542,7 @@ fn codex_server(args: &[OsString], socket: &Path) -> std::io::Result<Vec<OsStrin
     Ok(server)
 }
 
-fn run_codex_tui(
+async fn run_codex_tui(
     server: &mut std::process::Child,
     socket: &Path,
     command: &[OsString],
@@ -5557,17 +5557,19 @@ fn run_codex_tui(
         if start.elapsed() >= Duration::from_secs(10) {
             return Err(std::io::Error::other("Codex socket startup timed out"));
         }
-        std::thread::sleep(Duration::from_millis(25));
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let status = ProcessCommand::new(&command[0])
+    let status = tokio::process::Command::new(&command[0])
+        .kill_on_drop(true)
         .args(&command[1..])
         .arg("--remote")
         .arg(format!("unix://{}", socket.display()))
-        .status()?;
+        .status()
+        .await?;
     Ok(status.code().unwrap_or(1))
 }
 
-fn run_spawn_child(
+async fn run_spawn_child(
     status_file: &Path,
     log_file: &Path,
     command: &[OsString],
@@ -5587,16 +5589,26 @@ fn run_spawn_child(
     }
     let launch = || {
         let mut cmd = ProcessCommand::new(executable);
-        if let Some(socket) = socket {
+        let signals = if let Some(socket) = socket {
+            // A pane hangup can leave the server alive after its TUI and
+            // wrapper disappear. Install both listeners before creating it.
+            use tokio::signal::unix::{SignalKind, signal};
             cmd.args(codex_server(args, socket)?)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null());
+            Some((
+                signal(SignalKind::hangup())?,
+                signal(SignalKind::terminate())?,
+            ))
         } else {
             cmd.args(args);
-        }
-        cmd.stderr(Stdio::piped()).spawn()
+            None
+        };
+        cmd.stderr(Stdio::piped())
+            .spawn()
+            .map(|child| (child, signals))
     };
-    let mut child = match launch() {
+    let (mut child, signals) = match launch() {
         Ok(child) => child,
         Err(error) => {
             let message = format!("could not launch {executable:?}: {error}");
@@ -5641,8 +5653,12 @@ fn run_spawn_child(
             }
         }
     });
-    let code = if let Some(socket) = socket {
-        let result = run_codex_tui(&mut child, socket, command);
+    let code = if let (Some(socket), Some((mut hup, mut term))) = (socket, signals) {
+        let result = tokio::select! {
+            result = run_codex_tui(&mut child, socket, command) => result,
+            _ = hup.recv() => Ok(129),
+            _ = term.recv() => Ok(143),
+        };
         if let Err(error) = child.kill() {
             eprintln!("pij-rs: stopping Codex app-server: {error}");
         }

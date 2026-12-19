@@ -27,7 +27,7 @@ serde_json = { workspace = true }
 # `local-offset` (libc localtime_r, ADR 0001) renders `pij directory` times in
 # local time with their zone (plan 203, F22).
 time = { workspace = true, features = ["parsing", "local-offset"] }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["process"] }
 uuid = { workspace = true }
 
 [dev-dependencies]
