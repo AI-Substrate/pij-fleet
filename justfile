@@ -126,10 +126,9 @@ codex-socket-contract:
     codex --help | grep -E -- '--remote ' >/dev/null
     codex app-server --help | grep -E -- '--listen ' >/dev/null
     dir="$(mktemp -d)"
-    trap 'rm -f "$dir/debug/pij-rs"; rmdir "$dir/debug" "$dir"' EXIT
-    mkdir "$dir/debug"
-    PIJ_SHARED_TARGET="$(bash harness/scripts/cargo-target.sh)" bash harness/scripts/shared-build.sh --copy-out debug/pij-rs "$dir/debug/pij-rs" -- build --locked -p pij-cli --bin pij-rs
-    CARGO_TARGET_DIR="$dir" harness/scripts/nice19.sh node --import tsx harness/scripts/codex-socket-contract.ts
+    trap 'rm -f "$dir/pij-rs"; rmdir "$dir"' EXIT
+    PIJ_SHARED_TARGET="$(bash harness/scripts/cargo-target.sh)" bash harness/scripts/shared-build.sh --copy-out debug/pij-rs "$dir/pij-rs" -- build --locked -p pij-cli --bin pij-rs
+    harness/scripts/nice19.sh node --import tsx harness/scripts/codex-socket-contract.ts "$dir/pij-rs"
 
 # tmux-driven end-to-end smoke (Driver SDK). Its private daemon runs this
 # checkout's pij-rs, built here into the checkout's one target (F217): a test

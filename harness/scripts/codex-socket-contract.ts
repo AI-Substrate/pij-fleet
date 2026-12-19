@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { PrivateGovernanceFixture } from "../driver/governance-fixture.js";
 import { scaled } from "../driver/time-scale.js";
 
-const fixture = await PrivateGovernanceFixture.open(process.cwd());
+const fixture = await PrivateGovernanceFixture.open(process.cwd(), process.argv[2]);
 const pending = new Set<ServerResponse>();
 let hold = true;
 function finish(res: ServerResponse) {
