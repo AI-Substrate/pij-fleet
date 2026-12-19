@@ -2,6 +2,7 @@
  * Business grammar and caller authorization remain in the daemon. */
 import { COPILOT_COMMANDS, COPILOT_CONTROL_REFUSAL, validateCommand } from "./commands.js";
 import { COLD_WAKE_CODE, PIJ_ENVELOPE_VERSION } from "./daemon-wire.js";
+import { senderLabel } from "./message.js";
 import { renderRosterTable } from "./roster-table.js";
 
 interface RouteIdentity {
@@ -196,13 +197,26 @@ function renderShimSend(payload: unknown, argv: readonly string[]): string {
 	return `sent (rs) — msg ${msgId} — receipt ${String(word)}${reason === undefined ? "" : ` — ${reason}`}${coldCheck === undefined ? "" : ` — cold-check: ${coldCheck}`}${warned}`;
 }
 
+function shellWord(word: string): string {
+	return /^[a-zA-Z0-9_./:@%+=,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+}
+
 function renderShimInbox(payload: unknown): string {
 	if (!Array.isArray(payload) || payload.length === 0) return "inbox: empty";
 	return [
 		`inbox: ${payload.length} claimed`,
 		...payload.map((claim) => {
 			const message = field(claim, "message");
-			return `  from ${text(message, "from") ?? "?"}: ${text(message, "body") ?? ""}`;
+			const from = text(message, "from");
+			const id = text(message, "msg_id");
+			const body = text(message, "body") ?? "";
+			if (!from || !id) return `  from ${from ?? "?"}: ${body}`;
+			const sender = senderLabel(from, text(message, "from_machine"));
+			return [
+				`[pij from ${JSON.stringify(sender)}; msg_id=${JSON.stringify(id)}]`,
+				body,
+				`Reply: pij send ${shellWord(sender)} "reply" --in-reply-to ${shellWord(id)}`,
+			].join("\n");
 		}),
 	].join("\n");
 }

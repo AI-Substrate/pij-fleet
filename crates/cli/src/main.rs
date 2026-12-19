@@ -2167,7 +2167,21 @@ async fn run(cli: Cli) -> ExitCode {
             } else {
                 let mut caller = caller_context();
                 caller.session_id = Some(target.to_string());
-                emit(&client.inbox(&target, wait, &caller).await, cli.json)
+                let response = client.inbox(&target, wait, &caller).await;
+                if let Some(messages) = response
+                    .data
+                    .as_ref()
+                    .filter(|m| response.ok && !cli.json && !m.is_empty())
+                {
+                    for message in messages {
+                        println!("{}", render_inbox_message(message));
+                    }
+                    if let Some(meta) = &response.meta {
+                        println!("{meta}");
+                    }
+                    return ExitCode::SUCCESS;
+                }
+                emit(&response, cli.json)
             }
         }
 
@@ -3843,6 +3857,23 @@ fn held_fyi_output(
         line.push_str(warning);
     }
     Some(line)
+}
+
+fn render_inbox_message(message: &pij_core::model::Msg) -> String {
+    use pij_core::address::render_destination;
+    use pij_core::directory::shell_word;
+    let sender = render_destination(&pij_core::model::Destination {
+        seat: message.from.clone(),
+        machine: message.from_machine.clone(),
+    });
+    format!(
+        "[pij from {}; msg_id={}]\n{}\nReply: pij send {} \"reply\" --in-reply-to {}",
+        json!(sender),
+        json!(message.msg_id),
+        message.body,
+        shell_word(&sender),
+        shell_word(&message.msg_id),
+    )
 }
 
 fn emit<T: serde::Serialize>(envelope: &Envelope<T>, json: bool) -> ExitCode {
@@ -7475,6 +7506,19 @@ PEC notice";
         };
         assert_eq!(body, None);
         assert_eq!(body_file, None);
+    }
+
+    #[test]
+    fn inbox_message_names_the_remote_sender_and_quotes_the_reply_id() {
+        let message = serde_json::from_value(serde_json::json!({
+            "from": "pij-peer", "from_machine": "lab", "to": "pij-reader",
+            "msg_id": "m$1", "body": "first\nsecond"
+        }))
+        .unwrap();
+        assert_eq!(
+            super::render_inbox_message(&message),
+            "[pij from \"pij-peer@lab\"; msg_id=\"m$1\"]\nfirst\nsecond\nReply: pij send pij-peer@lab \"reply\" --in-reply-to 'm$1'"
+        );
     }
 
     #[test]
