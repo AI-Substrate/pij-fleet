@@ -92,7 +92,8 @@ async fn exchange(path: &str, thread: &str, text: &str) -> Result<&'static str, 
         return Err("seat thread is not loaded".into());
     }
     // Until the first user input a loaded thread has no persisted turns:
-    // Codex rejects turns/list, but its metadata already reports idle.
+    // Codex rejects turns/list. A second client sees notLoaded even though
+    // loaded/list above confirmed the bound thread is resident in this server.
     let info = call(
         &mut ws,
         3,
@@ -101,7 +102,7 @@ async fn exchange(path: &str, thread: &str, text: &str) -> Result<&'static str, 
     )
     .await?;
     let latest = match info["thread"]["status"]["type"].as_str() {
-        Some("idle") => None,
+        Some("idle" | "notLoaded") => None,
         Some("active") => Some(
             call(
                 &mut ws,
