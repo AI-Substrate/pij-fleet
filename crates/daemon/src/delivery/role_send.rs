@@ -231,6 +231,20 @@ pub async fn route(services: &Services, send: RoleSend, now_ms: u64) -> Result<R
         .directory
         .admission(&send.project, &send.address.role)
         .await;
+    if let Some(current) = store
+        .renamed_project(&send.project)
+        .await
+        .map_err(|error| Refusal::new("E-RS-STORE", error.to_string()))?
+    {
+        return Err(Refusal::new(
+            "E-RS-PROJECT-RENAMED",
+            format!("project {:?} was renamed to {current:?}", send.project),
+        )
+        .with_next(format!(
+            "Retry the send against {}",
+            pij_core::directory::shell_word(&current)
+        )));
+    }
     let document = role_document(&send.repo, &send.project, &send.address.role)?;
     refuse_retired(&send, &role::standing(&document))?;
     let meta = section(&document, "meta");

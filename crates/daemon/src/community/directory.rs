@@ -266,11 +266,13 @@ pub struct DirectoryService {
     tmux: Arc<dyn TmuxPort>,
     templates: Catalog,
     gates: Gates,
+    project_gates: ProjectGates,
 }
 
 /// One async lock per (project, role): the admission boundary a send to the
 /// role and a retire or merge of it share (review of #135, F001).
 type Gates = Arc<std::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>>;
+type ProjectGates = Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>>;
 
 impl DirectoryService {
     /// Compose from the single writer, the spine-pool store, the bus, the
@@ -291,6 +293,7 @@ impl DirectoryService {
             tmux,
             templates: Catalog::shipped(),
             gates: Gates::default(),
+            project_gates: ProjectGates::default(),
         }
     }
 
@@ -316,6 +319,7 @@ impl DirectoryService {
             tmux: Arc::clone(&self.tmux),
             templates: self.templates.clone(),
             gates: Arc::clone(&self.gates),
+            project_gates: Arc::clone(&self.project_gates),
         }
     }
 
@@ -325,7 +329,9 @@ impl DirectoryService {
     /// read through its commit and withdrawal. So no request is admitted
     /// behind a retirement, and none lands between the check and the commit.
     pub async fn admission(&self, project: &str, role: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let project_gate = self.project_gate(project);
         let gate = {
+            let _cache = project_gate.read().await;
             let mut gates = self
                 .gates
                 .lock()
@@ -337,6 +343,23 @@ impl DirectoryService {
             )
         };
         gate.lock_owned().await
+    }
+
+    /// The project cache boundary shared by admission and rename.
+    pub fn project_gate(&self, project: &str) -> Arc<tokio::sync::RwLock<()>> {
+        let mut gates = self
+            .project_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(gates.entry(project.to_string()).or_default())
+    }
+
+    /// Drop the admission-gate keys for a project after its slug changes.
+    pub fn forget_project_gates(&self, project: &str) {
+        self.gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(slug, _), gate| slug != project || Arc::strong_count(gate) > 1);
     }
 
     /// The role templates this service copies from and compares against.
@@ -1088,25 +1111,42 @@ impl DirectoryService {
             fields.role, fields.kind, fields.subject
         );
         let (project_id, by) = (project.to_string(), writer.to_string());
+        let project_check = project.to_string();
+        let store = self.store.clone();
+        let runtime = tokio::runtime::Handle::current();
         let chosen = Arc::new(std::sync::Mutex::new(String::new()));
         let path_out = Arc::clone(&chosen);
-        let (written, built) = self
-            .commit(repo, message, move |root, built| {
-                let (mut files, path) =
-                    super::output::files(&root.worktree, &fields, &by, holds_role, &date)?;
-                *path_out
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    path.display().to_string();
-                files.extend(flush_files(
-                    root,
-                    &project_id,
-                    &pending,
-                    &[],
-                    &mut built.landed,
-                )?);
-                Ok(files)
-            })
+        let (written, built, ()) = self
+            .commit_keeping_guarded(
+                repo,
+                message,
+                (),
+                move |root, built| {
+                    let (mut files, path) =
+                        super::output::files(&root.worktree, &fields, &by, holds_role, &date)?;
+                    *path_out
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        path.display().to_string();
+                    files.extend(flush_files(
+                        root,
+                        &project_id,
+                        &pending,
+                        &[],
+                        &mut built.landed,
+                    )?);
+                    Ok(files)
+                },
+                move || match runtime.block_on(store.renamed_project(&project_check)) {
+                    Ok(Some(current)) => Err(Refusal::new(
+                        "E-RS-PROJECT-RENAMED",
+                        format!("project {project_check:?} was renamed to {current:?}"),
+                    )
+                    .with_next(format!("Retry as {}", shell_word(&current)))),
+                    Ok(None) => Ok(()),
+                    Err(error) => Err(Refusal::new("E-RS-STORE", error.to_string())),
+                },
+            )
             .await?;
         self.flushed(&built.landed, &written).await?;
         let path = chosen
@@ -1426,9 +1466,20 @@ impl DirectoryService {
                     .withdraw_queued_role_requests(&project_id, &role_id, &withdrawal, gate)
                     .await
             })
-            .await
-            .map_err(|error| {
-                Refusal::new(
+            .await;
+        match withdrawn {
+            Ok(withdrawn) => Ok(withdrawn),
+            Err(error) => {
+                if let Ok(Some(current)) = self.store.renamed_project(project).await {
+                    return Err(Refusal::new(
+                        "E-RS-PROJECT-RENAMED",
+                        format!("role {role:?} was retired but project {project:?} was renamed to {current:?} before queued requests were withdrawn"),
+                    ).with_next(format!(
+                        "Retry the same retirement with --drop-queued --project {}",
+                        shell_word(&current)
+                    )));
+                }
+                Err(Refusal::new(
                     "E-RS-STORE",
                     format!(
                         "role {role:?} is retired{} but its queued requests were not withdrawn: {error}",
@@ -1438,9 +1489,9 @@ impl DirectoryService {
                             .unwrap_or_default()
                     ),
                 )
-                .with_next(format!("Run the same command again to finish: {finish}"))
-            })?;
-        Ok(withdrawn)
+                .with_next(format!("Run the same command again to finish: {finish}")))
+            }
+        }
     }
 
     /// `pij directory edit <id>` (plan 206, F20): change an existing role in
@@ -1952,7 +2003,7 @@ impl DirectoryService {
                 .unwrap_or_else(|| seat_role_for(&row.role, None))
                 .to_string();
             let at = system_ms();
-            let commit = self
+            let result = self
                 .event_bus
                 .publish_committed_batch(async move {
                     let commit = store
@@ -1960,8 +2011,15 @@ impl DirectoryService {
                         .await?;
                     Ok((commit.events.clone(), commit))
                 })
-                .await
-                .map_err(|error| store_refusal(&written, &error))?;
+                .await;
+            let commit = match result {
+                Ok(commit) => commit,
+                Err(error) => {
+                    return Err(self
+                        .landed_store_refusal(&written, &row.project, &error)
+                        .await);
+                }
+            };
             let drained = if request.first_turn.is_some() {
                 Vec::new()
             } else {
@@ -2229,10 +2287,11 @@ impl DirectoryService {
             .await?;
         let mut receipts = Vec::with_capacity(rows.len());
         for row in &rows {
-            self.store
-                .record_history(row)
-                .await
-                .map_err(|error| store_refusal(&written, &error))?;
+            if let Err(error) = self.store.record_history(row).await {
+                return Err(self
+                    .landed_store_refusal(&written, &row.project, &error)
+                    .await);
+            }
             receipts.push(
                 HoldingReceipt {
                     commit: written.commit.clone(),
@@ -2428,10 +2487,14 @@ impl DirectoryService {
             })
             .await?;
         let rows: Vec<Assignment> = built.batch.iter().map(|(row, _)| row.clone()).collect();
-        self.store
-            .end_assignments(&rows)
-            .await
-            .map_err(|error| store_refusal(&written, &error))?;
+        if let Err(error) = self.store.end_assignments(&rows).await {
+            if let Some(row) = rows.first() {
+                return Err(self
+                    .landed_store_refusal(&written, &row.project, &error)
+                    .await);
+            }
+            return Err(store_refusal(&written, &error));
+        }
         self.flushed(&built.landed, &written).await?;
         let mut receipts = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -2824,10 +2887,34 @@ impl DirectoryService {
         if landed.is_empty() {
             return Ok(());
         }
-        self.store
-            .end_assignments(landed)
-            .await
-            .map_err(|error| store_refusal(written, &error))
+        match self.store.end_assignments(landed).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self
+                .landed_store_refusal(written, &landed[0].project, &error)
+                .await),
+        }
+    }
+
+    async fn landed_store_refusal(
+        &self,
+        written: &Written,
+        project: &str,
+        error: &pij_core::error::PijError,
+    ) -> Refusal {
+        if let Ok(Some(current)) = self.store.renamed_project(project).await {
+            return Refusal::new(
+                "E-RS-PROJECT-RENAMED",
+                format!(
+                    "committed {} after project {project:?} was renamed to {current:?}",
+                    written.commit
+                ),
+            )
+            .with_next(format!(
+                "pij directory rebuild --project {}",
+                pij_core::directory::shell_word(&current)
+            ));
+        }
+        store_refusal(written, error)
     }
 
     /// Run a holders write on the blocking pool, under the writer lock.
@@ -2858,10 +2945,24 @@ impl DirectoryService {
         + Send
         + 'static,
     ) -> Result<(Written, Built, K), Refusal> {
+        self.commit_keeping_guarded(repo, message, keep, build, || Ok(()))
+            .await
+    }
+
+    async fn commit_keeping_guarded<K: Send + 'static>(
+        &self,
+        repo: PathBuf,
+        message: String,
+        keep: K,
+        build: impl FnOnce(&GovernanceRoot, &mut Built) -> Result<Vec<NewFile>, Refusal>
+        + Send
+        + 'static,
+        pre_commit: impl FnOnce() -> Result<(), Refusal> + Send + 'static,
+    ) -> Result<(Written, Built, K), Refusal> {
         let writer = Arc::clone(&self.writer);
         tokio::task::spawn_blocking(move || {
             let mut built = Built::default();
-            let written = writer.write_with(
+            let written = writer.write_with_pre_commit(
                 &repo,
                 |root| {
                     let mut files = build(root, &mut built)?;
@@ -2877,6 +2978,7 @@ impl DirectoryService {
                     Ok(files)
                 },
                 &message,
+                pre_commit,
             )?;
             Ok((written, built, keep))
         })

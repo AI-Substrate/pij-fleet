@@ -129,6 +129,319 @@ async fn project_metadata_updates_preserve_unsaid_fields_and_first_writer() {
 }
 
 #[tokio::test]
+async fn project_rename_moves_live_records_and_reserves_all_former_slugs() {
+    let fresh = FreshStore::new();
+    let pool = pij_store::open(&fresh.path()).await.unwrap();
+    let store = SqliteOrchestration::new(pool.clone());
+    let stream = reserve_fixture_stream(&store).await;
+    let project = store.project(&stream.project).await.unwrap().unwrap();
+    let fence: Fence = record("fence");
+    store.set_fence(&fence).await.unwrap();
+    let actor = SeatId::from("pij-renamer");
+    sqlx::query("INSERT INTO role_requests (id, project, role, requester, body, reply, state, created_at) VALUES ('request', ?1, 'coder', 'pij-requester', 'hello', 'wake', 'queued', 1)")
+        .bind(&project.slug).execute(&pool).await.unwrap();
+
+    let renamed = store
+        .rename_project(&project.slug, "reroll", "rename", &actor, 2)
+        .await
+        .unwrap();
+    assert!(
+        matches!(renamed, GovernanceOutcome::Changed(ref event) if event.kind == "project.renamed" && event.seq.is_some())
+    );
+    assert!(store.project(&project.slug).await.unwrap().is_none());
+    let mut expected = project.clone();
+    expected.slug = "reroll".into();
+    assert_eq!(store.project("reroll").await.unwrap(), Some(expected));
+    let moved = store
+        .stream(&format!("reroll:{}", stream.slug))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(moved.project, "reroll");
+    assert_eq!(store.list_fences(Some(&moved.id)).await.unwrap().len(), 1);
+    let key: String = sqlx::query_scalar("SELECT project FROM role_requests WHERE id='request'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(key, "reroll");
+    let stale = sqlx::query("INSERT INTO role_requests (id, project, role, requester, body, reply, state, created_at) VALUES ('late', ?1, 'coder', 'pij-requester', 'hello', 'wake', 'queued', 3)")
+        .bind(&project.slug).execute(&pool).await;
+    assert!(stale.is_err(), "a writer holding the old slug must refuse");
+    let stranded: i64 = sqlx::query_scalar("SELECT count(*) FROM role_requests WHERE project=?1")
+        .bind(&project.slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stranded, 0);
+    assert_eq!(
+        store
+            .renamed_project(&project.slug)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("reroll")
+    );
+    assert!(!store.create_project(&project).await.unwrap());
+
+    assert!(matches!(
+        store
+            .rename_project("reroll", "new-name", "again", &actor, 3)
+            .await
+            .unwrap(),
+        GovernanceOutcome::Changed(_)
+    ));
+    assert_eq!(
+        store
+            .renamed_project(&project.slug)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("new-name")
+    );
+    assert_eq!(
+        store.project_lineage("new-name").await.unwrap(),
+        vec!["new-name", "reroll", project.slug.as_str()]
+    );
+    assert!(matches!(
+        store
+            .rename_project("new-name", "reroll", "reuse", &actor, 4)
+            .await
+            .unwrap(),
+        GovernanceOutcome::Conflict {
+            code: "project-slug-taken"
+        }
+    ));
+}
+
+#[tokio::test]
+async fn project_rename_refuses_mid_delivery_without_mutating_any_rows() {
+    let fresh = FreshStore::new();
+    let pool = pij_store::open(&fresh.path()).await.unwrap();
+    let store = SqliteOrchestration::new(pool.clone());
+    let project: Project = record("project");
+    store.create_project(&project).await.unwrap();
+    sqlx::query("INSERT INTO role_requests (id, project, role, requester, body, reply, state, holder, created_at) VALUES ('request', ?1, 'coder', 'pij-requester', 'hello', 'wake', 'delivering', 'pij-holder', 1)")
+        .bind(&project.slug).execute(&pool).await.unwrap();
+    assert!(matches!(
+        store
+            .rename_project(
+                &project.slug,
+                "reroll",
+                "rename",
+                &SeatId::from("pij-renamer"),
+                2
+            )
+            .await
+            .unwrap(),
+        GovernanceOutcome::Conflict {
+            code: "project-delivering"
+        }
+    ));
+    assert_eq!(store.project(&project.slug).await.unwrap(), Some(project));
+    assert!(store.project("reroll").await.unwrap().is_none());
+    assert!(store.renamed_project("reroll").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn project_rename_rolls_back_rekey_and_lineage_if_event_append_fails() {
+    let fresh = FreshStore::new();
+    let pool = pij_store::open(&fresh.path()).await.unwrap();
+    let store = SqliteOrchestration::new(pool.clone());
+    let stream = reserve_fixture_stream(&store).await;
+    sqlx::query("CREATE TRIGGER reject_rename_event BEFORE INSERT ON spine_events WHEN NEW.kind='project.renamed' BEGIN SELECT RAISE(ABORT, 'injected rename event failure'); END")
+        .execute(&pool).await.unwrap();
+    assert!(
+        store
+            .rename_project(
+                &stream.project,
+                "reroll",
+                "rename",
+                &SeatId::from("pij-prime"),
+                2
+            )
+            .await
+            .is_err()
+    );
+    assert!(store.project(&stream.project).await.unwrap().is_some());
+    assert!(store.project("reroll").await.unwrap().is_none());
+    assert!(store.stream(&stream.id).await.unwrap().is_some());
+    assert!(
+        store
+            .renamed_project(&stream.project)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn project_foreign_keys_are_enabled_on_each_pooled_connection() {
+    let fresh = FreshStore::new();
+    let pool = pij_store::open(&fresh.path()).await.unwrap();
+    let mut connections = Vec::new();
+    for _ in 0..4 {
+        connections.push(pool.acquire().await.unwrap());
+    }
+    for connection in &mut connections {
+        let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&mut **connection)
+            .await
+            .unwrap();
+        assert_eq!(enabled, 1);
+    }
+}
+
+#[tokio::test]
+async fn project_writer_resolved_before_rename_cannot_insert_afterwards() {
+    let fresh = FreshStore::new();
+    let pool = pij_store::open(&fresh.path()).await.unwrap();
+    let store = SqliteOrchestration::new(pool.clone());
+    let project: Project = record("project");
+    store.create_project(&project).await.unwrap();
+    let old = project.slug.clone();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (go_tx, go_rx) = tokio::sync::oneshot::channel();
+    let writer_pool = pool.clone();
+    let writer = tokio::spawn(async move {
+        ready_tx.send(()).unwrap();
+        go_rx.await.unwrap();
+        sqlx::query("INSERT INTO role_requests (id, project, role, requester, body, reply, state, created_at) VALUES ('late', ?1, 'coder', 'pij-requester', 'hello', 'wake', 'queued', 3)")
+            .bind(old).execute(&writer_pool).await
+    });
+    ready_rx.await.unwrap();
+    assert!(matches!(
+        store
+            .rename_project(
+                &project.slug,
+                "reroll",
+                "rename",
+                &SeatId::from("pij-prime"),
+                2
+            )
+            .await
+            .unwrap(),
+        GovernanceOutcome::Changed(_)
+    ));
+    go_tx.send(()).unwrap();
+    assert!(writer.await.unwrap().is_err());
+    let stranded: i64 = sqlx::query_scalar("SELECT count(*) FROM role_requests WHERE project=?1")
+        .bind(&project.slug)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stranded, 0);
+}
+
+#[tokio::test]
+async fn stale_holding_release_refuses_after_rename_without_ending_the_new_row() {
+    let fresh = FreshStore::new();
+    let pool = pij_store::open(&fresh.path()).await.unwrap();
+    let store = SqliteOrchestration::new(pool.clone());
+    let project: Project = record("project");
+    store.create_project(&project).await.unwrap();
+    let row = pij_store::Assignment {
+        project: project.slug.clone(),
+        role: "coder".into(),
+        instance: String::new(),
+        seat: "pij-holder".into(),
+        harness: None,
+        session: None,
+        machine: None,
+        from: "2026-01-01T00:00:00Z".into(),
+        to: Some("2026-01-02T00:00:00Z".into()),
+        assigned_by: "pij-prime".into(),
+        released_by: Some("pij-prime".into()),
+        why: "work".into(),
+        release_why: Some("done".into()),
+        end_pending: false,
+    };
+    let mut open = row.clone();
+    open.to = None;
+    open.released_by = None;
+    open.release_why = None;
+    store.record_history(&open).await.unwrap();
+    store
+        .rename_project(
+            &project.slug,
+            "reroll",
+            "rename",
+            &SeatId::from("pij-prime"),
+            2,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.end_assignments(&[row]).await,
+        Err(PijError::GovernanceRefused { code, .. }) if code == "E-RS-PROJECT-RENAMED"
+    ));
+    let holdings = store.assignments("reroll").await.unwrap();
+    assert_eq!(holdings.len(), 1);
+    assert!(holdings[0].to.is_none());
+}
+
+#[tokio::test]
+async fn stale_bulk_withdrawal_refuses_without_closing_rekeyed_requests() {
+    let fresh = FreshStore::new();
+    let pool = pij_store::open(&fresh.path()).await.unwrap();
+    let store = SqliteOrchestration::new(pool.clone());
+    let project: Project = record("project");
+    store.create_project(&project).await.unwrap();
+    sqlx::query("INSERT INTO role_requests (id, project, role, requester, body, reply, state, created_at) VALUES ('request', ?1, 'coder', 'pij-requester', 'hello', 'wake', 'queued', 1)")
+        .bind(&project.slug).execute(&pool).await.unwrap();
+    store
+        .rename_project(
+            &project.slug,
+            "reroll",
+            "rename",
+            &SeatId::from("pij-prime"),
+            2,
+        )
+        .await
+        .unwrap();
+    let withdrawal = pij_store::Withdrawal {
+        by: "pij-prime".into(),
+        why: "retire".into(),
+        at: 3,
+        gone: Vec::new(),
+    };
+    assert!(matches!(
+        store.withdraw_queued_role_requests(&project.slug, "coder", &withdrawal, ()).await,
+        Err(PijError::GovernanceRefused { code, .. }) if code == "E-RS-PROJECT-RENAMED"
+    ));
+    assert_eq!(
+        store
+            .queued_for_role("reroll", "coder")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(matches!(
+        store.close_role_request_audited(
+            "request", pij_store::RequestState::Queued, "pij-prime", "done",
+            4, None, None, Some(&project.slug), None,
+        ).await,
+        Err(PijError::GovernanceRefused { code, .. }) if code == "E-RS-PROJECT-RENAMED"
+    ));
+    assert_eq!(
+        store
+            .queued_for_role("reroll", "coder")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .withdraw_queued_role_requests("never-registered", "coder", &withdrawal, ())
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn stream_reservation_is_not_creation_and_close_preserves_worktree_and_fence() {
     let fresh = FreshStore::new();
     let pool = pij_store::open(&fresh.path()).await.unwrap();

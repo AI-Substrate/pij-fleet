@@ -1221,6 +1221,162 @@ async fn the_view_is_per_project_and_a_rebuild_gives_byte_identical_json() {
     rig.server.abort();
 }
 
+#[tokio::test]
+async fn stale_assignment_after_project_rename_lands_then_rebuilds_under_new_slug() {
+    use pij_daemon::community::directory::{AssignError, AssignRequest};
+
+    let repo = repo("pij-directory-renamed-rebuild");
+    let rig = rig(Arc::new(NoHook)).await;
+    with_roles(rig.addr, &repo).await;
+    rig.store
+        .rename_project("fleet", "reroll", "rename", &SeatId::from(SEAT), 1)
+        .await
+        .unwrap();
+    let sent = send_to(
+        rig.addr,
+        &repo.main,
+        "role:pm-001",
+        "after-rename",
+        json!({}),
+    )
+    .await;
+    assert_eq!(sent["ok"], true, "{sent}");
+    assert_eq!(sent["data"]["request"]["project"], "reroll");
+    let result = rig
+        .services
+        .directory
+        .assign_landing(vec![AssignRequest {
+            project: "fleet".into(),
+            repo: repo.main.clone(),
+            role: "reviewer".into(),
+            instance: String::new(),
+            seat: SeatDescriptor::new("pij-holder", Harness::Omp, "/tmp"),
+            actor: SeatId::from(SEAT),
+            why: "test".into(),
+            machine: "local".into(),
+            first_turn: None,
+        }])
+        .await;
+    match result {
+        Err(AssignError::Landed { refusal, .. }) => {
+            assert_eq!(refusal.code, "E-RS-PROJECT-RENAMED");
+            assert_eq!(
+                refusal.next.as_deref(),
+                Some("pij directory rebuild --project reroll")
+            );
+        }
+        other => panic!("expected landed rename refusal, got {other:?}"),
+    }
+    assert!(rig.store.assignments("fleet").await.unwrap().is_empty());
+    assert!(rig.store.assignments("reroll").await.unwrap().is_empty());
+    let rebuilt = call(
+        rig.addr,
+        "/v1/directory",
+        &["directory", "rebuild", "--project", "reroll"],
+        &repo.main,
+    )
+    .await;
+    assert_eq!(rebuilt["ok"], true, "{rebuilt}");
+    let rows = rig.store.assignments("reroll").await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].seat, "pij-holder");
+    let shown = view(rig.addr, &repo).await;
+    assert_eq!(shown["ok"], true, "{shown}");
+    assert_eq!(shown["data"]["project"], "reroll");
+    rig.server.abort();
+}
+
+#[tokio::test]
+async fn stale_output_is_refused_before_git_commit_and_leaves_no_document() {
+    let repo = repo("pij-output-renamed-before-commit");
+    let rig = rig(Arc::new(NoHook)).await;
+    with_roles(rig.addr, &repo).await;
+    rig.store
+        .rename_project("fleet", "reroll", "rename", &SeatId::from(SEAT), 1)
+        .await
+        .unwrap();
+    let before = head(&repo);
+    let files_before = git(
+        &repo.gov,
+        &[
+            "ls-files",
+            ".harness/government/community/roles/reviewer/outputs",
+        ],
+    );
+    let refusal = rig
+        .services
+        .directory
+        .output_add(
+            "fleet",
+            repo.main.clone(),
+            pij_daemon::community::output::OutputFields {
+                role: "reviewer".into(),
+                kind: "note".into(),
+                subject: "pr:123".into(),
+                body: "test".into(),
+                ..Default::default()
+            },
+            &SeatId::from(SEAT),
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.code, "E-RS-PROJECT-RENAMED");
+    assert_eq!(head(&repo), before);
+    assert_eq!(git(&repo.gov, &["status", "--porcelain"]), "");
+    let files = git(
+        &repo.gov,
+        &[
+            "ls-files",
+            ".harness/government/community/roles/reviewer/outputs",
+        ],
+    );
+    assert_eq!(files, files_before);
+    rig.server.abort();
+}
+
+#[tokio::test]
+async fn role_send_with_old_resolved_slug_racing_rename_refuses_without_stranding() {
+    use pij_daemon::delivery::role_send::{RoleAddress, RoleOptions, RoleSend};
+    let repo = repo("pij-role-send-rename-race");
+    let rig = rig(Arc::new(NoHook)).await;
+    with_roles(rig.addr, &repo).await;
+    let gate = rig.services.directory.admission("fleet", "reviewer").await;
+    let services = rig.services.clone();
+    let old_resolved = RoleSend {
+        from: SeatId::from(SEAT),
+        address: RoleAddress {
+            role: "reviewer".into(),
+            instance: String::new(),
+        },
+        project: "fleet".into(),
+        repo: repo.main.clone(),
+        body: "test".into(),
+        msg_id: "racing-send".into(),
+        in_reply_to: None,
+        fyi: false,
+        options: RoleOptions::default(),
+    };
+    let send = tokio::spawn(async move {
+        pij_daemon::delivery::role_send::route(&services, old_resolved, 10).await
+    });
+    rig.store
+        .rename_project("fleet", "reroll", "rename", &SeatId::from(SEAT), 1)
+        .await
+        .unwrap();
+    drop(gate);
+    let refusal = send.await.unwrap().unwrap_err();
+    assert_eq!(refusal.code, "E-RS-PROJECT-RENAMED");
+    assert!(
+        rig.store
+            .role_request("racing-send")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    rig.server.abort();
+}
+
 /// AC13, AC14 (dogfood F3, F4, F11): a hand-written role folder is adopted.
 /// Only role.dd.json and its .dd.md are written; its memory, outputs and
 /// role.md stay exactly as they were, even with an uncommitted memory edit.
@@ -6125,6 +6281,7 @@ async fn closing_a_delivered_request_stops_its_limit_and_quiet_tells_nobody() {
                     Some("owed"),
                     Some("pane (derived)"),
                     None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -6192,6 +6349,7 @@ async fn closing_a_delivered_request_stops_its_limit_and_quiet_tells_nobody() {
             delivered + 1,
             Some("owed"),
             Some("pane (derived)"),
+            None,
             None,
         )
         .await

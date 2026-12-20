@@ -360,6 +360,18 @@ fn required<T>(value: Option<T>, kind: &str, id: &str) -> GovResult<T> {
     })
 }
 
+fn project_renamed(old: &str, current: &str) -> GovernanceError {
+    let mut error = GovernanceError::refused(
+        "E-RS-PROJECT-RENAMED",
+        format!("project {old:?} was renamed"),
+    );
+    error.details["next"] = json!(format!(
+        "pij project show {}",
+        pij_core::directory::shell_word(current)
+    ));
+    error
+}
+
 fn changed<T>(outcome: GovernanceOutcome<T>, kind: &str, id: &str) -> GovResult<T> {
     match outcome {
         GovernanceOutcome::Changed(row) | GovernanceOutcome::Unchanged(row) => Ok(row),
@@ -454,6 +466,7 @@ impl Arguments {
             ("project", "list") => (0, &[]),
             ("project", "show") => (1, &[]),
             ("project", "set") => (1, &["description", "repo", "plan", "prime"]),
+            ("project", "rename") => (2, &["why"]),
             ("stream", "create") => (0, &["project", "slug", "base", "ordinal", "root"]),
             ("stream", "list") => (0, &["project"]),
             ("stream", "show" | "close") => (1, &[]),
@@ -624,11 +637,28 @@ pub(crate) async fn handle(
     let result = match call.family.as_str() {
         "dispatch" => dispatch_command(service, &state, &actor, &request.caller, &call).await,
         "canary" => canary_command(service, &state, &actor, &call).await,
+        "project" if call.leaf == "rename" => {
+            match tokio::time::timeout(Duration::from_secs(2), service.mutation.lock()).await {
+                Ok(_guard) => execute(service, &state, &actor, &request.caller, &call).await,
+                Err(_) => {
+                    let mut error =
+                        GovernanceError::refused("E-RS-PROJECT-BUSY", "project governance is busy");
+                    error.details["next"] = json!("Retry after the current operation settles");
+                    Err(error)
+                }
+            }
+        }
         _ => {
             let _guard = service.mutation.lock().await;
             execute(service, &state, &actor, &request.caller, &call).await
         }
     };
+    if result.is_err()
+        && let Some(project) = call.value("project")
+        && let Ok(Some(current)) = service.store.renamed_project(project).await
+    {
+        return project_renamed(project, &current).response(&command);
+    }
     match result {
         Ok(data) => envelope(StatusCode::OK, &Envelope::ok(command, data)),
         Err(error) => error.response(&command),
@@ -724,11 +754,29 @@ fn is_read_leaf(call: &Arguments) -> bool {
 /// Answer a read leaf. It takes no actor, so it cannot act as anyone.
 async fn read(service: &GovernanceService, state: &AppState, call: &Arguments) -> GovResult<Value> {
     let store = &service.store;
+    if let Some(project) = call.value("project")
+        && let Some(current) = store.renamed_project(project).await?
+    {
+        return Err(project_renamed(project, &current));
+    }
     match (call.family.as_str(), call.leaf.as_str()) {
         ("project", "list") => Ok(json!({"projects": store.list_projects().await?})),
-        ("project", "show") => Ok(
-            json!({"project": required(store.project(&call.positions[0]).await?, "project", &call.positions[0])?}),
-        ),
+        ("project", "show") => {
+            let slug = &call.positions[0];
+            let project = match store.project(slug).await? {
+                Some(project) => project,
+                None => {
+                    if let Some(current) = store.renamed_project(slug).await? {
+                        return Err(project_renamed(slug, &current));
+                    }
+                    return Err(GovernanceError::refused(
+                        "E-RS-NOT-FOUND",
+                        format!("project {slug:?} does not exist"),
+                    ));
+                }
+            };
+            Ok(json!({"project": project}))
+        }
         ("stream", "list") => {
             Ok(json!({"streams": store.list_streams(call.value("project")).await?}))
         }
@@ -768,10 +816,18 @@ async fn execute(
         return read(service, state, call).await;
     }
     let store = &service.store;
+    if let Some(project) = call.value("project")
+        && let Some(current) = store.renamed_project(project).await?
+    {
+        return Err(project_renamed(project, &current));
+    }
     let at = system_time_ms()?;
     match (call.family.as_str(), call.leaf.as_str()) {
         ("project", "create") => {
             let base = slug(&call.positions[0])?;
+            if let Some(current) = store.renamed_project(&base).await? {
+                return Err(project_renamed(&base, &current));
+            }
             let taken: BTreeSet<String> = store
                 .list_projects()
                 .await?
@@ -830,6 +886,9 @@ async fn execute(
             Ok(json!({"project": project, "seq": seq}))
         }
         ("project", "set") => {
+            if let Some(current) = store.renamed_project(&call.positions[0]).await? {
+                return Err(project_renamed(&call.positions[0], &current));
+            }
             let prime_id = call.value("prime").map(SeatId::from);
             if let Some(prime) = &prime_id {
                 required(
@@ -863,6 +922,103 @@ async fn execute(
                 )
                 .await?;
             Ok(json!({"project": project, "seq": seq}))
+        }
+        ("project", "rename") => {
+            let old = &call.positions[0];
+            let new = &call.positions[1];
+            let why = call.need("why")?;
+            if slug(new).ok().as_deref() != Some(new.as_str()) {
+                let mut error = GovernanceError::refused(
+                    "E-RS-ARG",
+                    "the new slug must be canonical lowercase ASCII, at most 48 characters",
+                );
+                error.details["next"] = json!("pij project rename <old> <new-slug> --why <text>");
+                return Err(error);
+            }
+            let project = match store.project(old).await? {
+                Some(project) => project,
+                None => {
+                    if let Some(current) = store.renamed_project(old).await? {
+                        return Err(project_renamed(old, &current));
+                    }
+                    let mut error = GovernanceError::refused(
+                        "E-RS-NOT-FOUND",
+                        format!("project {old:?} does not exist"),
+                    );
+                    error.details["next"] = json!("pij project list");
+                    return Err(error);
+                }
+            };
+            if project.prime_id.as_ref() != Some(&actor.id) {
+                let next = match project.prime_id {
+                    Some(prime) => format!(
+                        "Ask {} to run the rename",
+                        pij_core::render::seat(prime.as_str())
+                    ),
+                    None => format!(
+                        "pij project set {} --prime <seat>",
+                        pij_core::directory::shell_word(old)
+                    ),
+                };
+                let mut error = GovernanceError::refused(
+                    "E-RS-OWNERSHIP",
+                    "only the project's designated prime may rename it",
+                );
+                error.details["next"] = json!(next);
+                return Err(error);
+            }
+            let project_gate = state.services.directory.project_gate(old);
+            let _cache_guard = tokio::time::timeout(Duration::from_secs(2), project_gate.write())
+                .await
+                .map_err(|_| {
+                    let mut error = GovernanceError::refused(
+                        "E-RS-PROJECT-BUSY",
+                        "project admission cache is busy",
+                    );
+                    error.details["next"] = json!("Retry after the current operation settles");
+                    error
+                })?;
+            let (store, old_owned, new_owned, why_owned, actor_owned) = (
+                store.clone(),
+                old.clone(),
+                new.clone(),
+                why.to_string(),
+                actor.id.clone(),
+            );
+            let outcome = service
+                .event_bus
+                .publish_committed_batch(async move {
+                    let outcome = store
+                        .rename_project(&old_owned, &new_owned, &why_owned, &actor_owned, at)
+                        .await?;
+                    let events: Vec<Event> = match &outcome {
+                        GovernanceOutcome::Changed(event) => vec![event.clone()],
+                        _ => Vec::new(),
+                    };
+                    Ok((events, outcome))
+                })
+                .await?;
+            match outcome {
+                GovernanceOutcome::Changed(event) => {
+                    state.services.directory.forget_project_gates(old);
+                    Ok(json!({"old": old, "project": new, "seq": event.seq.map(|seq| seq.0)}))
+                }
+                GovernanceOutcome::Conflict { code } => {
+                    let (tag, next) = match code {
+                        "project-slug-taken" => ("E-RS-CONFLICT", "pij project list"),
+                        "project-delivering" => {
+                            ("E-RS-PROJECT-DELIVERING", "Retry after delivery settles")
+                        }
+                        _ => ("E-RS-CONFLICT", "pij project list"),
+                    };
+                    let mut error = GovernanceError::refused(tag, code);
+                    error.details["next"] = json!(next);
+                    Err(error)
+                }
+                GovernanceOutcome::Missing | GovernanceOutcome::Unchanged(_) => Err(
+                    GovernanceError::refused("E-RS-CONFLICT", "project changed during rename"),
+                ),
+            }
         }
         ("stream", "create") => {
             let project = required(
@@ -1550,6 +1706,15 @@ async fn spine_append(
 
 /// `spine events` and `spine render`: a page of the local spine (issue #119).
 async fn spine_read(service: &GovernanceService, call: &Arguments) -> GovResult<Value> {
+    let project_lineage = match call.value("project") {
+        Some(project) => {
+            if let Some(current) = service.store.renamed_project(project).await? {
+                return Err(project_renamed(project, &current));
+            }
+            Some(service.store.project_lineage(project).await?)
+        }
+        None => None,
+    };
     let since = call
         .value("since")
         .map(str::parse::<u64>)
@@ -1588,19 +1753,22 @@ async fn spine_read(service: &GovernanceService, call: &Arguments) -> GovResult<
     };
     let mut selected = Vec::new();
     for event in rows {
-        if let Some(project) = call.value("project") {
+        if let Some(projects) = &project_lineage {
             let payload: Value = serde_json::from_str(&event.payload)
                 .map_err(|e| GovernanceError::internal(e.to_string()))?;
-            let project_ref = format!("project:{project}");
             let references = payload["refs"].as_array().is_some_and(|refs| {
-                refs.iter()
-                    .any(|reference| reference.as_str() == Some(project_ref.as_str()))
+                refs.iter().any(|reference| {
+                    projects.iter().any(|project| {
+                        reference.as_str() == Some(format!("project:{project}").as_str())
+                    })
+                })
             });
-            let matches = payload["project"] == project
-                || payload["record"]["project"] == project
-                || (matches!(event.kind.as_str(), "project-created" | "project-set")
-                    && payload["record"]["slug"] == project)
-                || references;
+            let matches = projects.iter().any(|project| {
+                payload["project"] == *project
+                    || payload["record"]["project"] == *project
+                    || (matches!(event.kind.as_str(), "project-created" | "project-set")
+                        && payload["record"]["slug"] == *project)
+            }) || references;
             if !matches {
                 continue;
             }

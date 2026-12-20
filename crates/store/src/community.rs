@@ -513,7 +513,7 @@ async fn insert(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, row: &Assignment) 
 /// Record one holding's end, matched by project, role, instance, seat and
 /// `from`.
 async fn end_in(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, end: &Assignment) -> Result<()> {
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE community_assignments SET to_at = ?6, released_by = ?7, release_why = ?8, end_pending = ?9 \
          WHERE project = ?1 AND role = ?2 AND instance = ?3 AND seat = ?4 AND from_at = ?5",
     )
@@ -529,6 +529,20 @@ async fn end_in(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, end: &Assignment) 
     .execute(&mut **tx)
     .await
     .map_err(adapter_error)?;
+    if updated.rows_affected() == 0 {
+        let renamed: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_renames WHERE old_slug=?1)")
+                .bind(&end.project)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(adapter_error)?;
+        if renamed {
+            return Err(PijError::GovernanceRefused {
+                code: "E-RS-PROJECT-RENAMED".into(),
+                record: end.project.clone(),
+            });
+        }
+    }
     Ok(())
 }
 
