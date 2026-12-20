@@ -135,7 +135,14 @@ pub(crate) async fn handle(
         ));
     }
     let result = match family.as_str() {
-        "output" => write(&state, &actor, &request.caller, &call).await,
+        "output" => {
+            tokio::spawn(async move { write(&state, &actor, &request.caller, &call).await })
+                .await
+                .map_err(|error| {
+                    Refusal::new("E-RS-STORE", format!("output task stopped: {error}"))
+                })
+                .and_then(std::convert::identity)
+        }
         "outputs" => read(&state, &request.caller, &call).await,
         _ => Err(Refusal::new("E-RS-ARG", "usage: pij output <kind> …")),
     };
@@ -227,6 +234,22 @@ async fn write(
     let store = state.services.directory.store().clone();
     let store_error =
         |error: pij_core::error::PijError| Refusal::new("E-RS-STORE", error.to_string());
+    let project_guard = state
+        .services
+        .directory
+        .project_gate(&project)
+        .read_owned()
+        .await;
+    if let Some(current) = store.renamed_project(&project).await.map_err(store_error)? {
+        return Err(Refusal::new(
+            "E-RS-PROJECT-RENAMED",
+            format!("project {project:?} was renamed to {current:?}"),
+        )
+        .with_next(format!(
+            "Retry with --project {}",
+            pij_core::directory::shell_word(&current)
+        )));
+    }
     let request = match &fields.answers {
         Some(id) => Some(
             store
@@ -322,6 +345,7 @@ async fn write(
             .await
             .map_err(|error| committed_but(&written.commit, &error))?;
     }
+    drop(project_guard);
     let notified = notify(
         state,
         actor,

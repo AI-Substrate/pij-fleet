@@ -372,6 +372,41 @@ fn project_renamed(old: &str, current: &str) -> GovernanceError {
     error
 }
 
+async fn check_stream_project(
+    store: &SqliteOrchestration,
+    call: &Arguments,
+    id: &str,
+) -> GovResult<()> {
+    let Some((project, stream)) = id.split_once(':') else {
+        return Ok(());
+    };
+    if project.is_empty() || stream.is_empty() || stream.contains(':') {
+        return Ok(());
+    }
+    if let Some(current) = store.renamed_project(project).await? {
+        let current_id = format!("{current}:{stream}");
+        let mut words = vec!["pij".to_string(), call.family.clone(), call.leaf.clone()];
+        if call.family == "stream" || call.leaf == "set" {
+            words.push(pij_core::directory::shell_word(&current_id));
+        }
+        for (name, value) in &call.flags {
+            words.push(format!("--{name}"));
+            if name == "stream" {
+                words.push(pij_core::directory::shell_word(&current_id));
+            } else if let Some(value) = value {
+                words.push(pij_core::directory::shell_word(value));
+            }
+        }
+        let mut error = GovernanceError::refused(
+            "E-RS-PROJECT-RENAMED",
+            format!("stream {id:?} now has id {current_id:?}"),
+        );
+        error.details["next"] = json!(words.join(" "));
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn changed<T>(outcome: GovernanceOutcome<T>, kind: &str, id: &str) -> GovResult<T> {
     match outcome {
         GovernanceOutcome::Changed(row) | GovernanceOutcome::Unchanged(row) => Ok(row),
@@ -780,11 +815,24 @@ async fn read(service: &GovernanceService, state: &AppState, call: &Arguments) -
         ("stream", "list") => {
             Ok(json!({"streams": store.list_streams(call.value("project")).await?}))
         }
-        ("stream", "show") => Ok(
-            json!({"stream": required(store.stream(&call.positions[0]).await?, "stream", &call.positions[0])?}),
-        ),
+        ("stream", "show") => {
+            check_stream_project(store, call, &call.positions[0]).await?;
+            let stream = store.stream(&call.positions[0]).await?;
+            if stream.is_none() {
+                check_stream_project(store, call, &call.positions[0]).await?;
+            }
+            Ok(json!({"stream": required(stream, "stream", &call.positions[0])?}))
+        }
         ("fence", "show") => {
+            if let Some(stream) = call.value("stream") {
+                check_stream_project(store, call, stream).await?;
+            }
             let mut fences = store.list_fences(call.value("stream")).await?;
+            if fences.is_empty()
+                && let Some(stream) = call.value("stream")
+            {
+                check_stream_project(store, call, stream).await?;
+            }
             if let Some(path) = call.value("path") {
                 let mut matched = Vec::new();
                 for fence in fences {
@@ -968,16 +1016,17 @@ async fn execute(
                 return Err(error);
             }
             let project_gate = state.services.directory.project_gate(old);
-            let _cache_guard = tokio::time::timeout(Duration::from_secs(2), project_gate.write())
-                .await
-                .map_err(|_| {
-                    let mut error = GovernanceError::refused(
-                        "E-RS-PROJECT-BUSY",
-                        "project admission cache is busy",
-                    );
-                    error.details["next"] = json!("Retry after the current operation settles");
-                    error
-                })?;
+            let cache_guard =
+                tokio::time::timeout(Duration::from_secs(2), project_gate.write_owned())
+                    .await
+                    .map_err(|_| {
+                        let mut error = GovernanceError::refused(
+                            "E-RS-PROJECT-BUSY",
+                            "project admission cache is busy",
+                        );
+                        error.details["next"] = json!("Retry after the current operation settles");
+                        error
+                    })?;
             let (store, old_owned, new_owned, why_owned, actor_owned) = (
                 store.clone(),
                 old.clone(),
@@ -985,12 +1034,17 @@ async fn execute(
                 why.to_string(),
                 actor.id.clone(),
             );
+            let directory = state.services.directory.clone();
             let outcome = service
                 .event_bus
                 .publish_committed_batch(async move {
+                    let _cache_guard = cache_guard;
                     let outcome = store
                         .rename_project(&old_owned, &new_owned, &why_owned, &actor_owned, at)
                         .await?;
+                    if matches!(&outcome, GovernanceOutcome::Changed(_)) {
+                        directory.forget_project_gates(&old_owned);
+                    }
                     let events: Vec<Event> = match &outcome {
                         GovernanceOutcome::Changed(event) => vec![event.clone()],
                         _ => Vec::new(),
@@ -1000,7 +1054,6 @@ async fn execute(
                 .await?;
             match outcome {
                 GovernanceOutcome::Changed(event) => {
-                    state.services.directory.forget_project_gates(old);
                     Ok(json!({"old": old, "project": new, "seq": event.seq.map(|seq| seq.0)}))
                 }
                 GovernanceOutcome::Conflict { code } => {
@@ -1111,6 +1164,7 @@ async fn execute(
             Ok(json!({"stream": stream, "seq": seq}))
         }
         ("stream", "close") => {
+            check_stream_project(store, call, &call.positions[0]).await?;
             let stream = changed(
                 store
                     .set_stream_state(&call.positions[0], StreamState::Closed)
@@ -1131,6 +1185,7 @@ async fn execute(
             Ok(json!({"stream": stream, "seq": seq}))
         }
         ("fence", "set") => {
+            check_stream_project(store, call, &call.positions[0]).await?;
             required(
                 store.stream(&call.positions[0]).await?,
                 "stream",

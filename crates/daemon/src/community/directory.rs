@@ -246,7 +246,10 @@ pub struct Reshaped {
     pub routes: Regenerated,
     /// The command that finishes the withdrawal if it fails.
     finish: String,
-    gate: tokio::sync::OwnedMutexGuard<()>,
+    gate: (
+        tokio::sync::OwnedMutexGuard<()>,
+        tokio::sync::OwnedRwLockReadGuard<()>,
+    ),
 }
 
 impl Reshaped {
@@ -332,17 +335,21 @@ impl DirectoryService {
         let project_gate = self.project_gate(project);
         let gate = {
             let _cache = project_gate.read().await;
-            let mut gates = self
-                .gates
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Arc::clone(
-                gates
-                    .entry((project.to_string(), role.to_string()))
-                    .or_default(),
-            )
+            self.role_gate(project, role)
         };
         gate.lock_owned().await
+    }
+
+    fn role_gate(&self, project: &str, role: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self
+            .gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            gates
+                .entry((project.to_string(), role.to_string()))
+                .or_default(),
+        )
     }
 
     /// The project cache boundary shared by admission and rename.
@@ -1277,7 +1284,21 @@ impl DirectoryService {
     ) -> Result<Reshaped, Refusal> {
         let why = how.why;
         let paths = RolePaths::new(id)?;
-        let gate = self.admission(project, id).await;
+        let project_guard = self.project_gate(project).read_owned().await;
+        let role_guard = self.role_gate(project, id).lock_owned().await;
+        if let Some(current) = self
+            .store
+            .renamed_project(project)
+            .await
+            .map_err(|error| Refusal::new("E-RS-STORE", error.to_string()))?
+        {
+            return Err(Refusal::new(
+                "E-RS-PROJECT-RENAMED",
+                format!("project {project:?} was renamed to {current:?}"),
+            )
+            .with_next(format!("Retry with --project {}", shell_word(&current))));
+        }
+        let gate = (role_guard, project_guard);
         let finish = format!(
             "pij directory {} --why <text> --drop-queued --project {}",
             reshape_verb(id, into),
