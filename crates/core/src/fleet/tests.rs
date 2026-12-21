@@ -119,6 +119,21 @@ fn bucket_keys_read_the_report_clock() {
 }
 
 #[test]
+fn fleet_and_cold_wake_agree_on_claude_rates() {
+    let table = PriceTable::default();
+    for &(id, price) in crate::cold_wake::PRICES_USD_PER_MTOK {
+        let (_, fleet) = table
+            .models
+            .iter()
+            .find(|(name, _)| crate::cold_wake::price_key(&format!("claude-{name}")) == id)
+            .expect("cold-wake model has a fleet price");
+        assert_eq!(fleet.write_1h, price.cache_write_1h, "{id}");
+        assert_eq!(fleet.read, price.cache_read, "{id}");
+        assert_eq!(fleet.output, price.output, "{id}");
+    }
+}
+
+#[test]
 fn prices_apply_per_class_and_reads_free_drops_only_reads() {
     let t = Tokens {
         input: 1_000_000,
