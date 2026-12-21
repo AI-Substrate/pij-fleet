@@ -257,6 +257,7 @@ fn hook_as(
         .env("PIJ_RS_STATE_DIR", root.join("state"))
         .env("TMUX_PANE", "%9")
         .env("PIJ_RS_HOOK_RETRIES", "1")
+        .env("CLAUDE_CONFIG_DIR", root.join(".claude-alt"))
         .env_remove("CLAUDE_CODE_ENTRYPOINT");
     if let Some(entrypoint) = entrypoint {
         command.env("CLAUDE_CODE_ENTRYPOINT", entrypoint);
@@ -419,6 +420,53 @@ fn user_prompt_hook_warns_every_prompt_while_the_double_persists() {
         "{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[pij] FYI one\\n  second line\"}}\n",
         "the registered-pane FYI claim output is unchanged"
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn status_line_counts_current_input_against_the_model_compact_window() {
+    let root = pij_testkit::fresh_dir("pij-claude-context");
+    install(
+        &root,
+        "pij-rs",
+        r#"#!/bin/sh
+echo '{"ok":true,"data":{"id":"pij-context"}}'
+"#,
+    );
+    let home = root.join(".claude-alt");
+    std::fs::create_dir(&home).unwrap();
+    let settings = home.join("settings.json");
+    std::fs::write(
+        &settings,
+        r#"{"modelSettings":{"claude-opus-5-6":{"autoCompactWindow":600000}}}"#,
+    )
+    .unwrap();
+    let mut payload = serde_json::json!({
+        "model": {"id": "claude-opus-5-6"},
+        "workspace": {"current_dir": root},
+        "context_window": {
+            "total_input_tokens": 55200, "total_output_tokens": 4,
+            "context_window_size": 1000000,
+            "current_usage": {
+                "input_tokens": 2, "output_tokens": 4,
+                "cache_creation_input_tokens": 34570, "cache_read_input_tokens": 20628
+            },
+            "used_percentage": 9, "remaining_percentage": 91
+        }
+    });
+    let check = |payload: &serde_json::Value, expected: &str| {
+        let (line, code, _) = hook(&root, "claude-statusline-pij.sh", &payload.to_string());
+        assert_eq!(code, 0);
+        assert!(line.contains("9%") && line.contains(expected), "{line}");
+    };
+    check(&payload, "55k/600k");
+    std::fs::remove_file(settings).unwrap();
+    check(&payload, "55k/1.0M");
+    payload["context_window"]
+        .as_object_mut()
+        .unwrap()
+        .remove("current_usage");
+    check(&payload, "90k/1.0M");
     let _ = std::fs::remove_dir_all(root);
 }
 
