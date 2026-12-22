@@ -106,6 +106,11 @@
 
 set -uo pipefail
 
+# macOS bash 3.2 clears BASH_SOURCE on the lock owner's `kill -0` probe.
+# Locate the sibling wrapper before waiting, not in the caller's worktree.
+here=${BASH_SOURCE[0]%/*}
+[ "$here" != "${BASH_SOURCE[0]}" ] || here=.
+
 DF="${PIJ_SHARED_BUILD_DF:-/bin/df}"         # test seam
 MKDIR="${PIJ_SHARED_BUILD_MKDIR:-/bin/mkdir}" # test seam
 POLL="${PIJ_SHARED_BUILD_POLL_SECONDS:-20}"  # test seam
@@ -549,8 +554,6 @@ write_stamp "running $worktree" ||
 # Every cargo command runs at niceness max(19, the caller's) (F186, F220): the
 # wrapper adds 19 minus the caller's niceness, so `just test` (already at 19)
 # adds nothing instead of stacking to 20 (R257-001).
-here=${BASH_SOURCE[0]%/*}
-[ "$here" != "${BASH_SOURCE[0]}" ] || here=.
 niced=(/bin/sh "$here/nice19.sh")
 
 # One cargo command, niced, in its own process group, drained after. In the

@@ -5,6 +5,7 @@ be faster than the last.
 
 | Date | Work | Start | End | Output |
 |------|------|-------|-----|--------|
+| 2026-12-22 | Shared-build lock wait | 14:13 | 14:16 | Isolated the Bash 3.2 owner probe; three contention cases and the new release copy-out regression went from red to green. |
 | 2026-12-22 | Claude 5.6 | 09:18 | 09:21 | Opus and Sonnet discovery, wake estimates and fleet rates with parity coverage. |
 | 2026-12-19 | Codex socket delivery | 10:34 | 10:59 | Private app-server launch, durable socket receipt and fallback, release canary; live validation in progress. |
 | 2026-10-13 | Plan 169 HydraFusion support (pij-gleaming-sheep) | 09:47 | 10:50 | spawn tier/effort fix, R3 live canary (single x4, cascade x2, critique unobserved), cascade inbox-stall fix + fusion activity |

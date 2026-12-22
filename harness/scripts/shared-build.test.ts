@@ -315,7 +315,7 @@ function start(
 	});
 	const { promise: done, resolve: resolveRun } = Promise.withResolvers<Run>();
 	child.on("close", (code) => resolveRun({ code, stdout, stderr }));
-	return { child, done };
+	return { child, done, stderr: () => stderr };
 }
 
 function run(f: Fixture, args: string[], env: NodeJS.ProcessEnv = {}): Promise<Run> {
@@ -859,6 +859,24 @@ describe("just shared-build", () => {
 				.map((line) => line.split(" ").slice(0, 2).join(" ")),
 		).toEqual(["start first", "end first", "start second", "end second"]);
 		expect(b.stderr).toContain(`waiting for ${f.lock}, held by: seat=pij-test-seat`);
+		expect(existsSync(f.lock)).toBe(false);
+	});
+
+	it("finds nice19.sh and copies out a release after probing a live lock owner", async () => {
+		const f = fixture();
+		mkdirSync(f.lock);
+		writeFileSync(join(f.lock, "owner"), `seat=pij-other pid=${process.pid}\n`);
+		const artifact = "release/pij-rs";
+		const dest = join(f.root, "copy");
+		const waiter = start(f, ["--copy-out", artifact, dest, "--", "build", "--release"], {
+			ARTIFACT: "1",
+			ARTIFACT_AT: artifact,
+		});
+		await until(() => waiter.stderr().includes(`held by: seat=pij-other pid=${process.pid}`));
+		rmSync(f.lock, { recursive: true });
+		const result = await waiter.done;
+		expect(result.code, result.stderr).toBe(0);
+		expect(readFileSync(dest)).toEqual(readFileSync(join(f.target, artifact)));
 		expect(existsSync(f.lock)).toBe(false);
 	});
 
