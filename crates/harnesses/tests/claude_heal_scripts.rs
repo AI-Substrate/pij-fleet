@@ -454,19 +454,31 @@ echo '{"ok":true,"data":{"id":"pij-context"}}'
             "used_percentage": 9, "remaining_percentage": 91
         }
     });
-    let check = |payload: &serde_json::Value, expected: &str| {
+    let check = |payload: &serde_json::Value, pct: &str, expected: &str| {
         let (line, code, _) = hook(&root, "claude-statusline-pij.sh", &payload.to_string());
         assert_eq!(code, 0);
-        assert!(line.contains("9%") && line.contains(expected), "{line}");
+        assert!(line.contains(pct) && line.contains(expected), "{line}");
     };
-    check(&payload, "55k/600k");
+    check(&payload, "9%", "55k/600k");
+    let mut default_window = payload.clone();
+    let ctx = &mut default_window["context_window"];
+    ctx["current_usage"] = serde_json::json!({"input_tokens": 287_000});
+    ctx["used_percentage"] = 72.into();
+    ctx["remaining_percentage"] = 28.into();
+    check(&default_window, "72%", "287k/600k");
     std::fs::remove_file(settings).unwrap();
-    check(&payload, "55k/1.0M");
+    check(&payload, "9%", "55k/1.0M");
+    check(&default_window, "72%", "287k/400k");
+    let ctx = &mut default_window["context_window"];
+    ctx["current_usage"]["input_tokens"] = 20_000.into();
+    ctx["used_percentage"] = 5.into();
+    ctx["remaining_percentage"] = 95.into();
+    check(&default_window, "5%", "20k/1.0M");
     payload["context_window"]
         .as_object_mut()
         .unwrap()
         .remove("current_usage");
-    check(&payload, "90k/1.0M");
+    check(&payload, "9%", "90k/1.0M");
     let _ = std::fs::remove_dir_all(root);
 }
 

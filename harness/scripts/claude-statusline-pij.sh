@@ -27,12 +27,17 @@ PARSED=$(printf '%s' "${input:-null}" | jq -nr '
   .model.id as $id |
   .context_window as $ctx |
   ($ctx.context_window_size // 200000) as $size |
-  ((try (input.modelSettings[$id].autoCompactWindow | numbers | select(. > 0 and . == floor))) // $size) as $limit |
   ($ctx.current_usage | if . == null then
     ($size * ($ctx.used_percentage // 0) / 100 | floor)
   else
     (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)
   end) as $used |
+  # Nearest-integer percentage p gives at most 0.5/p relative error
+  # before rounding to 100k (at most 5% for p >= 10). Use exact counts only.
+  ((try (input.modelSettings[$id].autoCompactWindow | numbers | select(. > 0 and . == floor))) //
+   ($ctx.used_percentage | numbers | select(. >= 10 and $ctx.current_usage != null) |
+    ($used * 100 / . / 100000 | round) * 100000 | select(. > 0) | [., $size] | min) //
+   $size) as $limit |
   ($ctx.used_percentage // (if $limit > 0 then $used * 100 / $limit else 0 end)) as $pct |
   "MODEL=\((.model.display_name // .model.id // "?") | @sh)\n" +
   "CWD=\((.workspace.current_dir // ".") | @sh)\n" +
