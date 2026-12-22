@@ -1,5 +1,5 @@
 #!/bin/sh
-# Claude Code status line: folder • model • effort • context % • used/size • 5h rate
+# Claude Code status line: folder • model • effort • context % • used/limit • 5h rate
 # Managed by pij. Wire via settings.json:
 #   statusLine: { type: "command", command: "~/.pij-rs/claude-statusline-pij.sh" }
 IFS= read -r input || :
@@ -18,20 +18,33 @@ else
   esac
 fi
 
-PARSED=$(printf '%s' "$input" | jq -r '
-  (.context_window.used_percentage // 0) as $pct |
-  (.context_window.context_window_size // 200000) as $size |
+SETTINGS=${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/settings.json
+[ -f "$SETTINGS" ] && [ -r "$SETTINGS" ] || SETTINGS=/dev/null
+# Read the payload and optional settings in one jq. Claude reports percentage
+# against the compact point, but context_window_size is the full model window.
+PARSED=$(printf '%s' "${input:-null}" | jq -nr '
+  input |
+  .model.id as $id |
+  .context_window as $ctx |
+  ($ctx.context_window_size // 200000) as $size |
+  ((try (input.modelSettings[$id].autoCompactWindow | numbers | select(. > 0 and . == floor))) // $size) as $limit |
+  ($ctx.current_usage | if . == null then
+    ($size * ($ctx.used_percentage // 0) / 100 | floor)
+  else
+    (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)
+  end) as $used |
+  ($ctx.used_percentage // (if $limit > 0 then $used * 100 / $limit else 0 end)) as $pct |
   "MODEL=\((.model.display_name // .model.id // "?") | @sh)\n" +
   "CWD=\((.workspace.current_dir // ".") | @sh)\n" +
   "TRANSCRIPT=\((.transcript_path // "") | @sh)\n" +
   "SESSION_ID=\((.session_id // "") | @sh)\n" +
   "EFFORT_INPUT=\((.effort_level // .effortLevel // (.effort | if type=="object" then .level elif type=="string" then . else "" end) // "") | @sh)\n" +
   "PCT_INT=\(($pct | round) | @sh)\n" +
-  "USED=\((($size * $pct / 100) | floor) | @sh)\n" +
-  "SIZE=\($size | @sh)\n" +
+  "USED=\($used | @sh)\n" +
+  "SIZE=\($limit | @sh)\n" +
   "RL5=\((.rate_limits.five_hour.used_percentage // "") | @sh)\n" +
   "RESET=\((if .rate_limits.five_hour.resets_at then (.rate_limits.five_hour.resets_at | localtime | strftime("%H:%M")) else "" end) | @sh)"
-' 2>/dev/null)
+' - "$SETTINGS" 2>/dev/null)
 eval "$PARSED"
 MODEL=${MODEL:-?}
 CWD=${CWD:-.}
