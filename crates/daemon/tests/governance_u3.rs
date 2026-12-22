@@ -9,6 +9,279 @@ mod governance_http;
 use governance_http::{case, contracts, daemon, post};
 
 #[tokio::test]
+async fn project_rename_requires_designated_prime_and_reserves_the_old_slug() {
+    let fixtures = contracts();
+    let (addr, server, _fresh) = daemon(&fixtures).await;
+    let mut request = case(&fixtures, "project-create")["request"].clone();
+    let created: Value = post(addr, "/v1/project", &request)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created["ok"], true, "{created}");
+    request["argv"] = json!([
+        "project",
+        "rename",
+        "governance-port",
+        "reroll",
+        "--why",
+        "rename"
+    ]);
+    let no_prime: Value = post(addr, "/v1/project", &request)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(no_prime["details"]["code"], "E-RS-OWNERSHIP", "{no_prime}");
+    request["argv"] = json!(["project", "set", "governance-port", "--prime", "pij-parent"]);
+    let set: Value = post(addr, "/v1/project", &request)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(set["ok"], true, "{set}");
+    request["argv"] = json!([
+        "project",
+        "rename",
+        "governance-port",
+        "reroll",
+        "--why",
+        "rename"
+    ]);
+    let outsider = fixtures["fixture_context"]["outsider"].as_str().unwrap();
+    let pane = fixtures["fixture_context"]["panes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, id)| id.as_str() == Some(outsider))
+        .unwrap()
+        .0;
+    let mut forged = request.clone();
+    forged["caller"]["TMUX_PANE"] = json!(pane);
+    let denied: Value = post(addr, "/v1/project", &forged)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(denied["details"]["code"], "E-RS-OWNERSHIP", "{denied}");
+    let renamed: Value = post(addr, "/v1/project", &request)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    assert_eq!(renamed["data"]["project"], "reroll");
+    request["argv"] = json!(["project", "show", "governance-port"]);
+    let old: Value = post(addr, "/v1/project", &request)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(old["details"]["code"], "E-RS-PROJECT-RENAMED", "{old}");
+    request["argv"] = json!(["project", "create", "governance-port"]);
+    let reuse: Value = post(addr, "/v1/project", &request)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reuse["details"]["code"], "E-RS-PROJECT-RENAMED", "{reuse}");
+    server.abort();
+}
+
+#[tokio::test]
+async fn renamed_project_spine_keeps_old_slug_events_visible() {
+    let fixtures = contracts();
+    let (addr, server, fresh) = daemon(&fixtures).await;
+    let create = case(&fixtures, "project-create")["request"].clone();
+    let created: Value = post(addr, "/v1/project", &create)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created["ok"], true, "{created}");
+    let mut append = case(&fixtures, "spine-append")["request"].clone();
+    append["argv"] = json!([
+        "spine",
+        "append",
+        "--kind",
+        "test.old",
+        "--project",
+        "governance-port"
+    ]);
+    let appended: Value = post(addr, "/v1/spine", &append).await.json().await.unwrap();
+    assert_eq!(appended["ok"], true, "{appended}");
+    let task: Value = post(addr, "/v1/task", &case(&fixtures, "task-set")["request"])
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(task["ok"], true, "{task}");
+    let mut set_prime = create.clone();
+    set_prime["argv"] = json!(["project", "set", "governance-port", "--prime", "pij-parent"]);
+    let set: Value = post(addr, "/v1/project", &set_prime)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(set["ok"], true, "{set}");
+    let pool = pij_store::open(&fresh.path()).await.unwrap();
+    let store = pij_store::SqliteOrchestration::new(pool);
+    store
+        .rename_project(
+            "governance-port",
+            "reroll",
+            "rename",
+            &"pij-parent".into(),
+            5,
+        )
+        .await
+        .unwrap();
+    let mut read = case(&fixtures, "spine-events")["request"].clone();
+    read["argv"] = json!(["spine", "events", "--project", "reroll"]);
+    let history: Value = post(addr, "/v1/spine", &read).await.json().await.unwrap();
+    assert_eq!(history["ok"], true, "{history}");
+    let events = history["data"]["events"].as_array().unwrap();
+    assert!(
+        events.iter().any(|event| event["kind"] == "test.old"),
+        "{history}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["kind"] == "project-created"),
+        "{history}"
+    );
+    let node: Value = post(addr, "/v1/node", &case(&fixtures, "node-show")["request"])
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        node["data"]["node"]["assignments"][0]["project"], "reroll",
+        "{node}"
+    );
+    let fleet = pij_store::fleet::read_seats(std::path::Path::new(&fresh.path()))
+        .await
+        .unwrap();
+    assert_eq!(
+        fleet.prime_projects.get("pij-parent"),
+        Some(&vec!["reroll".into()])
+    );
+    read["argv"] = json!(["spine", "events", "--project", "governance-port"]);
+    let old: Value = post(addr, "/v1/spine", &read).await.json().await.unwrap();
+    assert_eq!(old["details"]["code"], "E-RS-PROJECT-RENAMED", "{old}");
+    server.abort();
+}
+
+#[tokio::test]
+async fn renamed_stream_ids_refuse_and_the_new_id_shows_its_fence() {
+    let fixtures = contracts();
+    let (addr, server, fresh) = daemon(&fixtures).await;
+    let mut request = case(&fixtures, "project-create")["request"].clone();
+    let created: Value = post(addr, "/v1/project", &request)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created["ok"], true, "{created}");
+    let store = pij_store::SqliteOrchestration::new(pij_store::open(&fresh.path()).await.unwrap());
+    let plan = pij_core::orchestration::StreamPlan {
+        project: "governance-port".into(),
+        slug: "contracts".into(),
+        ordinal: 139,
+        branch: "s139/contracts".into(),
+        worktree: "/tmp/example".into(),
+        base_ref: "main".into(),
+    };
+    store
+        .reserve_stream(&plan, &"pij-parent".into(), 1)
+        .await
+        .unwrap();
+    store
+        .set_fence(&pij_core::orchestration::Fence {
+            id: "fence-test".into(),
+            stream: "governance-port:contracts".into(),
+            paths: vec!["crates/**".into()],
+            shared: vec![],
+            declared_by: "pij-parent".into(),
+            declared_at: 1,
+        })
+        .await
+        .unwrap();
+    store
+        .rename_project(
+            "governance-port",
+            "reroll",
+            "rename",
+            &"pij-parent".into(),
+            2,
+        )
+        .await
+        .unwrap();
+
+    for (path, argv) in [
+        (
+            "/v1/stream",
+            json!(["stream", "show", "governance-port:contracts"]),
+        ),
+        (
+            "/v1/stream",
+            json!(["stream", "close", "governance-port:contracts"]),
+        ),
+        (
+            "/v1/fence",
+            json!([
+                "fence",
+                "set",
+                "governance-port:contracts",
+                "--paths",
+                "crates/**"
+            ]),
+        ),
+        (
+            "/v1/fence",
+            json!(["fence", "show", "--stream", "governance-port:contracts"]),
+        ),
+    ] {
+        request["argv"] = argv;
+        let response: Value = post(addr, path, &request).await.json().await.unwrap();
+        assert_eq!(
+            response["details"]["code"], "E-RS-PROJECT-RENAMED",
+            "{response}"
+        );
+        assert!(
+            response["details"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("reroll:contracts"),
+            "{response}"
+        );
+    }
+    request["argv"] = json!(["fence", "show", "--stream", "reroll:contracts"]);
+    let shown: Value = post(addr, "/v1/fence", &request)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(shown["data"]["fences"][0]["id"], "fence-test", "{shown}");
+    request["argv"] = json!(["stream", "show", "other:missing"]);
+    let missing: Value = post(addr, "/v1/stream", &request)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(missing["details"]["code"], "E-RS-NOT-FOUND", "{missing}");
+    request["argv"] = json!(["fence", "show", "--stream", "other:missing"]);
+    let empty: Value = post(addr, "/v1/fence", &request)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty["data"]["fences"], json!([]), "{empty}");
+    server.abort();
+}
+
+#[tokio::test]
 async fn u3_governance_refuses_unknown_flags_and_forged_actor_without_mutation() {
     let fixtures = contracts();
     let (addr, server, _fresh) = daemon(&fixtures).await;

@@ -37,7 +37,9 @@ impl SqliteOrchestration {
         let at = sql_i64(project.created_at, "project created_at")?;
         let result = sqlx::query(
             "INSERT INTO projects (slug, description, repo, plan_path, prime_id, created_by, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(slug) DO NOTHING",
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 \
+             WHERE NOT EXISTS (SELECT 1 FROM project_renames WHERE old_slug=?1) \
+             ON CONFLICT(slug) DO NOTHING",
         ).bind(&project.slug).bind(&project.description).bind(&project.repo).bind(&project.plan_path)
             .bind(project.prime_id.as_ref().map(SeatId::as_str)).bind(project.created_by.as_str()).bind(at)
             .execute(&self.pool).await.map_err(adapter_error)?;
@@ -98,6 +100,124 @@ impl SqliteOrchestration {
         .map_err(adapter_error)?
         .map(project_row)
         .transpose()
+    }
+
+    /// Rename project-indexed records and append the rename event atomically.
+    ///
+    /// The caller must hold the daemon's project-wide admission barrier across
+    /// this operation and any subsequent cache invalidation.
+    pub async fn rename_project(
+        &self,
+        old: &str,
+        new: &str,
+        why: &str,
+        actor: &SeatId,
+        at: u64,
+    ) -> Result<GovernanceOutcome<Event>> {
+        require_current_schema(&self.pool).await?;
+        let at_sql = sql_i64(at, "project rename at")?;
+        let pool = self.pool.clone();
+        let (old, new, why, actor) = (
+            old.to_owned(),
+            new.to_owned(),
+            why.to_owned(),
+            actor.clone(),
+        );
+        owned_write(async move {
+            let mut tx = begin_write(&pool).await?;
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE slug=?1)")
+                .bind(&old).fetch_one(&mut *tx).await.map_err(adapter_error)?;
+            if !exists {
+                return Ok(GovernanceOutcome::Missing);
+            }
+            let taken: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE slug=?1 \
+                 UNION ALL SELECT 1 FROM project_renames WHERE old_slug=?1 \
+                 UNION ALL SELECT 1 FROM streams WHERE project=?1 \
+                 UNION ALL SELECT 1 FROM task_assignments WHERE project=?1 \
+                 UNION ALL SELECT 1 FROM claims WHERE project=?1 \
+                 UNION ALL SELECT 1 FROM deliveries WHERE project=?1 \
+                 UNION ALL SELECT 1 FROM community_pointers WHERE project=?1 \
+                 UNION ALL SELECT 1 FROM community_assignments WHERE project=?1 \
+                 UNION ALL SELECT 1 FROM community_outputs WHERE project=?1 \
+                 UNION ALL SELECT 1 FROM role_requests WHERE project=?1 \
+                 UNION ALL SELECT 1 FROM closed_role_requests WHERE project=?1)",
+            ).bind(&new).fetch_one(&mut *tx).await.map_err(adapter_error)?;
+            if taken {
+                return Ok(GovernanceOutcome::Conflict { code: "project-slug-taken" });
+            }
+            let delivering: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM role_requests WHERE project=?1 AND state='delivering')",
+            ).bind(&old).fetch_one(&mut *tx).await.map_err(adapter_error)?;
+            if delivering {
+                return Ok(GovernanceOutcome::Conflict { code: "project-delivering" });
+            }
+            sqlx::query("PRAGMA defer_foreign_keys=ON").execute(&mut *tx).await.map_err(adapter_error)?;
+            sqlx::query(
+                "INSERT INTO projects (slug, description, repo, plan_path, prime_id, created_by, created_at) \
+                 SELECT ?2, description, repo, plan_path, prime_id, created_by, created_at FROM projects WHERE slug=?1",
+            ).bind(&old).bind(&new).execute(&mut *tx).await.map_err(adapter_error)?;
+            sqlx::query(
+                "UPDATE fences SET stream=?2 || substr(stream, length(?1) + 1) \
+                 WHERE stream IN (SELECT id FROM streams WHERE project=?1)",
+            ).bind(&old).bind(&new).execute(&mut *tx).await.map_err(adapter_error)?;
+            sqlx::query("UPDATE streams SET project=?2, id=?2 || ':' || slug WHERE project=?1")
+                .bind(&old).bind(&new).execute(&mut *tx).await.map_err(adapter_error)?;
+            for table in [
+                "task_assignments", "claims", "deliveries", "community_pointers",
+                "community_assignments", "community_outputs", "role_requests", "closed_role_requests",
+            ] {
+                sqlx::query(&format!("UPDATE {table} SET project=?2 WHERE project=?1"))
+                    .bind(&old).bind(&new).execute(&mut *tx).await.map_err(adapter_error)?;
+            }
+            sqlx::query("DELETE FROM projects WHERE slug=?1")
+                .bind(&old).execute(&mut *tx).await.map_err(adapter_error)?;
+            sqlx::query("INSERT INTO project_renames (old_slug, new_slug, why, actor, at) VALUES (?1, ?2, ?3, ?4, ?5)")
+                .bind(&old).bind(&new).bind(&why).bind(actor.as_str()).bind(at_sql)
+                .execute(&mut *tx).await.map_err(adapter_error)?;
+            let mut event = Event {
+                seq: None,
+                v: 1,
+                at,
+                kind: "project.renamed".into(),
+                seat: Some(actor.clone()),
+                payload: serde_json::json!({"old": old, "project": new, "why": why, "actor": actor}).to_string(),
+            };
+            event.seq = Some(append_in_transaction(&mut tx, &event).await?);
+            tx.commit().await.map_err(adapter_error)?;
+            Ok(GovernanceOutcome::Changed(event))
+        }).await
+    }
+
+    /// Follow rename lineage to the current slug, if this slug was renamed.
+    pub async fn renamed_project(&self, slug: &str) -> Result<Option<String>> {
+        require_current_schema(&self.pool).await?;
+        sqlx::query_scalar(
+            "WITH RECURSIVE lineage(slug) AS (\
+               SELECT new_slug FROM project_renames WHERE old_slug=?1 \
+               UNION ALL SELECT r.new_slug FROM project_renames r JOIN lineage l ON r.old_slug=l.slug\
+             ) SELECT slug FROM lineage WHERE NOT EXISTS \
+               (SELECT 1 FROM project_renames WHERE old_slug=lineage.slug) LIMIT 1",
+        )
+        .bind(slug)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(adapter_error)
+    }
+
+    /// Return the current project slug and all earlier slugs in its lineage.
+    pub async fn project_lineage(&self, slug: &str) -> Result<Vec<String>> {
+        require_current_schema(&self.pool).await?;
+        sqlx::query_scalar(
+            "WITH RECURSIVE lineage(slug) AS (\
+               SELECT ?1 UNION ALL SELECT r.old_slug FROM project_renames r \
+               JOIN lineage l ON r.new_slug=l.slug\
+             ) SELECT slug FROM lineage",
+        )
+        .bind(slug)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(adapter_error)
     }
 
     /// Read one reserved, created or closed stream by canonical project:slug id.

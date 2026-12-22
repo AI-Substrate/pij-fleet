@@ -135,7 +135,14 @@ pub(crate) async fn handle(
         ));
     }
     let result = match family.as_str() {
-        "output" => write(&state, &actor, &request.caller, &call).await,
+        "output" => {
+            tokio::spawn(async move { write(&state, &actor, &request.caller, &call).await })
+                .await
+                .map_err(|error| {
+                    Refusal::new("E-RS-STORE", format!("output task stopped: {error}"))
+                })
+                .and_then(std::convert::identity)
+        }
         "outputs" => read(&state, &request.caller, &call).await,
         _ => Err(Refusal::new("E-RS-ARG", "usage: pij output <kind> …")),
     };
@@ -227,6 +234,22 @@ async fn write(
     let store = state.services.directory.store().clone();
     let store_error =
         |error: pij_core::error::PijError| Refusal::new("E-RS-STORE", error.to_string());
+    let project_guard = state
+        .services
+        .directory
+        .project_gate(&project)
+        .read_owned()
+        .await;
+    if let Some(current) = store.renamed_project(&project).await.map_err(store_error)? {
+        return Err(Refusal::new(
+            "E-RS-PROJECT-RENAMED",
+            format!("project {project:?} was renamed to {current:?}"),
+        )
+        .with_next(format!(
+            "Retry with --project {}",
+            pij_core::directory::shell_word(&current)
+        )));
+    }
     let request = match &fields.answers {
         Some(id) => Some(
             store
@@ -293,12 +316,11 @@ async fn write(
         &written.commit,
         &written.root.worktree,
     );
-    store
-        .record_community_pointers(&pointers)
-        .await
-        .map_err(|error| committed_but(&written.commit, &error))?;
+    if let Err(error) = store.record_community_pointers(&pointers).await {
+        return Err(committed_output_refusal(&store, &project, &written.commit, &error).await);
+    }
     let now = now_ms();
-    store
+    let indexed = store
         .record_output(&CommunityOutput {
             path: path.clone(),
             project: project.clone(),
@@ -313,14 +335,17 @@ async fn write(
             commit: written.commit.clone(),
             created_at: now,
         })
-        .await
-        .map_err(|error| committed_but(&written.commit, &error))?;
+        .await;
+    if let Err(error) = indexed {
+        return Err(committed_output_refusal(&store, &project, &written.commit, &error).await);
+    }
     if let Some(request) = &request {
         store
             .mark_role_request_answered(&request.id, now)
             .await
             .map_err(|error| committed_but(&written.commit, &error))?;
     }
+    drop(project_guard);
     let notified = notify(
         state,
         actor,
@@ -617,6 +642,22 @@ fn committed_but(commit: &str, error: &pij_core::error::PijError) -> Refusal {
         "E-RS-STORE",
         format!("committed {commit} but could not index it: {error}"),
     )
+}
+
+async fn committed_output_refusal(
+    store: &pij_store::SqliteOrchestration,
+    project: &str,
+    commit: &str,
+    error: &pij_core::error::PijError,
+) -> Refusal {
+    if let Ok(Some(current)) = store.renamed_project(project).await {
+        return Refusal::new(
+            "E-RS-PROJECT-RENAMED",
+            format!("output committed as {commit}, but {project:?} was renamed to {current:?} before indexing"),
+        )
+        .with_next("Do not retry blindly; ask the prime to reconcile the committed output index");
+    }
+    committed_but(commit, error)
 }
 
 fn now_ms() -> u64 {

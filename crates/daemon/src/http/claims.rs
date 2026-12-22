@@ -178,13 +178,16 @@ async fn claim(
     let (project, repo) = project_and_repo(state, caller, call.get("project")).await?;
     let floor = floor(&repo, kind)?;
     let at = now()?;
-    let claim = state
+    let result = state
         .services
         .governance
         .store()
         .claim_number(&project, kind, actor, &subject, floor.highest, at)
-        .await
-        .map_err(store_refusal)?;
+        .await;
+    let claim = match result {
+        Ok(claim) => claim,
+        Err(error) => return Err(project_store_refusal(state, &project, error).await),
+    };
     let formatted = claims::format(kind, claim.number);
     let mut line = format!(
         "{kind} {formatted} claimed by {} for {} in {project}",
@@ -265,11 +268,30 @@ async fn release(
             ));
             Ok(data)
         }
-        ReleaseOutcome::Unknown => Err(Refusal::new(
-            E_CLAIM_UNKNOWN,
-            format!("no claim for {named}"),
-        )
-        .with_next(format!("List them: pij claims --project {project}"))),
+        ReleaseOutcome::Unknown => {
+            if let Some(current) = state
+                .services
+                .governance
+                .store()
+                .renamed_project(&project)
+                .await
+                .map_err(store_refusal)?
+            {
+                return Err(Refusal::new(
+                    "E-RS-PROJECT-RENAMED",
+                    format!("project {project:?} was renamed to {current:?}"),
+                )
+                .with_next(format!(
+                    "pij claim release {} {number} --project {}",
+                    pij_core::directory::shell_word(kind),
+                    pij_core::directory::shell_word(&current)
+                )));
+            }
+            Err(
+                Refusal::new(E_CLAIM_UNKNOWN, format!("no claim for {named}"))
+                    .with_next(format!("List them: pij claims --project {project}")),
+            )
+        }
         ReleaseOutcome::AlreadyReleased(claim) => Err(Refusal::new(
             E_CLAIM_RELEASED,
             format!(
@@ -466,15 +488,18 @@ async fn delivered(
         at: now()?,
     };
     let store = state.services.governance.store().clone();
-    let commit = state
+    let result = state
         .services
         .event_bus
         .publish_committed_batch(async move {
             let commit = store.record_delivery_committed(&record).await?;
             Ok((commit.events.clone(), commit))
         })
-        .await
-        .map_err(store_refusal)?;
+        .await;
+    let commit = match result {
+        Ok(commit) => commit,
+        Err(error) => return Err(project_store_refusal(state, &project, error).await),
+    };
     // Built after the record, so every PR recorded for a row is in its edit.
     let edits = edits(state, &project, &repo, &key, &pull, &addresses, &mut notes).await?;
     let plans: BTreeSet<u64> = claims::numbers_in_paths(pull.files.iter().map(String::as_str))
@@ -1014,6 +1039,30 @@ fn now() -> Result<u64, Refusal> {
 
 fn store_refusal(error: pij_core::error::PijError) -> Refusal {
     Refusal::new("E-RS-STORE", error.to_string())
+}
+
+async fn project_store_refusal(
+    state: &AppState,
+    project: &str,
+    error: pij_core::error::PijError,
+) -> Refusal {
+    if let Ok(Some(current)) = state
+        .services
+        .governance
+        .store()
+        .renamed_project(project)
+        .await
+    {
+        return Refusal::new(
+            "E-RS-PROJECT-RENAMED",
+            format!("project {project:?} was renamed to {current:?}"),
+        )
+        .with_next(format!(
+            "Retry against {}",
+            pij_core::directory::shell_word(&current)
+        ));
+    }
+    store_refusal(error)
 }
 
 fn refused(command: &str, refusal: &Refusal) -> Response {

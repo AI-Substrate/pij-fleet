@@ -55,6 +55,35 @@ impl Validator for FakeDdocs {
     }
 }
 
+struct RetireBarrier {
+    reached: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    resume: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Validator for RetireBarrier {
+    fn validate(&self, root: &Path, document: &Path) -> Result<(), Refusal> {
+        FakeDdocs.validate(root, document)?;
+        if document.ends_with("reviewer/role.dd.json")
+            && std::fs::read_to_string(document)
+                .unwrap()
+                .contains("\"retired\"")
+            && let Some(reached) = self.reached.lock().unwrap().take()
+        {
+            let _ = reached.send(());
+            self.resume
+                .lock()
+                .unwrap()
+                .recv_timeout(scaled(std::time::Duration::from_secs(10)))
+                .expect("resume retirement");
+        }
+        Ok(())
+    }
+
+    fn build(&self, root: &Path, document: &Path) -> Result<(), Refusal> {
+        FakeDdocs.build(root, document)
+    }
+}
+
 struct Repo {
     root: PathBuf,
     main: PathBuf,
@@ -1218,6 +1247,382 @@ async fn the_view_is_per_project_and_a_rebuild_gives_byte_identical_json() {
             .unwrap()
             .is_empty()
     );
+    rig.server.abort();
+}
+
+#[tokio::test]
+async fn stale_assignment_after_project_rename_lands_then_rebuilds_under_new_slug() {
+    use pij_daemon::community::directory::{AssignError, AssignRequest};
+
+    let repo = repo("pij-directory-renamed-rebuild");
+    let rig = rig(Arc::new(NoHook)).await;
+    with_roles(rig.addr, &repo).await;
+    rig.store
+        .rename_project("fleet", "reroll", "rename", &SeatId::from(SEAT), 1)
+        .await
+        .unwrap();
+    let sent = send_to(
+        rig.addr,
+        &repo.main,
+        "role:pm-001",
+        "after-rename",
+        json!({}),
+    )
+    .await;
+    assert_eq!(sent["ok"], true, "{sent}");
+    assert_eq!(sent["data"]["request"]["project"], "reroll");
+    let result = rig
+        .services
+        .directory
+        .assign_landing(vec![AssignRequest {
+            project: "fleet".into(),
+            repo: repo.main.clone(),
+            role: "reviewer".into(),
+            instance: String::new(),
+            seat: SeatDescriptor::new("pij-holder", Harness::Omp, "/tmp"),
+            actor: SeatId::from(SEAT),
+            why: "test".into(),
+            machine: "local".into(),
+            first_turn: None,
+        }])
+        .await;
+    match result {
+        Err(AssignError::Landed { refusal, .. }) => {
+            assert_eq!(refusal.code, "E-RS-PROJECT-RENAMED");
+            assert_eq!(
+                refusal.next.as_deref(),
+                Some("pij directory rebuild --project reroll")
+            );
+        }
+        other => panic!("expected landed rename refusal, got {other:?}"),
+    }
+    assert!(rig.store.assignments("fleet").await.unwrap().is_empty());
+    assert!(rig.store.assignments("reroll").await.unwrap().is_empty());
+    let rebuilt = call(
+        rig.addr,
+        "/v1/directory",
+        &["directory", "rebuild", "--project", "reroll"],
+        &repo.main,
+    )
+    .await;
+    assert_eq!(rebuilt["ok"], true, "{rebuilt}");
+    let rows = rig.store.assignments("reroll").await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].seat, "pij-holder");
+    let shown = view(rig.addr, &repo).await;
+    assert_eq!(shown["ok"], true, "{shown}");
+    assert_eq!(shown["data"]["project"], "reroll");
+    rig.server.abort();
+}
+
+#[tokio::test]
+async fn stale_output_is_refused_before_git_commit_and_leaves_no_document() {
+    let repo = repo("pij-output-renamed-before-commit");
+    let rig = rig(Arc::new(NoHook)).await;
+    with_roles(rig.addr, &repo).await;
+    rig.store
+        .rename_project("fleet", "reroll", "rename", &SeatId::from(SEAT), 1)
+        .await
+        .unwrap();
+    let before = head(&repo);
+    let files_before = git(
+        &repo.gov,
+        &[
+            "ls-files",
+            ".harness/government/community/roles/reviewer/outputs",
+        ],
+    );
+    let refusal = rig
+        .services
+        .directory
+        .output_add(
+            "fleet",
+            repo.main.clone(),
+            pij_daemon::community::output::OutputFields {
+                role: "reviewer".into(),
+                kind: "note".into(),
+                subject: "pr:123".into(),
+                body: "test".into(),
+                ..Default::default()
+            },
+            &SeatId::from(SEAT),
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.code, "E-RS-PROJECT-RENAMED");
+    assert_eq!(head(&repo), before);
+    assert_eq!(git(&repo.gov, &["status", "--porcelain"]), "");
+    let files = git(
+        &repo.gov,
+        &[
+            "ls-files",
+            ".harness/government/community/roles/reviewer/outputs",
+        ],
+    );
+    assert_eq!(files, files_before);
+    rig.server.abort();
+}
+
+#[tokio::test]
+async fn role_send_with_old_resolved_slug_racing_rename_refuses_without_stranding() {
+    use pij_daemon::delivery::role_send::{RoleAddress, RoleOptions, RoleSend};
+    let repo = repo("pij-role-send-rename-race");
+    let rig = rig(Arc::new(NoHook)).await;
+    with_roles(rig.addr, &repo).await;
+    let gate = rig.services.directory.admission("fleet", "reviewer").await;
+    let services = rig.services.clone();
+    let old_resolved = RoleSend {
+        from: SeatId::from(SEAT),
+        address: RoleAddress {
+            role: "reviewer".into(),
+            instance: String::new(),
+        },
+        project: "fleet".into(),
+        repo: repo.main.clone(),
+        body: "test".into(),
+        msg_id: "racing-send".into(),
+        in_reply_to: None,
+        fyi: false,
+        options: RoleOptions::default(),
+    };
+    let send = tokio::spawn(async move {
+        pij_daemon::delivery::role_send::route(&services, old_resolved, 10).await
+    });
+    rig.store
+        .rename_project("fleet", "reroll", "rename", &SeatId::from(SEAT), 1)
+        .await
+        .unwrap();
+    drop(gate);
+    let refusal = send.await.unwrap().unwrap_err();
+    assert_eq!(refusal.code, "E-RS-PROJECT-RENAMED");
+    assert!(
+        rig.store
+            .role_request("racing-send")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    rig.server.abort();
+}
+
+#[tokio::test]
+async fn retirement_holds_rename_until_commit_and_new_slug_send_cannot_queue() {
+    let repo = repo("pij-retire-rename-boundary");
+    let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    let validator = RetireBarrier {
+        reached: std::sync::Mutex::new(Some(reached_tx)),
+        resume: std::sync::Mutex::new(resume_rx),
+    };
+    let writer = CommunityWriter::new(Arc::new(validator), vec![], &LOCK_RETRY);
+    let rig = rig_with(Arc::new(NoHook), writer).await;
+    with_roles_and_prime(rig.addr, &repo, &["--prime", SEAT]).await;
+    let (addr, cwd) = (rig.addr, repo.main.clone());
+    let retire = tokio::spawn(async move {
+        call(
+            addr,
+            "/v1/directory",
+            &["directory", "retire", "reviewer", "--why", "done"],
+            &cwd,
+        )
+        .await
+    });
+    tokio::time::timeout(scaled(std::time::Duration::from_secs(10)), reached_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    let (addr, cwd) = (rig.addr, repo.main.clone());
+    let mut rename = tokio::spawn(async move {
+        call(
+            addr,
+            "/v1/project",
+            &["project", "rename", "fleet", "reroll", "--why", "rename"],
+            &cwd,
+        )
+        .await
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut rename)
+            .await
+            .is_err(),
+        "rename must wait for retirement"
+    );
+    assert!(rig.store.project("reroll").await.unwrap().is_none());
+    let early = send_to(
+        rig.addr,
+        &repo.main,
+        "role:reviewer",
+        "during-retire-rename",
+        json!({"project": "reroll"}),
+    )
+    .await;
+    assert_eq!(early["ok"], false, "{early}");
+    assert!(
+        rig.store
+            .role_request("during-retire-rename")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    resume_tx.send(()).unwrap();
+    let retired = retire.await.unwrap();
+    assert_eq!(retired["ok"], true, "{retired}");
+    let renamed = rename.await.unwrap();
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    let sent = send_to(
+        rig.addr,
+        &repo.main,
+        "role:reviewer",
+        "after-retire-rename",
+        json!({}),
+    )
+    .await;
+    assert_eq!(sent["ok"], false, "{sent}");
+    assert!(
+        rig.store
+            .role_request("after-retire-rename")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    rig.server.abort();
+}
+
+#[tokio::test]
+async fn retirement_revalidates_a_slug_resolved_before_rename() {
+    use pij_daemon::community::directory::Retirement;
+
+    let repo = repo("pij-retire-stale-project");
+    let rig = rig(Arc::new(NoHook)).await;
+    with_roles(rig.addr, &repo).await;
+    let gate = rig.services.directory.project_gate("fleet");
+    let exclusive = gate.write_owned().await;
+    let directory = rig.services.directory.clone();
+    let cwd = repo.main.clone();
+    let retire = tokio::spawn(async move {
+        directory
+            .retire(
+                "fleet",
+                cwd,
+                "reviewer",
+                &SeatId::from(SEAT),
+                Retirement {
+                    why: "done",
+                    drop_queued: false,
+                },
+            )
+            .await
+    });
+    rig.store
+        .rename_project("fleet", "reroll", "rename", &SeatId::from(SEAT), 1)
+        .await
+        .unwrap();
+    let before = head(&repo);
+    drop(exclusive);
+    let refusal = retire.await.unwrap().unwrap_err();
+    assert_eq!(refusal.code, "E-RS-PROJECT-RENAMED");
+    assert_eq!(head(&repo), before);
+    rig.server.abort();
+}
+
+#[tokio::test]
+async fn rename_waits_for_output_index_and_answer_after_git_commit() {
+    let repo = repo("pij-output-rename-boundary");
+    let rig = rig(Arc::new(NoHook)).await;
+    with_roles_and_prime(rig.addr, &repo, &["--prime", SEAT]).await;
+    let queued = send_to(
+        rig.addr,
+        &repo.main,
+        "role:reviewer",
+        "output-answer-race",
+        json!({}),
+    )
+    .await;
+    assert_eq!(queued["ok"], true, "{queued}");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", rig._fresh.path()))
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    let before = head(&repo);
+    let (addr, cwd) = (rig.addr, repo.main.clone());
+    let output = tokio::spawn(async move {
+        call(
+            addr,
+            "/v1/output",
+            &[
+                "output",
+                "verdict",
+                "--role",
+                "reviewer",
+                "--subject",
+                "pr:123",
+                "--head",
+                "abc1234",
+                "--result",
+                "pass",
+                "--answers",
+                "output-answer-race",
+            ],
+            &cwd,
+        )
+        .await
+    });
+    tokio::time::timeout(scaled(std::time::Duration::from_secs(10)), async {
+        while head(&repo) == before {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("output git commit");
+    assert!(
+        rig.services
+            .directory
+            .project_gate("fleet")
+            .try_write()
+            .is_err(),
+        "output retains the project read guard after git commit"
+    );
+    assert!(rig.store.latest_outputs("fleet").await.unwrap().is_empty());
+    let (addr, cwd) = (rig.addr, repo.main.clone());
+    let mut rename = tokio::spawn(async move {
+        call(
+            addr,
+            "/v1/project",
+            &["project", "rename", "fleet", "reroll", "--why", "rename"],
+            &cwd,
+        )
+        .await
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut rename)
+            .await
+            .is_err(),
+        "rename must wait for output indexing"
+    );
+    sqlx::query("COMMIT")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    let written = output.await.unwrap();
+    assert_eq!(written["ok"], true, "{written}");
+    let renamed = rename.await.unwrap();
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    let rows = rig.store.latest_outputs("reroll").await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].answers.as_deref(), Some("output-answer-race"));
+    let request = rig
+        .store
+        .role_request("output-answer-race")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(request.project, "reroll");
+    assert!(request.answered_at.is_some());
     rig.server.abort();
 }
 
@@ -6125,6 +6530,7 @@ async fn closing_a_delivered_request_stops_its_limit_and_quiet_tells_nobody() {
                     Some("owed"),
                     Some("pane (derived)"),
                     None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -6192,6 +6598,7 @@ async fn closing_a_delivered_request_stops_its_limit_and_quiet_tells_nobody() {
             delivered + 1,
             Some("owed"),
             Some("pane (derived)"),
+            None,
             None,
         )
         .await
