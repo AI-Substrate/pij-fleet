@@ -55,3 +55,7 @@ pij-store = { workspace = true }
 pij-tmux = { workspace = true }
 pij-transport = { workspace = true }
 sqlx = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Startup-only wildcard-listener address discovery, never a subprocess.
+nix = { workspace = true, features = ["net"] }

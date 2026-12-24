@@ -114,6 +114,7 @@ fn try_run_faked(
     std::fs::create_dir_all(&bin).expect("scratch bin");
     std::fs::create_dir_all(global.join("bin")).expect("scratch global bin");
     let out = scratch.display();
+    fake(&bin, "codesign", "exit 0");
     // The ids rev-parse names, the scratch as the checkout and a clean status
     // (F226: the deploy build resolves its target through git and refuses dirty
     // build inputs).
