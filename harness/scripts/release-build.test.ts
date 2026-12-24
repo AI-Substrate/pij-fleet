@@ -91,6 +91,8 @@ function fixture(): Fixture {
 	const { repo, commit } = checkout(root, "repo", "a");
 	const bin = join(root, "bin");
 	mkdirSync(bin);
+	// Signing itself is exercised with mocked tools in install-signing.test.ts.
+	executable(join(bin, "uname"), "echo Linux");
 	const target = join(root, "target");
 	mkdirSync(join(target, "release"), { recursive: true });
 	// A binary another tree built earlier, unstamped: what the F226 bounce installed.

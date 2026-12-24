@@ -78,6 +78,7 @@ rs-install:
 # skill link, pij-managed Claude hooks, the Copilot extension, daemon health
 # and the Copilot cache proxy. Each one missing or stale prints its fix.
 doctor:
+    @if pij-rs doctor firewall --help >/dev/null 2>&1; then pij-rs doctor firewall || true; else echo 'firewall:   (unknown: pij-rs is missing or predates this check — run: just rs-install)'; fi
     @global_npm_root="$(npm root -g)"; \
       pij_bin="$(command -v pij)"; \
       just _pij-bin-shape-check "$global_npm_root" "$pij_bin"

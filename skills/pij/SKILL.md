@@ -74,6 +74,8 @@ primitive. `baton` is the other orchestration subcommand.
 
 ## Native-only verbs (`pij-rs`, no shim route)
 
+`pij-rs doctor firewall [--bind IP:port]` checks macOS remote-listener reachability with a bounded HTTP self-probe, not OS permission metadata. `just doctor` includes it; it never changes firewall rules.
+
 | verb | use |
 |---|---|
 | `ping` | daemon health (`pij-rs ping --json`; ops route) |

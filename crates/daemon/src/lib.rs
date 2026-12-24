@@ -23,6 +23,7 @@ pub mod death_sweep;
 pub mod delivery;
 pub mod events;
 pub mod federation;
+pub mod firewall;
 pub mod fyi_notes;
 mod idle_nudge;
 pub mod lifecycle;
@@ -1463,6 +1464,8 @@ pub async fn boot(config: &Config, state_dir: PathBuf) -> Result<Daemon> {
         }
         None => tokio::spawn(local),
     };
+
+    firewall::start(&remote, shutdown.subscribe());
 
     Ok(Daemon {
         addr,
