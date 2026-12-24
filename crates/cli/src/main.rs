@@ -1155,6 +1155,12 @@ enum HookAction {
 
 #[derive(Clone, Debug, Subcommand)]
 enum DoctorAction {
+    /// Probe the configured remote listener and report macOS firewall/signature diagnostics.
+    Firewall {
+        /// Same address as daemon --bind; otherwise PIJ_RS_BIND, then peers.toml listen.
+        #[arg(long)]
+        bind: Option<String>,
+    },
     /// Report cross-session inbound state for every discovered Claude home.
     #[command(name = "claude-inbound")]
     Inbound,
@@ -1533,6 +1539,9 @@ async fn run(cli: Cli) -> ExitCode {
 
     if let Command::Doctor { action } = &cli.command {
         return match action {
+            DoctorAction::Firewall { bind } => {
+                run_firewall_doctor(&cli, &state_dir, bind.as_deref()).await
+            }
             DoctorAction::Inbound => run_claude_inbound_doctor(cli.json),
             DoctorAction::Hook => run_claude_hook_doctor(cli.json, &hook_dir),
             DoctorAction::Statusline => run_claude_statusline_doctor(cli.json, &hook_dir),
@@ -2656,6 +2665,47 @@ fn resolve_retired_harnesses(env: Option<OsString>) -> Result<Vec<Harness>, Stri
         }
     }
     Ok(retired)
+}
+
+async fn run_firewall_doctor(
+    cli: &Cli,
+    state_dir: &std::path::Path,
+    bind: Option<&str>,
+) -> ExitCode {
+    let env = std::env::var_os("PIJ_RS_BIND");
+    let explicit = bind.is_some() || env.is_some();
+    let resolved = match resolve_bind_addr(bind, env) {
+        Ok(addr) => addr,
+        Err(message) => return emit_config_error(cli, message),
+    };
+    let pairing = match pij_daemon::pairing::load(state_dir, nix::unistd::geteuid().as_raw()) {
+        Ok(pairing) => pairing,
+        Err(error) => return emit_config_error(cli, error.to_string()),
+    };
+    let (address, _) = pij_daemon::pairing::listen(&resolved, explicit, false, pairing.as_ref());
+    let bound = address
+        .parse::<SocketAddr>()
+        .ok()
+        .filter(|addr| !addr.ip().is_loopback());
+    let executable = std::env::current_exe().unwrap_or_default();
+    let report = pij_daemon::firewall::check(bound, &executable).await;
+    let response = if report.failed() {
+        let mut response =
+            Envelope::refused("pij doctor firewall", ErrorKind::Refused, report.message());
+        response.data = Some(report);
+        response
+    } else {
+        Envelope::ok("pij doctor firewall", report)
+    };
+    if cli.json {
+        emit(&response, true)
+    } else {
+        println!(
+            "{}",
+            response.data.as_ref().expect("firewall report").message()
+        );
+        ExitCode::from(exit_code(&response))
+    }
 }
 
 fn resolve_client_addr(flag: Option<&str>, env: Option<OsString>) -> Result<String, String> {
@@ -7441,6 +7491,7 @@ PEC notice";
         let doctor = command.find_subcommand("doctor").expect("doctor command");
         let names = doctor
             .get_subcommands()
+            .filter(|command| command.get_name() != "firewall")
             .map(|command| command.get_name())
             .collect::<Vec<_>>();
         assert_eq!(
@@ -7459,6 +7510,19 @@ PEC notice";
         // Plan 226: removal is its own verb, never a doctor (read-only) leaf.
         assert!(Cli::try_parse_from(["pij-rs", "claude-hooks"]).is_err());
         assert!(Cli::try_parse_from(["pij-rs", "claude-hooks", "--remove"]).is_ok());
+    }
+
+    #[test]
+    fn firewall_doctor_accepts_a_bind_but_no_mutation_flags() {
+        assert!(matches!(
+            Cli::try_parse_from(["pij-rs", "doctor", "firewall", "--bind", "100.64.1.2:7461"])
+                .expect("read-only firewall doctor")
+                .command,
+            Command::Doctor {
+                action: super::DoctorAction::Firewall { bind: Some(_) }
+            }
+        ));
+        assert!(Cli::try_parse_from(["pij-rs", "doctor", "firewall", "--remove"]).is_err());
     }
 
     #[test]

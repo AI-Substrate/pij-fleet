@@ -157,6 +157,62 @@ pij list            # remote rows read pij-quiet-heron@laptop
 An unreachable peer never blocks `pij list`: its last-known rows stay, and the
 table ends with `unavailable: laptop (<reason>)`.
 
+## macOS firewall preflight and troubleshooting
+
+Set up [stable signing once per Mac](build.md#one-time-macos-signing-setup).
+A successful bind does not prove that macOS will deliver inbound connections
+to the application. After the HTTP servers start, an active non-loopback
+listener on macOS gets **one direct `/health` self-probe, bounded to two
+seconds**. Any HTTP response, including the expected unauthenticated **401**,
+proves that the handler answered. It sends no key, disables proxies and
+redirect following, and does not change firewall policy.
+
+A failed probe emits an **ERROR** plus one `osascript` alert; loopback keeps
+running. The message names a possible stale application-firewall entry and
+the fix: **remove and re-add the installed pij-rs in System Settings >
+Network > Firewall > Options, then allow incoming connections**. MDM may
+lock these settings or block the `socketfilterfw` CLI; ask IT to refresh the
+application rule. Signing stabilizes future identity; it does not repair
+an already stale entry.
+
+Run the same read-only check at any time:
+
+```bash
+pij-rs doctor firewall
+# If the daemon was started with a one-off --bind not saved in peers.toml:
+pij-rs doctor firewall --bind 100.101.102.103:7461
+just doctor
+```
+
+The doctor's address precedence is its `--bind`, then `PIJ_RS_BIND`, then
+`peers.toml`'s `listen`; without a remote address it reports not checked.
+It probes the **configured** address, not a guarantee that a daemon actually
+bound it. Startup instead uses the effective bound listener, and runs no check
+for a refused/failed remote bind or a loopback-only daemon. Wildcard binds
+select an up, non-loopback local interface of the same address family
+(preferring Tailscale); absence of such an address fails rather than giving
+a false loopback all-clear. A self-probe is **not cross-machine inbound-path
+proof**: still run `peers check` from the other machine.
+
+The three `socketfilterfw` reads (global state, stealth mode, application
+permission) and one signature inspection are **diagnostics only**. In the
+incident that motivated this check, `--getappblocked` said **permitted**
+while ALF logged **`Enqueuing new inbound flow for pij-rs`** with an obsolete
+application identifier, despite the executable already having a new stable
+signature. Connections could be ESTABLISHED on both ends but never reach
+application `accept()`. Refreshing the stale application association is the
+remediation path; a timeout alone can also mean a down interface, routing
+problem, or overloaded server, and does not uniquely diagnose ALF.
+
+Cost: **zero steady-state launches**, no polling, no per-seat work.
+One macOS startup with a remote listener makes one in-process HTTP request,
+three ALF reads and one `codesign` inspection (each subprocess bounded to
+two seconds), recorded under `firewall.startup-diagnostic` in `ping`'s spawn
+counts. Failure alone adds one `firewall.startup-alert` `osascript` launch (20 seconds,
+dialog gives up after 15). Shutdown cancels the startup task and kills any
+outstanding diagnostic child. The doctor repeats those read-only checks on
+demand, without an alert; Linux skips them entirely.
+
 ## Tailscale and the bind rule
 
 The daemon speaks plain HTTP, so a key crosses the wire in clear unless the
