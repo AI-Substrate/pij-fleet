@@ -313,7 +313,8 @@ pub struct Daemon {
     store_pools: [pij_store::StorePool; 2],
     /// Stops every listener; one signal, so no listener outlives another.
     shutdown: tokio::sync::watch::Sender<bool>,
-    joined: tokio::task::JoinHandle<()>,
+    joined: tokio::task::JoinHandle<std::result::Result<(), String>>,
+    listener_failure: tokio::sync::watch::Receiver<Option<String>>,
     /// Owned so it cannot outlive the boot that started it: a worker still
     /// forwarding for a daemon that has stopped serving is a process nobody can
     /// see and nothing can stop.
@@ -361,6 +362,18 @@ impl Daemon {
         self.event_bus.publish(event).await
     }
 
+    /// Wait for a listener task to end before an orderly shutdown.
+    pub async fn wait_for_listener_failure(&mut self) -> Option<String> {
+        loop {
+            if let Some(reason) = self.listener_failure.borrow().clone() {
+                return Some(reason);
+            }
+            if self.listener_failure.changed().await.is_err() {
+                return None;
+            }
+        }
+    }
+
     /// Ask the server to stop, and wait for it.
     ///
     /// # Errors
@@ -404,9 +417,13 @@ impl Daemon {
         // just sent.
         let joined = self.joined;
         let served = spawn_phase("http drain (claim waits, streams)", async move {
-            joined.await.map_err(|error| PijError::Adapter {
+            let result = joined.await.map_err(|error| PijError::Adapter {
                 adapter: "daemon".to_string(),
                 message: format!("the server task did not stop cleanly: {error}"),
+            })?;
+            result.map_err(|message| PijError::Adapter {
+                adapter: "daemon/listener".to_string(),
+                message,
             })
         });
         let _ = self.governance_shutdown.send(());
@@ -1464,32 +1481,25 @@ pub async fn boot(config: &Config, state_dir: PathBuf) -> Result<Daemon> {
         federation,
     );
     let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
-    let stopped = |mut stop: tokio::sync::watch::Receiver<bool>| async move {
-        let _ = stop.wait_for(|stop| *stop).await;
-    };
-    // Both listeners serve the SAME router: one auth ring, one peer scope.
-    let local = serve::serve(
-        listener,
-        router.clone(),
-        serve::IDLE_CONNECTION_TIMEOUT,
-        SHUTDOWN_DRAIN_TIMEOUT,
-        stopped(shutdown_rx.clone()),
-    );
-    let joined = match remote_listener {
-        Some(remote_listener) => {
-            let remote = serve::serve(
-                remote_listener,
-                router,
-                serve::IDLE_CONNECTION_TIMEOUT,
-                SHUTDOWN_DRAIN_TIMEOUT,
-                stopped(shutdown_rx),
-            );
-            tokio::spawn(async move {
-                tokio::join!(local, remote);
-            })
-        }
-        None => tokio::spawn(local),
-    };
+    let (listener_failure, listener_failure_rx) = tokio::sync::watch::channel(None);
+    // Both listeners serve the SAME router and auth ring, but each accept
+    // loop owns a task so one listener's service construction cannot stall the
+    // other's calls to accept.
+    let mut listeners = vec![listener];
+    if let Some(remote_listener) = remote_listener {
+        listeners.push(remote_listener);
+    }
+    let joined = tokio::spawn(supervise_listener_tasks(
+        serve::spawn_listeners(
+            listeners,
+            router,
+            serve::IDLE_CONNECTION_TIMEOUT,
+            SHUTDOWN_DRAIN_TIMEOUT,
+            shutdown_rx.clone(),
+        ),
+        shutdown_rx,
+        listener_failure,
+    ));
 
     Ok(Daemon {
         addr,
@@ -1501,6 +1511,7 @@ pub async fn boot(config: &Config, state_dir: PathBuf) -> Result<Daemon> {
         store_pools,
         shutdown,
         joined,
+        listener_failure: listener_failure_rx,
         federation_worker,
         drain_loop,
         bind_loop,
@@ -1529,6 +1540,53 @@ pub fn history_roots() -> session_history::Roots {
     }
 }
 
+async fn supervise_listener_tasks(
+    mut listeners: tokio::task::JoinSet<String>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    failure: tokio::sync::watch::Sender<Option<String>>,
+) -> std::result::Result<(), String> {
+    let mut failure_reason = None;
+    loop {
+        if *shutdown.borrow() {
+            break;
+        }
+        tokio::select! {
+            biased;
+            changed = shutdown.changed() => {
+                if changed.is_err() {
+                    failure_reason = Some("HTTP listener shutdown signal closed".to_string());
+                    break;
+                }
+            }
+            completed = listeners.join_next() => {
+                let reason = match completed {
+                    Some(Ok(address)) => format!("HTTP listener {address} ended before shutdown"),
+                    Some(Err(error)) => format!("HTTP listener task failed before shutdown: {error}"),
+                    None => "all HTTP listener tasks ended before shutdown".to_string(),
+                };
+                eprintln!("pij-rs: {reason}; stopping daemon");
+                failure.send_replace(Some(reason.clone()));
+                failure_reason = Some(reason);
+                break;
+            }
+        }
+    }
+    if failure_reason.is_some() && !*shutdown.borrow() {
+        let _ = shutdown.wait_for(|stopping| *stopping).await;
+    }
+    while let Some(completed) = listeners.join_next().await {
+        if let Err(error) = completed {
+            let reason = format!("HTTP listener task failed during shutdown: {error}");
+            eprintln!("pij-rs: {reason}");
+            if failure_reason.is_none() {
+                failure.send_replace(Some(reason.clone()));
+                failure_reason = Some(reason);
+            }
+        }
+    }
+    failure_reason.map_or(Ok(()), Err)
+}
+
 /// Where every readable harness keeps its sessions on this machine: the one
 /// definition `pij state` (the session-status port) and `pij fleet-report` share.
 pub fn session_roots() -> pij_unisphere::SessionRoots {
@@ -1549,3 +1607,44 @@ pub fn session_roots() -> pij_unisphere::SessionRoots {
 
 #[cfg(test)]
 mod store_shutdown_tests;
+
+#[cfg(test)]
+mod listener_supervision_tests {
+    use std::time::Duration;
+
+    use tokio::task::JoinSet;
+    use tokio::time::timeout;
+
+    use super::supervise_listener_tasks;
+
+    #[tokio::test]
+    async fn an_ended_listener_notifies_the_daemon_and_fails_the_supervisor() {
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let (failure, mut observed) = tokio::sync::watch::channel(None);
+        let mut listeners = JoinSet::new();
+        listeners.spawn(async { "test listener".to_string() });
+        let supervisor = tokio::spawn(supervise_listener_tasks(listeners, shutdown, failure));
+
+        let reason = timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(reason) = observed.borrow().clone() {
+                    break reason;
+                }
+                observed
+                    .changed()
+                    .await
+                    .expect("failure sender remains live");
+            }
+        })
+        .await
+        .expect("listener failure notification");
+        assert!(reason.contains("test listener ended before shutdown"));
+
+        let _ = stop.send(true);
+        let result = timeout(Duration::from_secs(2), supervisor)
+            .await
+            .expect("supervisor exits after shutdown")
+            .expect("supervisor task");
+        assert_eq!(result, Err(reason));
+    }
+}

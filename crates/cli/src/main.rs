@@ -3585,7 +3585,7 @@ async fn run_daemon(
         config.peers = pairing.peers;
     }
     match pij_daemon::boot(&config, state_dir).await {
-        Ok(daemon) => {
+        Ok(mut daemon) => {
             // The Codex status line and auto-seat hook (docs/how/codex-statusline.md),
             // off the boot path: drift may start `codex app-server` once.
             let codex_hook_dir = hook_dir.clone();
@@ -3765,20 +3765,28 @@ async fn run_daemon(
                     daemon.addr
                 ),
             }
-            match (interrupt, terminate) {
+            let listener_failure = match (interrupt, terminate) {
                 (Ok(mut interrupt), Ok(mut terminate)) => {
                     tokio::select! {
-                        _ = interrupt.recv() => {}
-                        _ = terminate.recv() => {}
+                        _ = interrupt.recv() => None,
+                        _ = terminate.recv() => None,
+                        failure = daemon.wait_for_listener_failure() => failure,
                     }
                 }
                 (Ok(mut interrupt), Err(error)) => {
                     eprintln!("pij-rs: could not install the terminate handler: {error}");
-                    interrupt.recv().await;
+                    tokio::select! {
+                        _ = interrupt.recv() => None,
+                        failure = daemon.wait_for_listener_failure() => failure,
+                    }
                 }
                 (Err(error), _) => {
                     eprintln!("pij-rs: could not install the interrupt handler: {error}");
+                    None
                 }
+            };
+            if let Some(reason) = listener_failure {
+                eprintln!("pij-rs: {reason}; daemon shutdown will fail");
             }
             println!("pij-rs daemon: shutting down");
             let stopping = std::time::Instant::now();
