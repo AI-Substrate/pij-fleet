@@ -27,6 +27,8 @@ use crate::events::EventBus;
 use crate::http::cold_wake::PRIME_REASON;
 use crate::lifecycle::RepeatedFailureLog;
 
+mod plugins;
+
 const TAIL_BYTES: u64 = 64 * 1024;
 const TAIL_CHARS: usize = 1200;
 /// The longest title `create` accepts, in UTF-16 units; fencing caps it in chars.
@@ -353,6 +355,7 @@ pub struct BackgroundService {
     /// Terminal jobs waiting for a gone owner, and when each may next look
     /// (F139): until then the tick's pending query leaves them out.
     owner_rechecks: std::sync::Mutex<HashMap<String, u64>>,
+    watch_checks: std::sync::Mutex<HashMap<String, u64>>,
     #[cfg(test)]
     failpoints: std::sync::Mutex<std::collections::HashSet<&'static str>>,
 }
@@ -398,6 +401,7 @@ impl BackgroundService {
             children: Mutex::new(HashMap::new()),
             events: Mutex::new(()),
             owner_rechecks: std::sync::Mutex::new(HashMap::new()),
+            watch_checks: std::sync::Mutex::new(HashMap::new()),
             #[cfg(test)]
             failpoints: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
@@ -414,6 +418,18 @@ impl BackgroundService {
         title: &str,
         command: &str,
         options: CreateOptions,
+    ) -> Result<BackgroundJob> {
+        self.create_inner(owner, title, command, options, None)
+            .await
+    }
+
+    async fn create_inner(
+        &self,
+        owner: &SeatDescriptor,
+        title: &str,
+        command: &str,
+        options: CreateOptions,
+        watch: Option<&crate::http::plugins::Watch>,
     ) -> Result<BackgroundJob> {
         let title = title.trim();
         let command = command.trim();
@@ -461,7 +477,8 @@ impl BackgroundService {
         let mut random = [0_u8; 16];
         getrandom::fill(&mut random).map_err(|error| fault(format!("job id: {error}")))?;
         let started_at = now_ms()?;
-        let job_id = format!("bg-{started_at}-{:032x}", u128::from_be_bytes(random));
+        let prefix = if watch.is_some() { "watch" } else { "bg" };
+        let job_id = format!("{prefix}-{started_at}-{:032x}", u128::from_be_bytes(random));
         let out_path = self.out_dir.join(format!("{job_id}.log"));
         let mut job = BackgroundJob {
             job_id: job_id.clone(),
@@ -525,8 +542,12 @@ impl BackgroundService {
         let stderr = log.try_clone().map_err(io_error)?;
         pij_core::spawns::record("sh.background-job");
         let mut runner = Command::new("/bin/sh");
+        if let Some(watch) = watch {
+            watch.prepare(&mut runner, &job).map_err(io_error)?;
+        } else {
+            runner.args(["-c", RUNNER]);
+        }
         runner
-            .args(["-c", RUNNER])
             .current_dir(&cwd)
             .env("PIJ_SESSION_ID", owner.id.as_str())
             .env("PIJ_RS_ADDR", &self.daemon_addr)
@@ -549,6 +570,12 @@ impl BackgroundService {
         }
         if let Some(token) = &token {
             runner.env("PIJ_BG_TOKEN", token);
+        }
+        if watch.is_some() {
+            runner
+                .env_remove("PIJ_SESSION_ID")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
         }
         let mut child = runner.spawn().map_err(io_error)?;
         let pid = child.id();
@@ -824,6 +851,11 @@ impl BackgroundService {
                 }
             };
             for job in pending {
+                if job.job_id.starts_with("watch-")
+                    && let Err(error) = self.check_watch(&job, now).await
+                {
+                    fail(&job.job_id, error);
+                }
                 // Completion first: a runner that already exited on its own (a
                 // late tick, a daemon restart) keeps its own result. The deadline
                 // applies only to a runner that is still alive now.
@@ -893,6 +925,9 @@ impl BackgroundService {
         let job = self.lookup(&job.job_id).await?;
         if job.state != BackgroundState::Running {
             return Ok(());
+        }
+        if job.job_id.starts_with("watch-") {
+            return self.pump_watch(&job).await;
         }
         let now = now_ms()?;
         if job
@@ -1449,6 +1484,9 @@ impl BackgroundService {
         } else {
             None
         };
+        if job.job_id.starts_with("watch-") {
+            return self.finish_watch(job).await;
+        }
         let msg_id = format!("pij-bg:{}:finished", job.job_id);
         let kind = match job.state {
             BackgroundState::Done => "bg.finished",

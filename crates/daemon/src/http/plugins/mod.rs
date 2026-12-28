@@ -2,6 +2,8 @@
 mod config;
 mod custom;
 mod health;
+mod watch;
+pub(crate) use watch::{Watch, watch_approved};
 #[cfg(test)]
 mod tests;
 
@@ -91,7 +93,7 @@ async fn schedule(services: &Services, seat: &SeatId) -> Result<(), Refusal> {
                 .plugin_status(&project, &name, Some(now))
                 .await
                 .map_err(error)?;
-            if !plugin.due(&counted, now) {
+            if !plugin.due(&counted, now) && plugin.watch.is_none() {
                 continue;
             }
             let Ok(guard) = lock.try_lock_owned() else {
@@ -103,13 +105,19 @@ async fn schedule(services: &Services, seat: &SeatId) -> Result<(), Refusal> {
                 .plugin_status(&project, &name, None)
                 .await
                 .map_err(error)?;
-            if !plugin.due(&status, now) {
-                continue;
-            }
             let (services, repo, project) = (services.clone(), repo.clone(), project.clone());
             tokio::spawn(async move {
                 let _guard = guard;
-                let report = execute(&services.plugins, &repo, &name, &plugin, &status).await;
+                let watch = if plugin.watch.is_some() {
+                    watch::start(&services, &project, &repo, &name, &plugin, &status).await
+                } else {
+                    Ok(())
+                };
+                let report = match watch {
+                    Err(e) => Err(e),
+                    Ok(()) if !plugin.due(&status, now) => return,
+                    Ok(()) => execute(&services.plugins, &repo, &name, &plugin, &status).await,
+                };
                 let (body, warning) = match report {
                     Ok(body) => (body, false),
                     Err(e) => (format!("{name}: {}", e.message), true),
@@ -127,18 +135,6 @@ async fn schedule(services: &Services, seat: &SeatId) -> Result<(), Refusal> {
     Ok(())
 }
 
-async fn script(repo: &Path, plugin: &Plugin) -> Result<Script, Refusal> {
-    let args = plugin
-        .command
-        .clone()
-        .ok_or_else(|| error("missing command"))?;
-    let repo = repo.to_owned();
-    spawn_blocking(move || Script::load(&repo, &args))
-        .await
-        .map_err(error)?
-        .map_err(|_| error("expected a readable script with a shebang inside the checkout"))
-}
-
 async fn execute(
     plugins: &Plugins,
     repo: &Path,
@@ -152,12 +148,11 @@ async fn execute(
             .await
             .map_err(error);
     }
-    let script = script(repo, p).await?;
-    if status.approval.as_ref() != Some(&script.digest) {
-        return Err(error(format!(
-            "not approved; review the script then run `pij fyi-plugins approve {name}`"
-        )));
+    let approved = watch::scripts(repo, p).await?;
+    if status.approval.as_ref() != Some(&approved.digest) {
+        return Err(watch::unapproved(name));
     }
+    let script = approved.command.ok_or_else(|| error("no report command"))?;
     let text = script
         .run(&plugins.state, repo, Duration::from_secs(5), status)
         .await
@@ -182,8 +177,8 @@ pub(super) async fn handle(
 async fn command(state: &AppState, request: GovernanceRequest) -> Result<Value, Refusal> {
     let call = claims::Arguments::parse(
         request.argv.get(1..).unwrap_or_default(),
-        &["project"],
-        "pij fyi-plugins [list|run NAME|approve NAME] [--project SLUG]",
+        &["project", "text"],
+        "pij fyi-plugins [list|run NAME|approve NAME|fire NAME [--text TEXT]] [--project SLUG]",
     )?;
     let (project, _) = project_and_repo(state, &request.caller, call.get("project")).await?;
     let services = &state.services;
@@ -221,7 +216,8 @@ async fn command(state: &AppState, request: GovernanceRequest) -> Result<Value, 
                     Some("") => "silent",
                     Some(text) => text,
                 };
-                let settings = json!({"enabled":p.enabled,"every_turns":p.every_turns,"every":p.every,"largest":p.largest,"command":p.command});
+
+                let settings = json!({"enabled":p.enabled,"every_turns":p.every_turns,"every":p.every,"largest":p.largest,"command":p.command,"watch":p.watch,"on_event":p.on_event});
                 let summary = p
                     .sources
                     .iter()
@@ -241,22 +237,51 @@ async fn command(state: &AppState, request: GovernanceRequest) -> Result<Value, 
             }
             Ok(json!({"plugins":rows,"text":lines.join("\n")}))
         }
-        [action @ ("approve" | "run"), name] => {
+        [action @ ("approve" | "run" | "fire"), name] => {
             let p = config
                 .plugin
                 .get(*name)
                 .ok_or_else(|| error("unknown plugin"))?;
+            if *action == "fire" && p.on_event != Some(true) {
+                return Err(error("set on_event = true to allow named events"));
+            }
+            if let Some(text) = call.flags.get("text") {
+                if *action != "fire"
+                    || text.trim().is_empty()
+                    || text.len() > crate::background::EMIT_TEXT_MAX
+                {
+                    return Err(error("fire --text needs non-empty text up to 16 KiB"));
+                }
+                if p.enabled != Some(true) {
+                    return Err(error("plugin disabled"));
+                }
+                // A text event runs no code. It must not be refused simply
+                // because a scheduled snapshot is in flight.
+                services
+                    .background
+                    .fire_plugin(&project, name, text.clone())
+                    .await
+                    .map_err(error)?;
+                return Ok(json!({"text":format!("held {name} for the project prime")}));
+            }
             let _guard = services
                 .plugins
                 .lock(&project, name)
                 .try_lock_owned()
                 .map_err(|_| error("plugin busy"))?;
             if *action == "approve" {
-                let script = script(&repo, p).await?;
+                let script = watch::scripts(&repo, p).await?;
                 store
                     .approve_plugin(&project, name, &script.digest, now)
                     .await
                     .map_err(error)?;
+                if p.enabled == Some(true) && p.watch.is_some() {
+                    let status = store
+                        .plugin_status(&project, name, None)
+                        .await
+                        .map_err(error)?;
+                    watch::start(services, &project, &repo, name, p, &status).await?;
+                }
                 return Ok(json!({"text":format!("approved {name} {}",script.digest)}));
             }
             if p.enabled != Some(true) {
@@ -266,10 +291,22 @@ async fn command(state: &AppState, request: GovernanceRequest) -> Result<Value, 
                 .plugin_status(&project, name, None)
                 .await
                 .map_err(error)?;
+            if *action == "fire" {
+                let text = execute(&services.plugins, &repo, name, p, &status).await?;
+                if text.is_empty() {
+                    return Ok(json!({"text":""}));
+                }
+                services
+                    .background
+                    .fire_plugin(&project, name, text)
+                    .await
+                    .map_err(error)?;
+                return Ok(json!({"text":format!("held {name} for the project prime")}));
+            }
             Ok(json!({"text":execute(&services.plugins,&repo,name,p,&status).await?}))
         }
         _ => Err(error(
-            "usage: pij fyi-plugins [list|run NAME|approve NAME] [--project SLUG]",
+            "usage: pij fyi-plugins [list|run NAME|approve NAME|fire NAME [--text TEXT]] [--project SLUG]",
         )),
     }
 }

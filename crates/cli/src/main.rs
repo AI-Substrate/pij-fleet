@@ -1650,7 +1650,7 @@ async fn run(cli: Cli) -> ExitCode {
         && pij_core::directory::wants_help(args)
     {
         println!(
-            "pij fyi-plugins [list|run NAME|approve NAME] [--project SLUG]\nRead `pij docs get fyi-plugins` before approving a script on this machine."
+            "pij fyi-plugins [list|run NAME|approve NAME|fire NAME [--text TEXT]] [--project SLUG]\nRead `pij docs get fyi-plugins` before approving a script on this machine."
         );
         return ExitCode::SUCCESS;
     }

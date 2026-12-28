@@ -52,7 +52,7 @@ const RESERVED_KINDS: [&str; 1] = ["release"];
 #[derive(Debug, Default)]
 pub(super) struct Arguments {
     pub(super) positions: Vec<String>,
-    flags: std::collections::BTreeMap<String, String>,
+    pub(super) flags: std::collections::BTreeMap<String, String>,
     open: bool,
 }
 

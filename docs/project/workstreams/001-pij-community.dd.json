@@ -263,6 +263,16 @@
 					"needs": ["role:coder", "role:reviewer"],
 					"done_when": "The private HTTP fixture proves turn and elapsed cadence, restart, approval, replacement and delivery history.",
 					"plan": "docs/plans/259-pij-fyi-plugins"
+				},
+				{
+					"id": "s19",
+					"title": "pij-fyi-plugins: event sources",
+					"state": "complete",
+					"delivers": ["../prds/001-pij-community.dd.json#requirements/req-33"],
+					"depends_on": ["#steps/s18"],
+					"needs": ["role:coder", "role:reviewer"],
+					"done_when": "Hook fires and approved bg watches merge with the pending snapshot across handover and restart.",
+					"plan": "docs/plans/260-pij-fyi-plugins-events"
 				}
 			]
 		},
