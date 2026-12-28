@@ -1,0 +1,11 @@
+{
+  "dd":{"schema":"builder/backpressure"},
+  "sections":[
+    {"name":"meta","value":{"title":"Event source proof","plan":"../plan.dd.json#meta","certainty":"Partial"}},
+    {"name":"rows","value":[
+      {"id":"bp-0001","criterion":"AC1","phase":"ph-0001","mode":"EXTEND","tier":"computational","proof":"Real private daemon and CLI: bg emit, restart, prime handover, shell hook and approval lapse. Burst: 5000 events across 20 batches and snapshots, one claim.","state":"unchecked","probe":"just rust-check"},
+      {"id":"bp-0002","criterion":"AC2","phase":"ph-0001","mode":"EXTEND","tier":"computational","proof":"No new timer, no watchers by default, 0 idle launches/s. One gated sh.background-job launch per approved watcher, exec replaces the shell. Existing 100 ms bg tick per active job checks pending events, re-adopted process identity and at most every 5 s config and approvals, in process. No per-seat launches. One CLI per user-script emit or fire; a fire without text also runs the plugin. Stopping uses bg identity checks and group signalling. Shared host samples in plan 259; deployment measurement belongs after merge.","state":"unchecked","probe":"just spawn-rate --seconds 20"}
+    ]},
+    {"name":"sensors","value":[{"id":"sn-0001","name":"done gate","command":"harness checks","dimension":"correctness"}]}
+  ]
+}

@@ -3,8 +3,93 @@ use pij_core::error::Result;
 use pij_core::model::SeatId;
 use sqlx::Row;
 
+use crate::background::SqliteBackground;
 use crate::migrate::{begin_write, owned_write, require_current_schema};
 use crate::orchestration::{SqliteOrchestration, adapter_error};
+
+/// A bounded event accumulator, prepared outside the SQLite write lock.
+pub struct PluginBatch {
+    /// Project slug.
+    pub project: String,
+    /// Config key.
+    pub name: String,
+    /// Previously unread FYI, if any. A concurrent claim forces a fresh merge.
+    pub previous: Option<String>,
+    /// Stable id for this unread slot.
+    pub id: String,
+    /// Short message to append to any current snapshot.
+    pub digest: String,
+    /// Full bounded tail and cumulative count as JSON.
+    pub events: String,
+    /// Time of publication.
+    pub now: i64,
+    /// A watch's open batch, settled with the hold. Direct fires have none.
+    pub source: Option<(String, i64)>,
+}
+
+impl SqliteBackground {
+    /// Resolve approvals and main checkout from the same database as the job.
+    pub fn plugin_store(&self) -> SqliteOrchestration {
+        SqliteOrchestration::new(self.pool.clone())
+    }
+
+    /// One active watcher per project/plugin, including across service restarts.
+    pub async fn plugin_watch(&self, owner: &str) -> Result<Option<String>> {
+        require_current_schema(&self.pool).await?;
+        sqlx::query_scalar("SELECT job_id FROM background_jobs WHERE owner=? AND job_id GLOB 'watch-*' AND state IN ('queued','running')")
+            .bind(owner).fetch_optional(&self.pool).await.map_err(adapter_error)
+    }
+
+    /// The unread slot and its event accumulator, not historical deliveries.
+    pub async fn plugin_tail(
+        &self,
+        project: &str,
+        name: &str,
+    ) -> Result<Option<(String, Option<String>)>> {
+        require_current_schema(&self.pool).await?;
+        sqlx::query_as("SELECT id,plugin_events FROM fyis WHERE plugin_project=? AND plugin_name=? AND state='pending'")
+            .bind(project).bind(name).fetch_optional(&self.pool).await.map_err(adapter_error)
+    }
+
+    /// The background service serialises events. A typed claim or scheduled
+    /// hold can still race the file write: return false to rebuild in that case.
+    pub async fn hold_plugin_batch(&self, b: PluginBatch) -> Result<bool> {
+        require_current_schema(&self.pool).await?;
+        let pool = self.pool.clone();
+        owned_write(async move {
+            let mut tx=begin_write(&pool).await?;
+            let current:Option<String>=sqlx::query_scalar("SELECT id FROM fyis WHERE plugin_project=? AND plugin_name=? AND state='pending'")
+                .bind(&b.project).bind(&b.name).fetch_optional(&mut *tx).await.map_err(adapter_error)?;
+            if current!=b.previous {
+                tx.rollback().await.map_err(adapter_error)?;
+                return Ok(false)
+            }
+            if let Some((job,batch))=&b.source{
+                let changed=sqlx::query("UPDATE bg_events SET state='held' WHERE job_id=? AND batch_no=? AND state='pending'")
+                    .bind(job).bind(batch).execute(&mut *tx).await.map_err(adapter_error)?.rows_affected();
+                if changed==0 {
+                    tx.rollback().await.map_err(adapter_error)?;
+                    return Ok(true)
+                }
+                sqlx::query("UPDATE background_jobs SET last_wake_at=?,open_dropped=0 WHERE job_id=? AND batches=?")
+                    .bind(b.now).bind(job).bind(batch).execute(&mut *tx).await.map_err(adapter_error)?;
+            }
+            sqlx::query("INSERT INTO fyi_plugins(project,name,since_ms,result) VALUES(?,?,?,?)
+                         ON CONFLICT(project,name) DO UPDATE SET result=excluded.result")
+                .bind(&b.project).bind(&b.name).bind(b.now).bind(&b.digest)
+                .execute(&mut *tx).await.map_err(adapter_error)?;
+            sqlx::query("INSERT INTO fyis(id,recipient,sender,body,held_at_ms,state,plugin_project,plugin_name,plugin_events,plugin_digest)
+                SELECT ?1,coalesce(prime_id,''),'pij-fyi-plugins',?2,?3,'pending',slug,?4,?5,?2 FROM projects WHERE slug=?6
+                ON CONFLICT(plugin_project,plugin_name) WHERE state='pending' AND plugin_name IS NOT NULL
+                DO UPDATE SET body=coalesce(plugin_snapshot||char(10),'')||excluded.plugin_digest,
+                    plugin_digest=excluded.plugin_digest,plugin_events=excluded.plugin_events,held_at_ms=excluded.held_at_ms")
+                .bind(&b.id).bind(&b.digest).bind(b.now).bind(&b.name).bind(&b.events).bind(&b.project)
+                .execute(&mut *tx).await.map_err(adapter_error)?;
+            tx.commit().await.map_err(adapter_error)?;
+            Ok(true)
+        }).await
+    }
+}
 
 /// Durable schedule, shared by successive primes.
 #[derive(Debug, Default, Clone)]
@@ -133,11 +218,12 @@ impl SqliteOrchestration {
                 return tx.commit().await.map_err(adapter_error);
             }
             if !warning || previous.as_ref()!=Some(&body) {
-                sqlx::query("INSERT INTO fyis(id,recipient,sender,body,held_at_ms,state,plugin_project,plugin_name)
-                    SELECT 'plugin-'||hex(randomblob(16)),prime_id,'pij-fyi-plugins',?,?,'pending',slug,?
-                    FROM projects JOIN seats ON seats.id=prime_id WHERE slug=? AND tombstoned_at IS NULL AND state!='dead'
+                sqlx::query("INSERT INTO fyis(id,recipient,sender,body,held_at_ms,state,plugin_project,plugin_name,plugin_snapshot)
+                    SELECT 'plugin-'||hex(randomblob(16)),prime_id,'pij-fyi-plugins',?1,?2,'pending',slug,?3,?1
+                    FROM projects JOIN seats ON seats.id=prime_id WHERE slug=?4 AND tombstoned_at IS NULL AND state!='dead'
                     ON CONFLICT(plugin_project,plugin_name) WHERE state='pending' AND plugin_name IS NOT NULL
-                    DO UPDATE SET body=excluded.body,held_at_ms=excluded.held_at_ms,recipient=excluded.recipient")
+                    DO UPDATE SET body=excluded.body||coalesce(char(10)||plugin_digest,''),
+                    plugin_snapshot=excluded.body,held_at_ms=excluded.held_at_ms,recipient=excluded.recipient")
                     .bind(&body).bind(now).bind(&name).bind(&project).execute(&mut *tx).await.map_err(adapter_error)?;
             }
             tx.commit().await.map_err(adapter_error)

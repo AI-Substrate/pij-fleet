@@ -14,6 +14,8 @@ pub struct Plugin {
     pub every: Option<String>,
     pub largest: Option<usize>,
     pub command: Option<Vec<String>>,
+    pub watch: Option<Vec<String>>,
+    pub on_event: Option<bool>,
     #[serde(skip)]
     pub sources: BTreeMap<&'static str, &'static str>,
 }
@@ -66,6 +68,8 @@ impl Plugin {
         key!(every);
         key!(largest);
         key!(command);
+        key!(watch);
+        key!(on_event);
     }
 }
 
@@ -107,6 +111,9 @@ impl Config {
                         && p.command.as_ref().is_none_or(|args| {
                             name != HEALTH && args.first().is_some_and(|s| s.starts_with("./"))
                         })
+                        && p.watch
+                            .as_ref()
+                            .is_none_or(|args| args.first().is_some_and(|s| s.starts_with("./")))
                 })
             {
                 for (name, p) in layer.plugin {

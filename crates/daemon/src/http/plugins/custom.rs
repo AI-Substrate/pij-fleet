@@ -27,8 +27,8 @@ pub(super) fn read_file(path: &Path) -> io::Result<Vec<u8>> {
 
 pub(super) struct Script {
     pub digest: String,
-    bytes: Vec<u8>,
-    args: Vec<String>,
+    pub(super) bytes: Vec<u8>,
+    pub(super) args: Vec<String>,
 }
 
 impl Script {
