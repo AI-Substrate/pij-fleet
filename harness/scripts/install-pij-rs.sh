@@ -51,12 +51,32 @@ for part in .local share pij bin; do
         exit 1
     fi
 done
-if [ ! -f "$dir/pij-rs" ] || ! cmp -s "$artifact" "$dir/pij-rs"; then
+platform=$(uname -s)
+if [ "$platform" = Darwin ] || [ ! -f "$dir/pij-rs" ] || ! cmp -s "$artifact" "$dir/pij-rs"; then
     tmp=$(mktemp "$dir/.pij-rs.XXXXXX")
     trap 'rm -f "$tmp"' EXIT
     cp "$artifact" "$tmp"
     chmod 755 "$tmp"
-    mv -f "$tmp" "$dir/pij-rs"
+    if [ "$platform" = Darwin ]; then
+        identity=${PIJ_CODESIGN_IDENTITY-}
+        config="${XDG_CONFIG_HOME:-$HOME/.config}/pij/codesign-identity"
+        if [ -z "$identity" ] && [ -f "$config" ]; then
+            identity=$(cat "$config")
+        fi
+        if [ -z "$identity" ]; then
+            echo "install-pij-rs: WARNING: no PIJ_CODESIGN_IDENTITY or $config; using ad-hoc signing. Firewall permission may go stale on rebuild; see docs/how/build.md." >&2
+            identity=-
+        fi
+        codesign --force --options runtime --timestamp=none \
+            --identifier dev.pij.pij-rs --sign "$identity" "$tmp" >&2
+        codesign --verify --strict --verbose=2 "$tmp" >&2
+        codesign --display --requirements - "$tmp" >&2
+    fi
+    if [ ! -f "$dir/pij-rs" ] || ! cmp -s "$tmp" "$dir/pij-rs"; then
+        mv -f "$tmp" "$dir/pij-rs"
+    else
+        rm -f "$tmp"
+    fi
     trap - EXIT
 fi
 if [ $# -eq 2 ]; then

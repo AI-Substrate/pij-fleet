@@ -41,8 +41,9 @@ just bounce-rs        # start the daemon
    name and renamed into place) and link `pij-rs` in `$(npm prefix -g)/bin`,
    next to the `pij` shim, to that copy. Nothing on PATH points into `target/`,
    so deleting or cleaning it never takes the CLI down (F187); `just doctor`
-   flags any pij binary on PATH that does. An unchanged build leaves the copy
-   as it is. The directories it creates are private (0700), and it refuses one
+   flags any pij binary on PATH that does. An identical installed copy is left
+   in place. On macOS the temporary copy is signed and verified before the
+   atomic replacement (see below). The directories it creates are private (0700), and it refuses one
    that someone else can write to. `just bounce-rs` and
    `pij-rs daemon bounce` install the same way and launch the copy.
 3. **`just omp-install`** — install OMP from the governed registry when absent,
@@ -53,6 +54,59 @@ just bounce-rs        # start the daemon
    `pij` CLI shim, machine-wide.
 5. **`just doctor`** — read-only verification of every surface above, plus the
    optional Copilot native check.
+
+## One-time macOS signing setup
+
+Use an **Apple Development certificate on each Mac**, created in Xcode >
+Settings > Accounts > Manage Certificates. Keep its private key in that Mac's
+login keychain; do not copy it between machines or commit it. An IT-approved
+self-signed code-signing certificate is a fallback when Apple Development is
+unavailable; arrange trust with IT, not a repository script.
+
+List available identities, then save the chosen certificate's name or SHA-1
+fingerprint in a machine-local, one-line file:
+
+```bash
+security find-identity -v -p codesigning
+mkdir -p ~/.config/pij
+chmod 700 ~/.config/pij
+printf '%s\n' '<chosen identity name or fingerprint>' > ~/.config/pij/codesign-identity
+chmod 600 ~/.config/pij/codesign-identity
+```
+
+The installer reads `${XDG_CONFIG_HOME:-$HOME/.config}/pij/codesign-identity`.
+`PIJ_CODESIGN_IDENTITY` overrides it for one invocation. Neither the identity
+nor a certificate/private key belongs in this repository (C21); the file
+also works when a bounce does not inherit your interactive shell environment.
+An unset identity warns and falls back to **ad-hoc**, which does not preserve
+a firewall allowance reliably across rebuilds. A configured signer that fails
+(missing/expired certificate, locked keychain, denied key access) or a failed
+signature verification **aborts before replacing the installed binary**.
+
+Every macOS install path (`just rs-install`, `just bounce-rs`, and
+`pij-rs daemon bounce`) signs the private temporary copy with identifier
+`dev.pij.pij-rs`, hardened runtime, no entitlements, and no timestamp request.
+It strictly verifies the signature and prints the designated requirement
+before the atomic rename. The input build artifact is never modified.
+Linux skips signing, including CI. Reinstalls re-evaluate the signing
+configuration; a newly generated signature can change the installed bytes
+even when the executable's source has not changed.
+
+After an **operator-approved** install, verify:
+
+```bash
+codesign --verify --strict --verbose=2 ~/.local/share/pij/bin/pij-rs
+codesign --display --verbose=4 --requirements - ~/.local/share/pij/bin/pij-rs
+pij-rs doctor firewall
+```
+
+Check `Identifier=dev.pij.pij-rs`, `runtime`, the intended signer, and the
+designated requirement. In System Settings > Network > Firewall > Options,
+allow incoming connections for the installed copy. Refresh an old entry by
+removing and re-adding it **once after changing signing identity**. MDM may
+lock the UI or prevent `socketfilterfw` CLI changes; ask IT rather than
+disabling managed protection. See [firewall troubleshooting](pij-federation.md#macos-firewall-preflight-and-troubleshooting)
+for the probe, the stale-entry log signature, and its limits.
 
 ## The recipe surface
 
