@@ -162,6 +162,9 @@ async fn execute(
         .run(&plugins.state, repo, Duration::from_secs(5), status)
         .await
         .map_err(error)?;
+    if text.is_empty() {
+        return Ok(text);
+    }
     Ok(format!("{name}: {text}"))
 }
 
@@ -213,7 +216,11 @@ async fn command(state: &AppState, request: GovernanceRequest) -> Result<Value, 
                     .every_turns
                     .filter(|n| *n > 0)
                     .map(|n| (n - status.turns).max(0));
-                let last = status.result.as_deref().unwrap_or("never");
+                let last = match status.result.as_deref() {
+                    None => "never",
+                    Some("") => "silent",
+                    Some(text) => text,
+                };
                 let settings = json!({"enabled":p.enabled,"every_turns":p.every_turns,"every":p.every,"largest":p.largest,"command":p.command});
                 let summary = p
                     .sources

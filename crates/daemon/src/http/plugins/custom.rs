@@ -56,7 +56,8 @@ impl Script {
     fn snapshot(state: &Path, bytes: &[u8], mode: u32) -> io::Result<Snapshot> {
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(|_| io::ErrorKind::Other)?;
-        let path = state.join(format!("plugin-{:032x}", u128::from_ne_bytes(nonce)));
+        let path =
+            std::path::absolute(state)?.join(format!("plugin-{:032x}", u128::from_ne_bytes(nonce)));
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -89,47 +90,57 @@ impl Script {
         } else {
             "none"
         };
-        pij_core::spawns::record("script.fyi-plugin");
-        let mut child = tokio::process::Command::new(&snapshot.0)
-            .args(&self.args)
-            .env("PIJ_FYI_PREVIOUS", state)
-            .env(
-                "PIJ_FYI_LAST_DELIVERED_MS",
-                status
-                    .delivered_ms
-                    .map(|n| n.to_string())
-                    .unwrap_or_default(),
-            )
-            .env(
-                "PIJ_FYI_LAST_DELIVERED_FILE",
-                previous
-                    .as_ref()
-                    .map(|s| s.0.as_path())
-                    .unwrap_or(Path::new("")),
-            )
-            .current_dir(repo)
-            .process_group(0)
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|_| "launch failed")?;
+        let mut child = pij_core::program::launch(&snapshot.0, |program| {
+            pij_core::spawns::record("script.fyi-plugin");
+            tokio::process::Command::new(program)
+                .args(&self.args)
+                .env("PIJ_FYI_PREVIOUS", state)
+                .env(
+                    "PIJ_FYI_LAST_DELIVERED_MS",
+                    status
+                        .delivered_ms
+                        .map(|n| n.to_string())
+                        .unwrap_or_default(),
+                )
+                .env(
+                    "PIJ_FYI_LAST_DELIVERED_FILE",
+                    previous
+                        .as_ref()
+                        .map(|s| s.0.as_path())
+                        .unwrap_or(Path::new("")),
+                )
+                .current_dir(repo)
+                .process_group(0)
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+        })
+        .map_err(|_| "launch failed")?;
         let group = Pid::from_raw(child.id().ok_or("missing child")? as i32);
         let mut bytes = Vec::new();
+        let stdout = child.stdout.take().ok_or("no stdout")?;
         let result = tokio::time::timeout(limit, async {
-            child
-                .stdout
-                .take()
-                .ok_or("no stdout")?
-                .take(4097)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|_| "read failed")?;
-            if bytes.len() > 4096 {
-                return Err("output exceeds 4096 bytes");
-            }
-            let status = child.wait().await.map_err(|_| "wait failed")?;
+            // Descendants may inherit the pipe. Observe the leader separately
+            // so a successful exit never waits on their stdout or leaves them running.
+            let read = async {
+                stdout
+                    .take(4097)
+                    .read_to_end(&mut bytes)
+                    .await
+                    .map_err(|_| "read failed")?;
+                if bytes.len() > 4096 {
+                    return Err("output exceeds 4096 bytes");
+                }
+                Ok(())
+            };
+            let reap = async {
+                let status = child.wait().await.map_err(|_| "wait failed")?;
+                let _ = killpg(group, Signal::SIGKILL);
+                Ok(status)
+            };
+            let (_, status) = tokio::try_join!(read, reap)?;
             if !status.success() {
                 return Err("command failed");
             }
@@ -137,7 +148,7 @@ impl Script {
                 .map_err(|_| "invalid UTF-8")?
                 .trim();
             if text.is_empty() {
-                return Err("empty output");
+                return Ok(String::new());
             }
             Ok(pij_core::render::caller_text(text))
         })

@@ -13,6 +13,11 @@ prime's delivery history. Each command gets:
 | `PIJ_FYI_LAST_DELIVERED_MS` | Claim time, Unix milliseconds, or empty |
 | `PIJ_FYI_LAST_DELIVERED_FILE` | Private file containing the delivered text for this run, or empty |
 
+If there is nothing to report, exit successfully with empty stdout. That
+resets the scheduled interval without sending an FYI, reporting an error
+or replacing an unread report. A report command is not a way to start a
+service: its process group is stopped when the script exits or times out.
+
 ## Try it
 
 From a project checkout, or with `--project SLUG`:

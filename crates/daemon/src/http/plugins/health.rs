@@ -7,12 +7,8 @@ use std::process::Command;
 use pij_core::render;
 
 pub fn run(repo: &Path, largest: usize, _previous: &pij_store::plugins::Status) -> String {
-    let git = PathBuf::from(pij_core::program::resolve("git"));
-    if !git.is_absolute() {
-        return "repo-health: git unavailable".into();
-    }
     pij_core::spawns::record("git.fyi-repo-health");
-    let output = Command::new(git)
+    let output = Command::new("/usr/bin/git")
         .current_dir(repo)
         .env_clear()
         .args(["worktree", "list", "--porcelain", "-z"])

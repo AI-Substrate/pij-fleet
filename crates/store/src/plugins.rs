@@ -129,6 +129,9 @@ impl SqliteOrchestration {
                 result=excluded.result,warning=excluded.warning")
                 .bind(&project).bind(&name).bind(now).bind(&body).bind(warning.then_some(&body))
                 .bind(consumed).execute(&mut *tx).await.map_err(adapter_error)?;
+            if body.is_empty(){
+                return tx.commit().await.map_err(adapter_error);
+            }
             if !warning || previous.as_ref()!=Some(&body) {
                 sqlx::query("INSERT INTO fyis(id,recipient,sender,body,held_at_ms,state,plugin_project,plugin_name)
                     SELECT 'plugin-'||hex(randomblob(16)),prime_id,'pij-fyi-plugins',?,?,'pending',slug,?

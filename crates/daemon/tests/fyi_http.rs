@@ -175,6 +175,7 @@ async fn fyi_plugins_follow_real_turns_across_restart_and_compare_to_delivery_no
     std::fs::write(
         root.join("sample"),
         r#"#!/bin/sh
+test -f quiet && exit 0
 echo "$(cat value) $PIJ_FYI_PREVIOUS"
 if test -n "$PIJ_FYI_LAST_DELIVERED_MS"; then cat "$PIJ_FYI_LAST_DELIVERED_FILE"; fi
 "#,
@@ -235,6 +236,10 @@ if test -n "$PIJ_FYI_LAST_DELIVERED_MS"; then cat "$PIJ_FYI_LAST_DELIVERED_FILE"
             assert_eq!(plugin_claim(addr).await["count"], 1);
         }
     }
+    std::fs::write(root.join("quiet"), "").unwrap();
+    plugin_turn(addr).await;
+    wait_for_plugin(addr, "turns left: 1; last: silent").await;
+    std::fs::remove_file(root.join("quiet")).unwrap();
     assert_eq!(
         queue.flushable_fyi_count(&RECIPIENT.into()).await.unwrap(),
         0

@@ -37,6 +37,26 @@ fn first_trigger_wins_but_idle_never_fires() {
 }
 
 #[tokio::test]
+async fn silent_success_closes_the_group_even_when_a_child_holds_stdout() {
+    let root = fresh_dir("plugin-silent");
+    fs::write(root.join("silent"), "#!/bin/sh\n/bin/sleep 30 &\nexit 0\n").unwrap();
+    let script = Script::load(&root, &["./silent".into()]).unwrap();
+    assert_eq!(
+        script
+            .run(
+                &root,
+                &root,
+                scaled(Duration::from_secs(2)),
+                &Status::default()
+            )
+            .await
+            .unwrap(),
+        ""
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn command_and_script_are_bound_and_output_and_time_are_bounded() {
     let root = fresh_dir("plugin-approval");
     let path = root.join("report");
