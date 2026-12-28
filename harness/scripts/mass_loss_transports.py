@@ -104,7 +104,8 @@ class Outpost:
         name, separator, value = header.partition(":")
         if not separator or not name.strip() or not value.strip() or "\n" in header or "\r" in header:
             raise ValueError("invalid Outpost header")
-        key = f"fleet:{alert.incident}" + ("-outcome" if alert.stage == "outcome" else "")
+        key = f"fleet:{alert.incident}" + (
+            f"-{alert.stage}" if alert.stage in ("outcome", "recovery", "late") else "")
         if alert.stage == "test":
             key += f"-{alert.occurred_at_ms}"
         headers = {name.strip(): value.strip()}
@@ -119,7 +120,8 @@ class Outpost:
                 "http://127.0.0.1:8765/api/chat/agent-threads",
                 data=json.dumps({
                     "file": "/projects",
-                    "title": "TEST fleet watcher" if alert.stage == "test" else "Fleet loss",
+                    "title": {"test": "TEST fleet watcher", "recovery": "Fleet recovery",
+                              "late": "Fleet recovery"}.get(alert.stage, "Fleet loss"),
                     "text": alert.text(repeat=False),
                     "key": key + suffix,
                 }).encode(),

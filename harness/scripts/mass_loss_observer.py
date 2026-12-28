@@ -65,7 +65,8 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, si
     tmux_missing = False
     try:
         panes = runner(
-            [tmux, "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}"],
+            # tmux never keeps ':' in a session name, and turns tabs into '_' without a UTF-8 locale.
+            [tmux, "list-panes", "-a", "-F", "#{pane_id} #{pane_pid} #{session_name}:#{window_name}"],
             capture_output=True, text=True, timeout=10, check=True,
         )
     except (subprocess.CalledProcessError, RuntimeError) as error:
@@ -75,12 +76,20 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, si
         tmux_missing = True
         panes = None
     processes = _processes(ps.stdout)
-    roots = {}
+    roots, places = {}, {}
     for line in panes.stdout.splitlines() if panes else ():
-        pane, root = line.split()
-        if not pane.startswith("%") or pane in roots:
+        pane, root, *place = line.split(" ", 2)
+        if not pane.startswith("%"):
             raise ValueError("invalid pane snapshot")
+        # A window linked into two sessions lists its pane twice.
+        if pane in roots:
+            if roots[pane] != int(root):
+                raise ValueError("invalid pane snapshot")
+            continue
         roots[pane] = int(root)
+        if place:
+            session_name, _, window = place[0].partition(":")
+            places[pane] = (session_name or None, window or None)
     uri = database.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("BEGIN")
@@ -108,7 +117,9 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, si
     for project, seat in projects:
         if not isinstance(project, str) or not isinstance(seat, str):
             raise ValueError("invalid designation")
-        projects_by_seat.setdefault(seat, project)
+        # A prime of several projects is filed under Outpost, which is returned first.
+        if project == "outpost" or seat not in projects_by_seat:
+            projects_by_seat[seat] = project
     for seat, harness, pane, pid, started, session, model in seats:
         if not isinstance(seat, str) or not seat:
             raise ValueError("invalid seat")
@@ -131,7 +142,8 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, si
                 if not all((harness, session, model)):
                     unknown.add(seat)
                 else:
-                    leads[seat] = Lead(seat, projects_by_seat[seat], harness, session, model)
+                    leads[seat] = Lead(seat, projects_by_seat[seat], harness, session, model,
+                                       pid, started, *places.get(pane, (None, None)))
         elif pane is not None and (
             process is None or (prior_utc is not None and process[1] is not None and not present and root is None)
         ):

@@ -1,0 +1,369 @@
+"""Bring lost project leads back once, after a detected mass loss. Off unless armed.
+
+Never stops a process, never restarts tmux or the daemon, never starts a fresh conversation.
+Every outside effect goes through the injected surfaces, so tests use fakes only.
+"""
+
+import json
+
+from mass_loss_outbox import Alert
+
+SETTLE_MS = 120_000
+LIMIT_MS = 1_800_000
+GIVE_UP_MS = 1_800_000
+PROOF_MS = 900_000
+LATE_MS = 86_400_000
+SPACING_S = 2
+BIND_S = 90
+FIRST_PROJECT = "outpost"
+
+MESSAGE = (
+    "[fleet watcher] The fleet lost many seats at once (incident {incident}). Your seat was revived "
+    "with its own conversation and model; anything it was running is gone. Never use `pkill -f` or "
+    "any pattern kill: end only processes you started, by exact PID. Check your own workers and "
+    "decide what to restart. To confirm you are back, run: "
+    "pij report now 'back {incident}' '<your next step>'. Do not reply to this sender."
+)
+
+
+class Refused(Exception):
+    """The daemon refused a revive before it created a pane."""
+
+
+def prepare(db):
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS mass_loss_recovery (incident TEXT PRIMARY KEY, "
+        "detected_ms INTEGER NOT NULL, started_ms INTEGER, state TEXT NOT NULL, body TEXT NOT NULL)"
+    )
+
+
+def arm(db, incident, now_ms, leads):
+    """Queue a recovery inside the caller's transaction, with the pre-loss lead list."""
+    db.execute(
+        "INSERT OR IGNORE INTO mass_loss_recovery VALUES (?,?,NULL,'pending',?)",
+        (incident, now_ms, json.dumps({"leads": leads, "results": {}})),
+    )
+
+
+def ordered(leads):
+    return sorted(leads, key=lambda lead: (lead["project"] != FIRST_PROJECT, lead["project"], lead["seat"]))
+
+
+def running(processes, pid, started):
+    return type(pid) is int and pid in processes and processes[pid][1] == started
+
+
+def verdict(lead, surfaces, lease, *, what_if=False):
+    """Return (action, reason, row): action is 'revive', 'running' or 'skip'."""
+    row = surfaces.row(lead["seat"])
+    if row is None:
+        return "skip", "no registry record", None
+    alive = row["tombstoned_at"] is None and running(surfaces.processes(), row["pid"], row["proc_start"])
+    if alive and not what_if:
+        return "running", "already running", row
+    if lead["harness"] == "claude":
+        return "skip", "Claude-harness lead: a cold resume is a full-price re-read, Vaughan's choice", row
+    if row["tombstoned_at"] is not None and row["tombstone_reason"] != "observed-dead":
+        return "skip", f"retired on purpose ({str(row['tombstone_reason'])[:60]})", row
+    if row["harness_session"] != lead["session"]:
+        return "skip", "its conversation changed after the snapshot", row
+    missing = [name for name in ("session", "model", "pid", "proc_start", "tmux_session") if not lead.get(name)]
+    if missing:
+        return "skip", f"saved record incomplete ({', '.join(missing)})", row
+    if lease is not None:
+        try:
+            lease.check_intent(lead["seat"])
+        except Exception as error:
+            if getattr(error, "code", None) == "inflight":
+                return "skip", "unresolved recovery intent from this boot; a human must clear it", row
+            return "skip", f"recovery intent unreadable ({error})", row
+    if not alive:
+        try:
+            surfaces.check_recoverable(lead, row)
+        except Exception as error:
+            return "skip", str(error)[:120] or "not proven dead", row
+    return "revive", "running now; shown as if lost" if alive else "", row
+
+
+def plan_lines(leads, surfaces, lease, *, what_if=False):
+    lines = []
+    for number, lead in enumerate(ordered(leads), 1):
+        action, reason, row = verdict(lead, surfaces, lease, what_if=what_if)
+        model = (row or {}).get("model") or lead.get("model")
+        place = f"{lead.get('tmux_session')}:{lead.get('window')}"
+        lines.append(
+            f"{number}. {lead['project']} {lead['seat']} {lead['harness']} model={model} "
+            f"conversation={lead.get('session')} tmux={place} -> "
+            f"{'revive' if action == 'revive' else 'skip'}{f' ({reason})' if reason else ''}"
+        )
+    return lines or ["no recorded leads"]
+
+
+class Recovery:
+    def __init__(self, db, outbox, surfaces, *, dry_run, log=lambda _: None):
+        self.db = db
+        self.outbox = outbox
+        self.surfaces = surfaces
+        self.dry_run = dry_run
+        self.log = log
+        prepare(db)
+        db.commit()
+
+    def _rows(self, state):
+        return [
+            (incident, detected, started, json.loads(body)) for incident, detected, started, body in
+            self.db.execute(
+                "SELECT incident,detected_ms,started_ms,body FROM mass_loss_recovery "
+                "WHERE state=? ORDER BY detected_ms,rowid", (state,)
+            ).fetchall()
+        ]
+
+    def _save(self, incident, state, body, *, started=None, alerts=(), now_ms=0):
+        with self.db:
+            self.db.execute(
+                "UPDATE mass_loss_recovery SET state=?,body=?,started_ms=COALESCE(?,started_ms) "
+                "WHERE incident=?", (state, json.dumps(body), started, incident),
+            )
+            for alert in alerts:
+                self.outbox._enqueue(alert, now_ms=now_ms)
+
+    def tick(self):
+        # A launching row seen here was interrupted: its attempts are spent.
+        for incident, _, _, body in self._rows("launching"):
+            for lead in body["leads"]:
+                result = body["results"].get(lead["seat"])
+                if result is None:
+                    body["results"][lead["seat"]] = {
+                        "status": "skipped", "reason": "watcher restarted before its attempt"}
+                elif result["status"] == "attempting":
+                    result.update(status="launched", reason="watcher restarted mid-launch; unverified")
+            self._save(incident, "proving", body)
+        for incident, _, started, body in self._rows("proving"):
+            self._prove(incident, started, body)
+        for incident, _, started, body in self._rows("reported"):
+            self._late(incident, started, body)
+        self._begin()
+
+    def _begin(self):
+        pending = self._rows("pending")
+        if not pending or self.surfaces.now_ms() - pending[0][1] < SETTLE_MS:
+            return
+        incident, detected, _, body = pending[0]
+        merged = {lead["seat"]: lead for lead in body["leads"]}
+        for other, _, _, more in pending[1:]:
+            merged.update({lead["seat"]: lead for lead in more["leads"]})
+            self._save(other, "merged", more)
+        body["leads"] = ordered(merged.values())
+        self._save(incident, "pending", body)
+        if self.dry_run:
+            self._dry_run(incident, body)
+            return
+        now = self.surfaces.now_ms()
+        # A job left over from a long watcher outage is stale: people have moved on.
+        if now - detected >= GIVE_UP_MS:
+            self._abandon(incident, body, "not started within 30 minutes of detection")
+            return
+        recent = self.db.execute(
+            "SELECT 1 FROM mass_loss_recovery WHERE started_ms>? LIMIT 1", (now - LIMIT_MS,)
+        ).fetchone()
+        if recent:
+            self._abandon(incident, body, "limit of one recovery per 30 minutes")
+            return
+        if not body["leads"]:
+            self._abandon(incident, body, "no recorded leads")
+            return
+        try:
+            with self.surfaces.lock() as lease:
+                lease.check_clear()
+                lease.validate_intents()
+                if not self.surfaces.healthy():
+                    raise RuntimeError("the pij daemon is not answering")
+                self._launch(incident, body, lease)
+        except Exception as error:
+            state = self.db.execute(
+                "SELECT state FROM mass_loss_recovery WHERE incident=?", (incident,)).fetchone()[0]
+            if state != "pending":
+                raise
+            self.log(f"recovery {incident} waiting: {error}")
+            if self.surfaces.now_ms() - detected >= GIVE_UP_MS:
+                self._abandon(incident, body, f"blocked for 30 minutes: {str(error)[:120]}")
+            return
+        for incident, _, started, body in self._rows("proving"):
+            self._prove(incident, started, body)
+
+    def _dry_run(self, incident, body):
+        try:
+            with self.surfaces.lock() as lease:
+                lines = plan_lines(body["leads"], self.surfaces, lease)
+        except Exception as error:
+            lines = [f"intents not checked ({error})", *plan_lines(body["leads"], self.surfaces, None)]
+        for line in lines:
+            self.log(f"recovery {incident} dry-run: {line}")
+        self._save(incident, "done", body)
+
+    def _abandon(self, incident, body, reason):
+        for lead in body["leads"]:
+            body["results"][lead["seat"]] = {"status": "skipped", "reason": reason}
+        self._finish(incident, body, note=reason)
+
+    def _launch(self, incident, body, lease):
+        results = body["results"]
+        started = self.surfaces.now_ms()
+        self._save(incident, "launching", body, started=started)
+        chosen = []
+        for lead in body["leads"]:
+            try:
+                action, reason, row = verdict(lead, self.surfaces, lease)
+            except Exception as error:
+                action, reason, row = "skip", f"could not be checked ({str(error)[:100]})", None
+            if action == "revive":
+                chosen.append((lead, row))
+            else:
+                results[lead["seat"]] = {"status": "running" if action == "running" else "skipped",
+                                         "reason": reason}
+        blocked = None
+        if chosen:
+            try:
+                if not self.surfaces.tmux_running():
+                    lease.start_if_absent()
+            except Exception as error:
+                blocked = f"tmux is gone and could not be started ({str(error)[:100]})"
+        launched = []
+        for lead, row in chosen:
+            seat = lead["seat"]
+            if blocked:
+                results[seat] = {"status": "skipped", "reason": blocked}
+                continue
+            try:
+                # Re-read just before the attempt: a person or Desk may have acted since.
+                action, reason, row = verdict(lead, self.surfaces, lease)
+                if action != "revive":
+                    results[seat] = {"status": "running" if action == "running" else "skipped",
+                                     "reason": reason}
+                    continue
+                self.surfaces.ensure_session(lead["tmux_session"])
+                token = lease.begin_intent(seat, lead["session"], "fleet-watch recovery")
+            except Exception as error:
+                results[seat] = {"status": "skipped", "reason": str(error)[:120]}
+                continue
+            results[seat] = {"status": "attempting", "reason": ""}
+            self._save(incident, "launching", body)
+            try:
+                self.surfaces.revive(seat, lead["tmux_session"], lead.get("window"))
+                results[seat] = {"status": "launched", "reason": ""}
+                launched.append((lead, row, token))
+            except Refused as error:
+                results[seat] = {"status": "skipped", "reason": f"daemon refused: {str(error)[:120]}"}
+                self._close_intent(lease, seat, token, "refused")
+            except Exception as error:
+                results[seat] = {"status": "launched",
+                                 "reason": f"revive outcome uncertain ({type(error).__name__})"}
+                launched.append((lead, row, token))
+            self._save(incident, "launching", body)
+            self.surfaces.sleep(SPACING_S)
+        self._verify(lease, launched, results)
+        self._save(incident, "proving", body)
+
+    def _close_intent(self, lease, seat, token, outcome):
+        try:
+            lease.finish_intent(seat, token, outcome)
+        except Exception as error:
+            self.log(f"recovery intent for {seat} left open: {error}")
+
+    def _verify(self, lease, launched, results):
+        waiting = list(launched)
+        deadline = self.surfaces.now_ms() + BIND_S * 1000
+        while waiting:
+            for item in list(waiting):
+                lead, old, token = item
+                try:
+                    row = self.surfaces.row(lead["seat"])
+                    bound = (
+                        row["tombstoned_at"] is None and row["harness_session"] == lead["session"]
+                        and (row["pid"], row["proc_start"]) != (old["pid"], old["proc_start"])
+                        and running(self.surfaces.processes(), row["pid"], row["proc_start"])
+                    )
+                except Exception:
+                    bound = False
+                if bound:
+                    self._close_intent(lease, lead["seat"], token, "bound")
+                    results[lead["seat"]]["reason"] = ""
+                    waiting.remove(item)
+            if not waiting or self.surfaces.now_ms() >= deadline:
+                break
+            self.surfaces.sleep(3)
+        for lead, _, _ in waiting:
+            results[lead["seat"]]["reason"] = results[lead["seat"]]["reason"] or "new process not verified"
+
+    def _reported(self, seat, incident, since):
+        try:
+            return self.surfaces.reported(seat, incident, since)
+        except Exception as error:
+            self.log(f"recovery report check failed: {type(error).__name__}")
+            return False
+
+    def _prove(self, incident, started, body):
+        results = body["results"]
+        for seat, result in results.items():
+            if result["status"] == "launched" and not result.get("sent_ms"):
+                try:
+                    self.surfaces.send(seat, f"fleet-watch-{incident}-{seat}",
+                                       MESSAGE.format(incident=incident))
+                    result["sent_ms"] = self.surfaces.now_ms()
+                    self._save(incident, "proving", body)
+                except Exception as error:
+                    self.log(f"recovery message to {seat} not accepted: {type(error).__name__}")
+        now = self.surfaces.now_ms()
+        waiting = False
+        for seat, result in results.items():
+            if result["status"] != "launched":
+                continue
+            if self._reported(seat, incident, started):
+                result["status"] = "back"
+            elif now - (result.get("sent_ms") or started) >= PROOF_MS:
+                why = ("no turn within 15 minutes of the message" if result.get("sent_ms")
+                       else "the message was never accepted")
+                result.update(status="stuck", reason="; ".join(filter(None, (result["reason"], why))))
+            else:
+                waiting = True
+        if waiting:
+            self._save(incident, "proving", body)
+        else:
+            self._finish(incident, body)
+
+    def _finish(self, incident, body, *, note=None):
+        results = body["results"]
+        groups = []
+        for status, title in (("back", "back"), ("stuck", "STUCK"), ("skipped", "skipped"),
+                              ("running", "already running, not touched")):
+            names = []
+            for lead in body["leads"]:
+                result = results.get(lead["seat"])
+                if result and result["status"] == status:
+                    reason = result["reason"] if status in ("stuck", "skipped") and not note else ""
+                    names.append(f"{lead['project']} {lead['seat']}" + (f" ({reason})" if reason else ""))
+            if names:
+                groups.append(f"{title} {len(names)}: {', '.join(names)}")
+        if note:
+            groups.insert(0, f"no leads revived: {note}")
+        alert = Alert(incident, "recovery", tuple(sorted(lead["seat"] for lead in body["leads"])),
+                      detail=". ".join(groups) or "no recorded leads")
+        state = "reported" if any(r["status"] == "stuck" for r in results.values()) else "done"
+        self._save(incident, state, body, alerts=(alert,), now_ms=self.surfaces.now_ms())
+
+    def _late(self, incident, started, body):
+        stuck = False
+        for lead in body["leads"]:
+            seat = lead["seat"]
+            result = body["results"].get(seat)
+            if not result or result["status"] != "stuck":
+                continue
+            if self._reported(seat, incident, started):
+                result["status"] = "back"
+                alert = Alert(f"{incident}-{seat}"[:63], "late", (seat,),
+                              detail=f"late, now back: {lead['project']} {seat}")
+                self._save(incident, "reported", body, alerts=(alert,), now_ms=self.surfaces.now_ms())
+            else:
+                stuck = True
+        if not stuck or self.surfaces.now_ms() - started >= LATE_MS:
+            self._save(incident, "done", body)

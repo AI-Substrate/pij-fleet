@@ -33,6 +33,10 @@ class Lead:
     harness: str
     session: str
     model: str
+    pid: int | None = None
+    proc_start: int | None = None
+    tmux_session: str | None = None
+    window: str | None = None
 
 
 @dataclass(frozen=True)

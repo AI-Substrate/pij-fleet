@@ -22,12 +22,15 @@ class Alert:
     seats: tuple[str, ...]
     occurred_at_ms: int | None = None
     after_restart: bool = False
+    detail: str = ""
 
     def __post_init__(self):
         if not KEY.fullmatch(self.incident):
             raise ValueError("invalid incident key")
-        if self.stage not in ("detected", "outcome", "uncertain", "test"):
+        if self.stage not in ("detected", "outcome", "uncertain", "test", "recovery", "late"):
             raise ValueError("invalid alert stage")
+        if (self.stage in ("recovery", "late")) != bool(self.detail):
+            raise ValueError("invalid alert detail")
         if self.stage == "test" and (
             self.incident != TEST_INCIDENT or self.seats or self.occurred_at_ms is None or self.after_restart
         ):
@@ -43,9 +46,14 @@ class Alert:
         if self.stage == "test":
             return TEST_TEXT
         prefix = "repeat " if repeat else ""
+        if self.detail:
+            # The "Fleet <incident> <stage>:" opening is what Outpost matches on retry.
+            return f"Fleet {self.incident} {self.stage}: {prefix}{self.detail}"[:3900]
         detail = {
             "detected": "seats down after a restart or not confirmed back" if self.after_restart else "mass loss detected",
-            "uncertain": "tmux unavailable; previously live seats may be down" if self.incident.startswith("tmux-") else "monitoring evidence unavailable or invalid",
+            "uncertain": "tmux unavailable; previously live seats may be down" if self.incident.startswith("tmux-")
+            else "lead recovery is switched on but cannot start" if self.incident.startswith("recovery-")
+            else "monitoring evidence unavailable or invalid",
             "outcome": "alert condition cleared; recovery unverified and not attempted",
         }[self.stage]
         when = (
@@ -85,6 +93,8 @@ class Outbox:
             self.db.execute("ALTER TABLE mass_loss_alerts ADD COLUMN occurred_at_ms INTEGER")
         if "after_restart" not in columns:
             self.db.execute("ALTER TABLE mass_loss_alerts ADD COLUMN after_restart INTEGER NOT NULL DEFAULT 0")
+        if "detail" not in columns:
+            self.db.execute("ALTER TABLE mass_loss_alerts ADD COLUMN detail TEXT NOT NULL DEFAULT ''")
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS mass_loss_local_notices "
             "(incident TEXT NOT NULL, stage TEXT NOT NULL, PRIMARY KEY (incident,stage))"
@@ -156,34 +166,35 @@ class Outbox:
         seats = json.dumps(sorted(alert.seats), separators=(",", ":"))
         for channel in CHANNELS:
             old = self.db.execute(
-                "SELECT seats,occurred_at_ms,after_restart FROM mass_loss_alerts WHERE incident=? AND stage=? AND channel=?",
+                "SELECT seats,occurred_at_ms,after_restart,detail FROM mass_loss_alerts WHERE incident=? AND stage=? AND channel=?",
                 (alert.incident, alert.stage, channel),
             ).fetchone()
-            if old is not None and old != (seats, alert.occurred_at_ms, int(alert.after_restart)):
+            if old is not None and old != (seats, alert.occurred_at_ms, int(alert.after_restart), alert.detail):
                 raise ValueError("incident stage already has a different alert")
             self.db.execute(
                 "INSERT OR IGNORE INTO mass_loss_alerts "
-                "(incident,stage,channel,seats,state,created_at_ms,occurred_at_ms,after_restart) "
-                "VALUES (?,?,?,?, 'pending',?,?,?)",
-                (alert.incident, alert.stage, channel, seats, now_ms, alert.occurred_at_ms, int(alert.after_restart)),
+                "(incident,stage,channel,seats,state,created_at_ms,occurred_at_ms,after_restart,detail) "
+                "VALUES (?,?,?,?, 'pending',?,?,?,?)",
+                (alert.incident, alert.stage, channel, seats, now_ms, alert.occurred_at_ms,
+                 int(alert.after_restart), alert.detail),
             )
 
     def flush(self, now_ms: int, transports: dict[str, Transport], *, dry_run: bool):
         if dry_run:
             return
         rows = self.db.execute(
-            "SELECT incident, stage, channel, seats, attempts, created_at_ms, occurred_at_ms, after_restart FROM mass_loss_alerts "
-            "WHERE state='pending' AND next_attempt_ms<=? "
+            "SELECT incident, stage, channel, seats, attempts, created_at_ms, occurred_at_ms, after_restart, detail "
+            "FROM mass_loss_alerts WHERE state='pending' AND next_attempt_ms<=? "
             "ORDER BY CASE WHEN stage='test' THEN 1 ELSE 0 END,rowid",
             (now_ms,),
         ).fetchall()
         def send(row):
-            incident, stage, channel, seats, attempts, _, occurred_at, restart = row
-            alert = Alert(incident, stage, tuple(json.loads(seats)), occurred_at, bool(restart))
+            incident, stage, channel, seats, attempts, _, occurred_at, restart, detail = row
+            alert = Alert(incident, stage, tuple(json.loads(seats)), occurred_at, bool(restart), detail)
             return transports[channel].send(alert, repeat=attempts > 0)
 
         with self.db:
-            for incident, stage, channel, _, _, _, _, _ in rows:
+            for incident, stage, channel, *_ in rows:
                 self.db.execute(
                     "UPDATE mass_loss_alerts SET attempts=attempts+1,"
                     "state=CASE WHEN stage='test' THEN 'inflight' ELSE state END WHERE incident=? "
@@ -193,7 +204,7 @@ class Outbox:
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [(row, pool.submit(send, row)) for row in rows]
             for row, future in futures:
-                incident, stage, channel, _, attempts, created, _, _ = row
+                incident, stage, channel, _, attempts, created, *_ = row
                 try:
                     receipt = future.result()
                     if not isinstance(receipt, str) or not receipt:

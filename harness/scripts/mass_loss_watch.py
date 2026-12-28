@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent alert-only watcher; no process termination or seat revival."""
+"""Independent mass-loss watcher. Never terminates a process; revives leads only with --revive-leads."""
 
 import sys
 
@@ -17,16 +17,58 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
 
 from mass_loss_control import handle_test, open_control, submit_test
 from mass_loss_io import write_heartbeat
+from mass_loss_live import Live, load_desk
 from mass_loss_monitor import Monitor
 from mass_loss_observer import observe
+from mass_loss_outbox import Outbox
+from mass_loss_recovery import Recovery, plan_lines
 from mass_loss_runner import run_pass
 from mass_loss_transports import Outpost, Telegram
+
+
+def _surfaces(pij_db, tmux):
+    """Load pinned Desk code and name this machine as the daemon does."""
+    pij_dir = Path.home() / ".pij-rs"
+    os.environ.setdefault("DESK_MACHINE", json.loads((pij_dir / "daemon.runtime.json").read_text())["machine"])
+    os.environ.setdefault("DESK_TMUX_BIN", tmux)
+    # launchd's PATH has no Homebrew, so also look beside tmux.
+    pij_rs = (os.environ.get("DESK_PIJ_RS_BIN") or shutil.which("pij-rs")
+              or shutil.which("pij-rs", path=os.path.dirname(tmux)))
+    if pij_rs is None or not os.path.isabs(pij_rs):
+        raise ValueError("pij-rs executable unavailable")
+    desk = load_desk(os.environ.get("PIJ_FLEET_DESK_DIR") or Path(__file__).resolve().parent / "desk-pin")
+    return Live(desk, pij_db=pij_db, pij_dir=pij_dir, tmux=tmux, pij_rs=pij_rs, healthy=_health)
+
+
+def _recover_forever(db_path, surfaces, dry_run):
+    def log(message):
+        print(message, flush=True)
+
+    recovery = None
+    while True:
+        try:
+            if recovery is None:
+                db = sqlite3.connect(db_path, timeout=30)
+                recovery = Recovery(db, Outbox(db), surfaces, dry_run=dry_run, log=log)
+            recovery.tick()
+        except Exception as error:
+            log(f"recovery error: {type(error).__name__}: {error}")
+        time.sleep(10)
+
+
+def _show_plan(pij_db, tmux):
+    surfaces = _surfaces(pij_db, tmux)
+    sample = observe(pij_db, tmux, int(time.time() * 1000))
+    print("If every lead recorded running now were lost, in this order:")
+    for line in plan_lines([vars(lead) for lead in sample.leads], surfaces, None, what_if=True):
+        print(line)
 
 
 def _hold(state_dir, now_ms):
@@ -105,10 +147,19 @@ def main():
     mode.add_argument("--dry-run", action="store_true", help="log decisions without sending")
     mode.add_argument("--alerts", action="store_true", help="enable direct alert delivery")
     mode.add_argument("--test-alert", action="store_true", help="request one test from the running alert-mode watcher")
+    mode.add_argument("--show-recovery-plan", action="store_true",
+                      help="print what lead recovery would do for the leads running now; changes nothing")
+    parser.add_argument("--revive-leads", action="store_true",
+                        help="after a mass loss, revive lost project leads once (off by default); "
+                             "without --alerts it only prints the plan")
     args = parser.parse_args()
     dry_run = not args.alerts
     state_dir = Path(os.environ.get("DESK_STATE", Path.home() / ".local/state/desk"))
     directory = state_dir / "mass-loss"
+    if args.show_recovery_plan:
+        tmux = os.environ.get("PIJ_TMUX_BIN") or shutil.which("tmux")
+        _show_plan(Path.home() / ".pij-rs" / "pij.sqlite", tmux)
+        return
     if args.test_alert:
         try:
             print(submit_test(directory / "control.sock"))
@@ -136,6 +187,19 @@ def main():
         raise ValueError("tmux executable unavailable")
     boot_id, reboot_id = _boot_ids()
     pij_db = Path.home() / ".pij-rs" / "pij.sqlite"
+    if args.revive_leads:
+        # A recovery that cannot start must never stop detection or alerts.
+        try:
+            surfaces = _surfaces(pij_db, tmux)
+        except Exception as error:
+            print(f"lead recovery unavailable: {type(error).__name__}: {error}", flush=True)
+            monitor.fault("recovery", True, int(time.time() * 1000))
+        else:
+            monitor.fault("recovery", False, int(time.time() * 1000), outcome=False)
+            monitor.arm_recovery = True
+            threading.Thread(
+                target=_recover_forever, args=(db_path, surfaces, dry_run), daemon=True
+            ).start()
     telegram_file = Path(os.environ.get("PIJ_TELEGRAM_ENV", Path.home() / ".pij" / "telegram.env"))
     outpost_dir = Path(os.environ.get("OUTPOST_CONFIG_DIR", Path.home() / ".config" / "outpost"))
     transports = {

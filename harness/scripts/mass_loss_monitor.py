@@ -6,12 +6,15 @@ import uuid
 
 from mass_loss_detector import Decision
 from mass_loss_outbox import Alert, Outbox
+from mass_loss_recovery import arm, prepare
 
 
 class Monitor:
-    def __init__(self, db: sqlite3.Connection):
+    def __init__(self, db: sqlite3.Connection, *, arm_recovery=False):
         self.db = db
+        self.arm_recovery = arm_recovery
         self.outbox = Outbox(db)
+        prepare(db)
         db.execute("CREATE TABLE IF NOT EXISTS mass_loss_state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS mass_loss_faults (component TEXT PRIMARY KEY, incident TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS mass_loss_probes (component TEXT PRIMARY KEY, first_ms INTEGER, failures INTEGER)")
@@ -80,7 +83,7 @@ class Monitor:
         state = self._load()
         return state.get("identities", {}) if state else {}
 
-    def _save(self, state, *, alerts=(), now_ms=0):
+    def _save(self, state, *, alerts=(), now_ms=0, recover=()):
         with self.db:
             self.db.execute(
                 "INSERT INTO mass_loss_state VALUES (1, ?) "
@@ -89,6 +92,8 @@ class Monitor:
             )
             for alert in alerts:
                 self.outbox._enqueue(alert, now_ms=now_ms)
+            for incident, leads in recover:
+                arm(self.db, incident, now_ms, leads)
 
     @staticmethod
     def _batches(records):
@@ -147,6 +152,7 @@ class Monitor:
             return Decision.UNCERTAIN
         self.fault("clock", False, now_ms)
         baseline = set(state["baseline"])
+        before = set(baseline) | set(state.get("held_down", {}))
         pending = state.get("pending", [])
         holds = state.get("holds", [])
         held = hold_until_ms is not None and hold_until_ms > now_ms
@@ -238,11 +244,16 @@ class Monitor:
         if complete:
             baseline.update(set(alive) - newly_dead)
         alerts, pending = self._batches(pending)
+        recover = []
         if alerts:
             state["restart_pending"] = False
             snapshots = state.setdefault("loss_snapshots", {})
             for alert in alerts:
                 snapshots[alert.incident] = [lead_cache[seat] for seat in alert.seats if seat in lead_cache]
+                if self.arm_recovery:
+                    # Every lead not yet counted as lost, so one that drops a moment later is not missed.
+                    wanted = before | set(alert.seats)
+                    recover.append((alert.incident, [lead for seat, lead in lead_cache.items() if seat in wanted]))
         pending = [item for item in pending if item["at"] > now_ms - 300_000]
         state.update({"baseline": sorted(baseline), "pending": pending})
         if complete:
@@ -255,7 +266,7 @@ class Monitor:
                 "leads": list(lead_cache.values()),
                 "identities": {seat: identity for seat, identity in known.items() if seat in baseline},
             })
-        self._save(state, alerts=alerts, now_ms=now_ms)
+        self._save(state, alerts=alerts, now_ms=now_ms, recover=recover)
         if alerts:
             return Decision.MASS_LOSS
         if held:
