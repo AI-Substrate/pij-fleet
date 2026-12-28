@@ -116,7 +116,7 @@ exec /bin/sleep 20
         .await
         .unwrap();
     assert!(
-        !denied.status.success() && String::from_utf8_lossy(&denied.stderr).contains("on_event"),
+        !denied.status.success() && String::from_utf8_lossy(&denied.stdout).contains("on_event"),
         "{denied:?}"
     );
     cli(&root, addr, &["approve", "news"]).await;
