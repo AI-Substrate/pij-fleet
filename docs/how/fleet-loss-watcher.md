@@ -42,23 +42,30 @@ Each revive uses `pij-rs revive` with the recorded conversation and model, never
 `--fresh` or `--plain`. These are skipped and named in the alert:
 
 - a lead still running, or whose old PID cannot be ruled out;
-- a lead retired on purpose, or whose conversation changed;
+- a lead retired on purpose, or whose conversation, harness or model changed;
+- a designated project whose lead is not in the saved list, with the reason;
 - a Claude-harness lead (a cold resume is a full-price re-read);
-- a seat with an unresolved recovery intent from this boot.
+- a seat with an unresolved recovery intent from this boot (the alert carries
+  Desk's clear command).
+
+Only the daemon's own structured refusal, given before it creates a pane, closes
+an intent as refused. Any other failure leaves it open and the alert says so.
 
 It waits while Desk holds its recovery lock or restart hold, and gives up after
 30 minutes. There is at most one recovery per 30 minutes. If tmux is gone, only
 Desk's absent-only starter starts it. It never restarts tmux or the daemon.
 
-A lead counts as **back** only when it runs `pij report now 'back <incident>'`
+A lead counts as **back** only when a new process holds the saved harness,
+conversation and model, and it runs `pij report now 'back <incident>'`
 after receiving one message from `pij-fleet-watch`. After 15 minutes without
 that it is **stuck**; a later report sends one "late, now back" line.
 
 ### See what it would do
 
 `--show-recovery-plan` prints who would be revived, with model, conversation and
-tmux window, treating every lead recorded now as lost. It launches and sends
-nothing. `--dry-run --revive-leads` logs the plan after a real detection.
+tmux window, treating every lead recorded now as lost. It names every designated
+project, as `would return` or `skipped: reason`. It launches and sends nothing.
+`--dry-run --revive-leads` logs the plan after a real detection.
 
 ### Enable
 

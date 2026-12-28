@@ -53,6 +53,32 @@ def running(processes, pid, started):
     return type(pid) is int and pid in processes and processes[pid][1] == started
 
 
+def matches(lead, row):
+    return (row["harness"], row["harness_session"], row["model"]) == (lead["harness"], lead["session"], lead["model"])
+
+
+def returned(lead, surfaces):
+    """True only if a new live process holds the saved harness, conversation and model."""
+    try:
+        row = surfaces.row(lead["seat"])
+        return (
+            row["tombstoned_at"] is None and matches(lead, row)
+            and (row["pid"], row["proc_start"]) != (lead["pid"], lead["proc_start"])
+            and running(surfaces.processes(), row["pid"], row["proc_start"])
+        )
+    except Exception:
+        return False
+
+
+def open_intent(lease, seat):
+    """Desk's own message, with its clear command, while this seat's intent is unresolved."""
+    try:
+        lease.check_intent(seat)
+    except Exception as error:
+        return str(error) or "recovery intent unresolved"
+    return None
+
+
 def verdict(lead, surfaces, lease, *, what_if=False):
     """Return (action, reason, row): action is 'revive', 'running' or 'skip'."""
     row = surfaces.row(lead["seat"])
@@ -70,12 +96,14 @@ def verdict(lead, surfaces, lease, *, what_if=False):
     missing = [name for name in ("session", "model", "pid", "proc_start", "tmux_session") if not lead.get(name)]
     if missing:
         return "skip", f"saved record incomplete ({', '.join(missing)})", row
+    if not matches(lead, row):
+        return "skip", "its harness or model changed after the snapshot", row
     if lease is not None:
         try:
             lease.check_intent(lead["seat"])
         except Exception as error:
             if getattr(error, "code", None) == "inflight":
-                return "skip", "unresolved recovery intent from this boot; a human must clear it", row
+                return "skip", f"unresolved recovery intent from this boot: {error}", row
             return "skip", f"recovery intent unreadable ({error})", row
     if not alive:
         try:
@@ -85,18 +113,67 @@ def verdict(lead, surfaces, lease, *, what_if=False):
     return "revive", "running now; shown as if lost" if alive else "", row
 
 
+def labels(designations, seat, fallback):
+    """Every project this seat is prime of, the one it is ordered by first."""
+    names = [project for project, prime in designations if prime == seat]
+    return ", ".join(sorted(names, key=lambda name: name != fallback)) or fallback
+
+
+def absent_reason(row):
+    """Why a designated prime is not in the saved list. Naming only: nobody is added to it."""
+    if row is None:
+        return "no registry record"
+    if row["tombstoned_at"] is not None:
+        if row["tombstone_reason"] != "observed-dead":
+            return f"retired on purpose ({str(row['tombstone_reason'])[:60]})"
+        return "not in the saved list: already down (observed-dead)"
+    missing = [name for name in ("harness", "harness_session", "model", "pid", "proc_start") if not row.get(name)]
+    if missing:
+        return f"not in the saved list: record incomplete ({', '.join(missing)})"
+    return "not in the saved list: not verified as running when it was saved"
+
+
+def uncovered(leads, designations, surfaces):
+    """(project, seat, model, reason) for every designated project the saved list does not cover."""
+    saved = {lead["seat"] for lead in leads}
+    missing = []
+    for project, seat in designations:
+        if seat in saved:
+            continue
+        try:
+            row = surfaces.row(seat)
+            reason = absent_reason(row)
+        except Exception as error:
+            row, reason = None, f"registry unreadable ({type(error).__name__})"
+        missing.append((project, seat, (row or {}).get("model"), reason))
+    return missing
+
+
+def designated(surfaces):
+    try:
+        return surfaces.designations(), None
+    except Exception as error:
+        return [], f"project designations unreadable ({type(error).__name__}); some projects may be unnamed"
+
+
 def plan_lines(leads, surfaces, lease, *, what_if=False):
+    designations, problem = designated(surfaces)
     lines = []
-    for number, lead in enumerate(ordered(leads), 1):
+    for lead in ordered(leads):
         action, reason, row = verdict(lead, surfaces, lease, what_if=what_if)
         model = (row or {}).get("model") or lead.get("model")
         place = f"{lead.get('tmux_session')}:{lead.get('window')}"
+        outcome = ("would return" + (f" ({reason})" if reason else "") if action == "revive"
+                   else f"skipped: {reason}")
         lines.append(
-            f"{number}. {lead['project']} {lead['seat']} {lead['harness']} model={model} "
-            f"conversation={lead.get('session')} tmux={place} -> "
-            f"{'revive' if action == 'revive' else 'skip'}{f' ({reason})' if reason else ''}"
+            f"{len(lines) + 1}. {labels(designations, lead['seat'], lead['project'])} {lead['seat']} "
+            f"{lead['harness']} model={model} conversation={lead.get('session')} tmux={place} -> {outcome}"
         )
-    return lines or ["no recorded leads"]
+    for project, seat, model, reason in uncovered(leads, designations, surfaces):
+        lines.append(f"{len(lines) + 1}. {project} {seat} model={model or 'unknown'} -> skipped: {reason}")
+    if problem:
+        lines.append(problem)
+    return lines or ["no designated projects and no recorded leads"]
 
 
 class Recovery:
@@ -137,12 +214,25 @@ class Recovery:
                         "status": "skipped", "reason": "watcher restarted before its attempt"}
                 elif result["status"] == "attempting":
                     result.update(status="launched", reason="watcher restarted mid-launch; unverified")
+            self._recheck_intents(body)
             self._save(incident, "proving", body)
         for incident, _, started, body in self._rows("proving"):
             self._prove(incident, started, body)
         for incident, _, started, body in self._rows("reported"):
             self._late(incident, started, body)
         self._begin()
+
+    def _recheck_intents(self, body):
+        """After a restart, name intents Desk still holds; keep the note if Desk cannot be asked."""
+        flagged = [(seat, result) for seat, result in body["results"].items() if result.get("intent")]
+        if not flagged:
+            return
+        try:
+            with self.surfaces.lock() as lease:
+                for seat, result in flagged:
+                    result["intent"] = open_intent(lease, seat)
+        except Exception as error:
+            self.log(f"recovery intents not rechecked: {error}")
 
     def _begin(self):
         pending = self._rows("pending")
@@ -174,7 +264,9 @@ class Recovery:
             return
         try:
             with self.surfaces.lock() as lease:
-                lease.check_clear()
+                body["warnings"] = list(lease.check_clear() or [])
+                for warning in body["warnings"]:
+                    self.log(f"recovery {incident} Desk warning: {warning}")
                 lease.validate_intents()
                 if not self.surfaces.healthy():
                     raise RuntimeError("the pij daemon is not answering")
@@ -241,58 +333,58 @@ class Recovery:
                     results[seat] = {"status": "running" if action == "running" else "skipped",
                                      "reason": reason}
                     continue
+                # Desk's guards again: nothing is changed if a hold or pending restart appeared.
+                lease.check_clear()
                 self.surfaces.ensure_session(lead["tmux_session"])
+                # Recorded before Desk is asked, so a crash in between cannot hide an intent.
+                results[seat] = {"status": "attempting", "reason": "", "intent": "intent may be open"}
+                self._save(incident, "launching", body)
                 token = lease.begin_intent(seat, lead["session"], "fleet-watch recovery")
             except Exception as error:
                 results[seat] = {"status": "skipped", "reason": str(error)[:120]}
                 continue
-            results[seat] = {"status": "attempting", "reason": ""}
-            self._save(incident, "launching", body)
             try:
                 self.surfaces.revive(seat, lead["tmux_session"], lead.get("window"))
-                results[seat] = {"status": "launched", "reason": ""}
-                launched.append((lead, row, token))
+                results[seat].update(status="launched")
+                launched.append((lead, token))
             except Refused as error:
-                results[seat] = {"status": "skipped", "reason": f"daemon refused: {str(error)[:120]}"}
-                self._close_intent(lease, seat, token, "refused")
+                results[seat].update(status="skipped", reason=f"daemon refused: {str(error)[:120]}")
+                self._close_intent(lease, seat, token, "refused", results[seat])
             except Exception as error:
-                results[seat] = {"status": "launched",
-                                 "reason": f"revive outcome uncertain ({type(error).__name__})"}
-                launched.append((lead, row, token))
+                results[seat].update(status="launched",
+                                     reason=f"revive outcome uncertain ({type(error).__name__})")
+                launched.append((lead, token))
             self._save(incident, "launching", body)
             self.surfaces.sleep(SPACING_S)
         self._verify(lease, launched, results)
+        for seat, result in results.items():
+            if result.get("intent"):
+                result["intent"] = open_intent(lease, seat)
         self._save(incident, "proving", body)
 
-    def _close_intent(self, lease, seat, token, outcome):
+    def _close_intent(self, lease, seat, token, outcome, result):
         try:
             lease.finish_intent(seat, token, outcome)
         except Exception as error:
             self.log(f"recovery intent for {seat} left open: {error}")
+        else:
+            result["intent"] = None
 
     def _verify(self, lease, launched, results):
         waiting = list(launched)
         deadline = self.surfaces.now_ms() + BIND_S * 1000
         while waiting:
             for item in list(waiting):
-                lead, old, token = item
-                try:
-                    row = self.surfaces.row(lead["seat"])
-                    bound = (
-                        row["tombstoned_at"] is None and row["harness_session"] == lead["session"]
-                        and (row["pid"], row["proc_start"]) != (old["pid"], old["proc_start"])
-                        and running(self.surfaces.processes(), row["pid"], row["proc_start"])
-                    )
-                except Exception:
-                    bound = False
-                if bound:
-                    self._close_intent(lease, lead["seat"], token, "bound")
-                    results[lead["seat"]]["reason"] = ""
+                lead, token = item
+                if returned(lead, self.surfaces):
+                    result = results[lead["seat"]]
+                    self._close_intent(lease, lead["seat"], token, "bound", result)
+                    result["reason"] = ""
                     waiting.remove(item)
             if not waiting or self.surfaces.now_ms() >= deadline:
                 break
             self.surfaces.sleep(3)
-        for lead, _, _ in waiting:
+        for lead, _ in waiting:
             results[lead["seat"]]["reason"] = results[lead["seat"]]["reason"] or "new process not verified"
 
     def _reported(self, seat, incident, since):
@@ -315,14 +407,20 @@ class Recovery:
                     self.log(f"recovery message to {seat} not accepted: {type(error).__name__}")
         now = self.surfaces.now_ms()
         waiting = False
+        leads = {lead["seat"]: lead for lead in body["leads"]}
         for seat, result in results.items():
             if result["status"] != "launched":
                 continue
-            if self._reported(seat, incident, started):
+            reported = self._reported(seat, incident, started)
+            if reported and returned(leads[seat], self.surfaces):
                 result["status"] = "back"
             elif now - (result.get("sent_ms") or started) >= PROOF_MS:
-                why = ("no turn within 15 minutes of the message" if result.get("sent_ms")
-                       else "the message was never accepted")
+                if reported:
+                    why = "reported, but the running seat does not match its saved harness, conversation or model"
+                elif result.get("sent_ms"):
+                    why = "no turn within 15 minutes of the message"
+                else:
+                    why = "the message was never accepted"
                 result.update(status="stuck", reason="; ".join(filter(None, (result["reason"], why))))
             else:
                 waiting = True
@@ -333,6 +431,7 @@ class Recovery:
 
     def _finish(self, incident, body, *, note=None):
         results = body["results"]
+        designations, problem = designated(self.surfaces)
         groups = []
         for status, title in (("back", "back"), ("stuck", "STUCK"), ("skipped", "skipped"),
                               ("running", "already running, not touched")):
@@ -341,11 +440,20 @@ class Recovery:
                 result = results.get(lead["seat"])
                 if result and result["status"] == status:
                     reason = result["reason"] if status in ("stuck", "skipped") and not note else ""
-                    names.append(f"{lead['project']} {lead['seat']}" + (f" ({reason})" if reason else ""))
+                    name = labels(designations, lead["seat"], lead["project"])
+                    notes = "; ".join(filter(None, (reason, result.get("intent"))))
+                    names.append(f"{name} {lead['seat']}" + (f" ({notes})" if notes else ""))
+            if status == "skipped":
+                names += [f"{project} {seat} ({reason})" for project, seat, _, reason
+                          in uncovered(body["leads"], designations, self.surfaces)]
             if names:
                 groups.append(f"{title} {len(names)}: {', '.join(names)}")
         if note:
             groups.insert(0, f"no leads revived: {note}")
+        if body.get("warnings"):
+            groups.append(f"Desk warnings: {', '.join(body['warnings'])}")
+        if problem:
+            groups.append(problem)
         alert = Alert(incident, "recovery", tuple(sorted(lead["seat"] for lead in body["leads"])),
                       detail=". ".join(groups) or "no recorded leads")
         state = "reported" if any(r["status"] == "stuck" for r in results.values()) else "done"
@@ -358,7 +466,7 @@ class Recovery:
             result = body["results"].get(seat)
             if not result or result["status"] != "stuck":
                 continue
-            if self._reported(seat, incident, started):
+            if self._reported(seat, incident, started) and returned(lead, self.surfaces):
                 result["status"] = "back"
                 alert = Alert(f"{incident}-{seat}"[:63], "late", (seat,),
                               detail=f"late, now back: {lead['project']} {seat}")

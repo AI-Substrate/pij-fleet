@@ -30,12 +30,13 @@ class Lease:
     def check_clear(self):
         if self.fake.held:
             raise Blocked("held")
+        return self.fake.warnings
 
     def validate_intents(self):
         pass
 
     def check_intent(self, seat):
-        if seat in self.fake.inflight:
+        if seat in self.fake.inflight or self.fake.intents.get(seat) == "open":
             raise Blocked("inflight")
 
     def start_if_absent(self):
@@ -47,6 +48,8 @@ class Lease:
         return seat
 
     def finish_intent(self, seat, token, outcome):
+        if seat in self.fake.finish_fails:
+            raise OSError("disk")
         self.fake.intents[seat] = outcome
 
 
@@ -55,15 +58,21 @@ class Fake:
 
     def __init__(self, leads):
         self.now = 1_000_000
-        self.rows = {item["seat"]: {"harness_session": item["session"], "model": "model", "pid": item["pid"],
+        self.rows = {item["seat"]: {"harness": item["harness"], "harness_session": item["session"],
+                                    "model": "model", "pid": item["pid"],
                                     "proc_start": item["proc_start"], "tombstoned_at": 1,
                                     "tombstone_reason": "observed-dead"} for item in leads}
+        self.warnings, self.finish_fails = [], set()
         self.live = {}
         self.sessions = {item["seat"]: item["session"] for item in leads}
         self.held = False
         self.inflight, self.intents, self.failures, self.vetoes = set(), {}, {}, {}
         self.revived, self.sent, self.reports = [], [], set()
         self.tmux, self.started = True, 0
+        self.projects = [(item["project"], item["seat"]) for item in leads]
+
+    def designations(self):
+        return self.projects
 
     def now_ms(self):
         return self.now
@@ -206,6 +215,8 @@ class RecoveryTests(unittest.TestCase):
             body = {"leads": leads, "results": {"pij-a": {"status": "attempting", "reason": ""}}}
             self.db.execute("UPDATE mass_loss_recovery SET state='launching',body=?", (json.dumps(body),))
         fake.reports.add("pij-a")
+        fake.rows["pij-a"].update(tombstoned_at=None, pid=50, proc_start=50)
+        fake.live[50] = (1, 50, "copilot")
         Recovery(self.db, self.outbox, fake, dry_run=False).tick()
         self.assertEqual(fake.revived, [])
         self.assertIn("back 1: a pij-a. skipped 1: b pij-b (watcher restarted", self.alerts()[0])
@@ -228,6 +239,50 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(fake.revived, [])
         self.assertEqual(len(self.alerts()), 1)
 
+    def test_changed_model_or_harness_is_not_revived(self):
+        leads = [lead("pij-model", "a"), lead("pij-harness", "b")]
+        fake = Fake(leads)
+        fake.rows["pij-model"]["model"] = "other"
+        fake.rows["pij-harness"]["harness"] = "codex"
+        self.begin(leads, fake=fake)
+        self.assertEqual(fake.revived, [])
+        self.assertEqual(self.alerts()[0].count("its harness or model changed"), 2)
+
+    def test_report_from_a_seat_that_no_longer_matches_is_not_back(self):
+        fake, recovery = self.begin([lead("pij-a", "a")])
+        fake.rows["pij-a"]["model"] = "other"
+        fake.reports.add("pij-a")
+        recovery.tick()
+        self.assertEqual(self.alerts(), [])
+        fake.now += 900_000
+        recovery.tick()
+        self.assertIn("STUCK 1: a pij-a (reported, but the running seat does not match", self.alerts()[0])
+
+    def test_unresolved_intent_is_named_even_when_the_lead_reports_back(self):
+        leads = [lead("pij-finish", "a"), lead("pij-crash", "b")]
+        fake = Fake(leads)
+        fake.finish_fails.add("pij-finish")
+        fake.warnings = ["hold-expired"]
+        fake, recovery = self.begin(leads[:1], fake=fake)
+        fake.reports.add("pij-finish")
+        recovery.tick()
+        self.assertIn("back 1: a pij-finish (inflight)", self.alerts()[0])
+        self.assertIn("Desk warnings: hold-expired", self.alerts()[0])
+
+        crashed = Fake(leads[1:])
+        crashed.rows["pij-crash"].update(tombstoned_at=None, pid=50, proc_start=50)
+        crashed.live[50] = (1, 50, "copilot")
+        crashed.intents["pij-crash"] = "open"
+        crashed.reports.add("pij-crash")
+        with self.db:
+            arm(self.db, "incident-2", crashed.now, leads[1:])
+            body = {"leads": leads[1:], "results": {
+                "pij-crash": {"status": "attempting", "reason": "", "intent": "intent may be open"}}}
+            self.db.execute("UPDATE mass_loss_recovery SET state='launching',body=? WHERE incident='incident-2'",
+                            (json.dumps(body),))
+        Recovery(self.db, self.outbox, crashed, dry_run=False).tick()
+        self.assertIn("back 1: b pij-crash (inflight)", self.alerts()[-1])
+
     def test_missing_tmux_is_started_once_before_launching(self):
         leads = [lead("pij-a", "a"), lead("pij-b", "b")]
         fake = Fake(leads)
@@ -240,13 +295,33 @@ class RecoveryTests(unittest.TestCase):
         leads = [lead("pij-c", "c", "claude"), lead("pij-o", "outpost")]
         fake, _ = self.begin(leads, dry_run=True)
         self.assertEqual((fake.revived, fake.sent, fake.intents), ([], [], {}))
-        self.assertIn("pij-o copilot model=model conversation=session-pij-o tmux=work:pij-o -> revive",
+        self.assertIn("pij-o copilot model=model conversation=session-pij-o tmux=work:pij-o -> would return",
                       self.log[0])
-        self.assertIn("-> skip (Claude-harness", self.log[1])
+        self.assertIn("-> skipped: Claude-harness", self.log[1])
         for row in fake.rows.values():
             row["tombstoned_at"] = None
         fake.live[10] = (1, 100, "copilot")
-        self.assertIn("-> revive", plan_lines(leads, fake, None, what_if=True)[0])
+        self.assertIn("-> would return", plan_lines(leads, fake, None, what_if=True)[0])
+
+    def test_every_designated_project_is_named_even_without_a_saved_lead(self):
+        leads = [lead("pij-o", "outpost")]
+        fake = Fake(leads)
+        fake.projects = [("closed", "pij-closed"), ("gone", "pij-gone"), ("outpost", "pij-o"),
+                         ("thin", "pij-thin"), ("wedding", "pij-o")]
+        fake.rows["pij-closed"] = {"tombstoned_at": 1, "tombstone_reason": "owner-close", "model": "m"}
+        fake.rows["pij-thin"] = {"tombstoned_at": None, "harness": "copilot", "harness_session": "s",
+                                 "model": None, "pid": 1, "proc_start": 1}
+        lines = plan_lines(leads, fake, None)
+        self.assertEqual(len(lines), 4)
+        self.assertIn("1. outpost, wedding pij-o ", lines[0])
+        self.assertIn("closed pij-closed model=m -> skipped: retired on purpose (owner-close)", lines[1])
+        self.assertIn("gone pij-gone model=unknown -> skipped: no registry record", lines[2])
+        self.assertIn("record incomplete (model)", lines[3])
+        fake, recovery = self.begin(leads, fake=fake)
+        fake.reports.add("pij-o")
+        recovery.tick()
+        self.assertEqual(fake.revived, ["pij-o"])
+        self.assertIn("back 1: outpost, wedding pij-o. skipped 3: closed pij-closed", self.alerts()[0])
 
     def test_armed_monitor_keeps_the_pre_loss_leads_with_the_detected_alert(self):
         monitor = Monitor(self.db, arm_recovery=True)

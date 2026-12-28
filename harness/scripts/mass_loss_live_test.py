@@ -1,4 +1,5 @@
 import hashlib
+import json
 import subprocess
 import tempfile
 import unittest
@@ -25,10 +26,19 @@ class LiveTests(unittest.TestCase):
             ["/x/pij-rs", "revive", "pij-a", "--session", "work", "--name", "lead", "--json"]])
 
     def test_revive_separates_daemon_refusal_from_unknown_outcome(self):
+        refusal = json.dumps({"ok": False, "details": {"code": "E-RS-REVIVE-LIVE", "seat": "pij-a"}})
         with self.assertRaisesRegex(Refused, "E-RS-REVIVE-LIVE"):
-            self.live(1, stderr="E-RS-REVIVE-LIVE: seat is running").revive("pij-a", "work", None)
-        with self.assertRaises(RuntimeError):
-            self.live(1, stderr="connection reset").revive("pij-a", "work", None)
+            self.live(1, stdout=refusal).revive("pij-a", "work", None)
+        unknown = (
+            {"stderr": "launched, then: E-RS-REVIVE-LIVE seat is running"},
+            {"stdout": refusal, "stderr": "warning"},
+            {"stdout": refusal + "\nmore output"},
+            {"stdout": refusal.replace("pij-a", "pij-other")},
+            {"stdout": refusal.replace("-LIVE", "-LATER")},
+        )
+        for output in unknown:
+            with self.assertRaises(RuntimeError):
+                self.live(1, **output).revive("pij-a", "work", None)
 
     def test_tmux_is_never_started_and_unknown_state_is_not_absent(self):
         self.assertFalse(self.live(1, stderr="no server running on /tmp/x").tmux_running())

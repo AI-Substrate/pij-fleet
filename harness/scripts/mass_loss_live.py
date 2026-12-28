@@ -21,6 +21,8 @@ DESK_PIN = {
 }
 ROW = ("SELECT id,harness,harness_session,model,pid,proc_start,state,"
        "tombstoned_at,tombstone_reason,pane FROM seats")
+# Refusals the daemon answers before it creates a pane (crates/daemon/src/http/revive.rs).
+PRELAUNCH = {"E-RS-REVIVE-LIVE", "E-RS-REVIVE-COLD", "E-RS-REVIVE-CONVERSATION-LIVE", "E-RS-REVIVE-HUMAN"}
 
 
 def load_desk(directory, pin=None):
@@ -65,6 +67,10 @@ class Live:
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute(sql, values)]
+
+    def designations(self):
+        rows = self._query("SELECT slug,prime_id FROM projects WHERE prime_id IS NOT NULL ORDER BY slug")
+        return [(row["slug"], row["prime_id"]) for row in rows]
 
     def row(self, seat):
         rows = self._query(f"{ROW} WHERE id=?", (seat,))
@@ -121,11 +127,24 @@ class Live:
         result = self.runner(command, capture_output=True, text=True, timeout=60)
         if result.returncode == 0:
             return
-        output = f"{result.stdout}\n{result.stderr}"
-        start = output.find("E-RS-REVIVE-")
-        if start >= 0:
-            raise Refused(output[start:].split()[0].strip('",:'))
+        code = self._refusal(seat, result)
+        if code:
+            raise Refused(code)
         raise RuntimeError("revive did not confirm")
+
+    @staticmethod
+    def _refusal(seat, result):
+        """The code, only when the whole answer is the daemon's pre-launch refusal of this seat."""
+        if result.stderr.strip():
+            return None
+        try:
+            answer = json.loads(result.stdout)
+            details = answer["details"]
+            if answer["ok"] is False and details["seat"] == seat and details["code"] in PRELAUNCH:
+                return details["code"]
+        except (ValueError, KeyError, TypeError):
+            pass
+        return None
 
     def send(self, seat, msg_id, text):
         address = os.environ.get("PIJ_RS_ADDR", "127.0.0.1:7461")
