@@ -73,7 +73,13 @@ A lead counts as **back** only when a new process holds the saved harness,
 conversation and model, and it runs `pij report now 'back <incident>'`
 after receiving one message from `pij-fleet-watch`. After 15 minutes without
 that it is **stuck**; a later report sends one "late, now back" line. A lead
-that registers late has its recovery intent closed when it reports.
+that registers late has its recovery intent closed when it reports, but only if
+it is still the intent this recovery opened; otherwise it is left untouched and
+the alert says so.
+
+The recovery report lists stuck leads first, then skipped, then back. A report
+too long for one message drops the reasons (they stay in the watcher log) before
+it drops any name.
 
 If a recovery step fails three times running, one "lead recovery is failing"
 alert is sent. Other incidents keep running.

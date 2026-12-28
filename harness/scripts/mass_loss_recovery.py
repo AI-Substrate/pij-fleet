@@ -20,6 +20,9 @@ LATE_MS = 86_400_000
 SPACING_S = 2
 BIND_S = 90
 FIRST_PROJECT = "outpost"
+ROOM = 3700
+NOT_OURS = ("another recovery intent is open for this seat, or the watcher has no record of its own; "
+            "left untouched, check Desk's intents")
 
 MESSAGE = (
     "[fleet watcher] The fleet lost many seats at once (incident {incident}). Your seat was revived "
@@ -45,7 +48,8 @@ def limit_reason(db, now_ms, reset_ms):
         return db.execute(
             "SELECT COUNT(*) FROM mass_loss_recovery WHERE started_ms>?", (since,)).fetchone()[0]
 
-    if started_since(max(now_ms - DAY_MS, reset_ms)) >= DAILY_CAP:
+    # A reset dated in the future would switch the cap off until then.
+    if started_since(max(now_ms - DAY_MS, reset_ms if reset_ms <= now_ms else 0)) >= DAILY_CAP:
         return CAPPED
     if started_since(now_ms - LIMIT_MS):
         return "limit of one recovery per 30 minutes"
@@ -426,6 +430,8 @@ class Recovery:
                 results[seat] = {"status": "attempting", "reason": "", "intent": "intent may be open"}
                 self._save(incident, "launching", body)
                 token = lease.begin_intent(seat, lead["session"], "fleet-watch recovery")
+                results[seat]["token"] = token
+                self._save(incident, "launching", body)
             except Exception as error:
                 # Desk can save the intent and still fail, so ask rather than assume none.
                 results[seat] = {"status": "skipped", "reason": str(error)[:120],
@@ -533,11 +539,19 @@ class Recovery:
         seat = lead["seat"]
         try:
             with self.surfaces.lock() as lease:
+                lease.check_clear()
+                lease.validate_intents()
                 try:
                     lease.check_intent(seat)
                 except Exception as error:
-                    if getattr(error, "code", None) != "inflight" or error.session != lead["session"]:
+                    if getattr(error, "code", None) != "inflight":
                         raise
+                    # A later incident may hold this seat now; only our own token may be closed.
+                    if (error.token, error.session) != (result.get("token"), lead["session"]):
+                        result["intent"] = NOT_OURS
+                        return
+                    if not returned(lead, self.surfaces):
+                        return
                     lease.finish_intent(seat, error.token, "bound")
             result["intent"] = None
         except Exception as error:
@@ -547,8 +561,29 @@ class Recovery:
         results = body["results"]
         designations, problem = designated(self.surfaces)
         unsaved, extra_problem = unsaved_extras(body["leads"], designations, self.surfaces)
+        uncovered_names = [*uncovered(body["leads"], designations, self.surfaces), *unsaved]
+        extra_notes = [text for text in (problem, extra_problem) if text]
+
+        def build(reasons):
+            return self._groups(body, designations, uncovered_names, note, extra_notes, reasons)
+
+        detail = build(True)
+        if len(detail) > ROOM:
+            # Every name matters more than any reason; the reasons stay in the log.
+            self.log(f"recovery {incident} full report: {detail}")
+            detail = f"{build(False)}. Reasons are in the watcher log"
+        # A name outside the alert grammar stays in the text, so it cannot stop the whole alert.
+        alert = Alert(incident, "recovery", tuple(sorted(
+            lead["seat"] for lead in body["leads"] if SEAT.fullmatch(lead["seat"]))), detail=detail)
+        self._save(incident, "reported" if unfinished(results) else "done", body,
+                   alerts=(alert,), now_ms=self.surfaces.now_ms())
+
+    @staticmethod
+    def _groups(body, designations, uncovered_names, note, extra_notes, reasons):
+        results = body["results"]
         groups = []
-        for status, title in (("back", "back"), ("stuck", "STUCK"), ("skipped", "skipped"),
+        # What needs a person comes first, so a long list is only ever cut at the good news.
+        for status, title in (("stuck", "STUCK"), ("skipped", "skipped"), ("back", "back"),
                               ("running", "already running, not touched")):
             names = []
             for lead in body["leads"]:
@@ -557,23 +592,17 @@ class Recovery:
                     reason = result["reason"] if status in ("stuck", "skipped") and not note else ""
                     name = labels(designations, lead["seat"], lead["project"])
                     notes = "; ".join(filter(None, (reason, result.get("intent"))))
-                    names.append(f"{name} {lead['seat']}" + (f" ({notes})" if notes else ""))
+                    names.append(f"{name} {lead['seat']}" + (f" ({notes})" if notes and reasons else ""))
             if status == "skipped":
-                names += [f"{name} {seat} ({reason})" for name, seat, _, reason
-                          in [*uncovered(body["leads"], designations, self.surfaces), *unsaved]]
+                names += [f"{name} {seat}" + (f" ({reason})" if reasons else "")
+                          for name, seat, _, reason in uncovered_names]
             if names:
                 groups.append(f"{title} {len(names)}: {', '.join(names)}")
         if note:
             groups.insert(0, f"no leads revived: {note}")
         if body.get("warnings"):
             groups.append(f"Desk warnings: {', '.join(body['warnings'])}")
-        groups += [text for text in (problem, extra_problem) if text]
-        # A name outside the alert grammar stays in the text, so it cannot stop the whole alert.
-        alert = Alert(incident, "recovery", tuple(sorted(
-            lead["seat"] for lead in body["leads"] if SEAT.fullmatch(lead["seat"]))),
-                      detail=". ".join(groups) or "no recorded leads")
-        self._save(incident, "reported" if unfinished(results) else "done", body,
-                   alerts=(alert,), now_ms=self.surfaces.now_ms())
+        return ". ".join(groups + extra_notes) or "no recorded leads"
 
     def _late(self, incident, started, body):
         for lead in body["leads"]:
@@ -591,7 +620,8 @@ class Recovery:
                 alert = Alert(
                     re.sub(r"[^a-zA-Z0-9_.-]", "-", f"{incident}-{seat}")[:63], "late",
                     (seat,) if SEAT.fullmatch(seat) else (),
-                    detail=f"late, now back: {lead['project']} {seat}")
+                    detail=f"late, now back: {lead['project']} {seat}"
+                    + (f" ({result['intent']})" if result.get("intent") else ""))
                 self._save(incident, "reported", body, alerts=(alert,), now_ms=self.surfaces.now_ms())
         if not unfinished(body["results"]) or self.surfaces.now_ms() - started >= LATE_MS:
             self._save(incident, "done", body)

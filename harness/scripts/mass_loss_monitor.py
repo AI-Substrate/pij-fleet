@@ -265,7 +265,7 @@ class Monitor:
                     wanted = before | set(alert.seats)
                     lost = [lead for seat, lead in lead_cache.items() if seat in wanted]
                     recover.append((alert.incident, lost))
-                    if lost and limit_reason(self.db, now_ms, self.cap_reset_ms()) is None:
+                    if snapshots[alert.incident] and limit_reason(self.db, now_ms, self.cap_reset_ms()) is None:
                         alerts[index] = replace(alert, detail=RETURNING)
         pending = [item for item in pending if item["at"] > now_ms - 300_000]
         state.update({"baseline": sorted(baseline), "pending": pending})

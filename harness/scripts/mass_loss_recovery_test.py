@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 from mass_loss_detector import Death, Lead
 from mass_loss_monitor import Monitor
-from mass_loss_outbox import Outbox
+from mass_loss_outbox import Alert, Outbox
 from mass_loss_recovery import Recovery, Refused, arm, plan_lines, prepare
 
 INCIDENT = "incident-1"
@@ -38,7 +38,8 @@ class Lease:
 
     def check_intent(self, seat):
         if seat in self.fake.inflight or self.fake.intents.get(seat) == "open":
-            raise Blocked("inflight", session=self.fake.sessions.get(seat), token=seat)
+            raise Blocked("inflight", session=self.fake.sessions.get(seat),
+                          token=self.fake.tokens.get(seat, "someone-elses"))
 
     def start_if_absent(self):
         self.fake.started += 1
@@ -48,11 +49,14 @@ class Lease:
         self.fake.intents[seat] = "open"
         if seat in self.fake.begin_fails:
             raise OSError("directory fsync")
-        return seat
+        self.fake.tokens[seat] = f"{seat}-token-{len(self.fake.revived)}"
+        return self.fake.tokens[seat]
 
     def finish_intent(self, seat, token, outcome):
         if seat in self.fake.finish_fails:
             raise OSError("disk")
+        if token != self.fake.tokens[seat]:
+            raise Blocked("intent-invalid")
         self.fake.intents[seat] = outcome
 
 
@@ -76,6 +80,7 @@ class Fake:
         self.listed = [item["seat"] for item in leads if item.get("extra")]
         self.begin_fails = set()
         self.cap_reset, self.slow = 0, set()
+        self.tokens, self.on_lock = {}, None
 
     def cap_reset_ms(self):
         return self.cap_reset
@@ -97,6 +102,8 @@ class Fake:
 
     @contextmanager
     def lock(self):
+        if self.on_lock:
+            self.on_lock()
         yield Lease(self)
 
     def healthy(self):
@@ -238,7 +245,8 @@ class RecoveryTests(unittest.TestCase):
         fake.live[50] = (1, 50, "copilot")
         Recovery(self.db, self.outbox, fake, dry_run=False).tick()
         self.assertEqual(fake.revived, [])
-        self.assertIn("back 1: a pij-a. skipped 1: b pij-b (watcher restarted", self.alerts()[0])
+        self.assertIn("skipped 1: b pij-b (watcher restarted before its attempt). back 1: a pij-a",
+                      self.alerts()[0])
 
     def test_second_loss_within_30_minutes_is_named_not_revived(self):
         fake, recovery = self.begin([lead("pij-a", "a")])
@@ -292,12 +300,14 @@ class RecoveryTests(unittest.TestCase):
         crashed.rows["pij-crash"].update(tombstoned_at=None, pid=50, proc_start=50)
         crashed.live[50] = (1, 50, "copilot")
         crashed.intents["pij-crash"] = "open"
+        crashed.tokens["pij-crash"] = "crash-token"
         crashed.finish_fails.add("pij-crash")
         crashed.reports.add("pij-crash")
         with self.db:
             arm(self.db, "incident-2", crashed.now, leads[1:])
             body = {"leads": leads[1:], "results": {
-                "pij-crash": {"status": "attempting", "reason": "", "intent": "intent may be open"}}}
+                "pij-crash": {"status": "attempting", "reason": "", "intent": "intent may be open",
+                              "token": "crash-token"}}}
             self.db.execute("UPDATE mass_loss_recovery SET state='launching',started_ms=?,body=? "
                             "WHERE incident='incident-2'", (crashed.now, json.dumps(body)))
         Recovery(self.db, self.outbox, crashed, dry_run=False).tick()
@@ -341,7 +351,8 @@ class RecoveryTests(unittest.TestCase):
         fake.reports.add("pij-o")
         recovery.tick()
         self.assertEqual(fake.revived, ["pij-o"])
-        self.assertIn("back 1: outpost, wedding pij-o. skipped 3: closed pij-closed", self.alerts()[0])
+        self.assertTrue(self.alerts()[0].startswith("skipped 3: closed pij-closed"), self.alerts()[0])
+        self.assertIn("back 1: outpost, wedding pij-o", self.alerts()[0])
 
     def test_intent_saved_by_a_failing_begin_is_still_named_and_nothing_is_revived(self):
         leads = [lead("pij-a", "a")]
@@ -425,9 +436,9 @@ class RecoveryTests(unittest.TestCase):
         save = recovery._save
 
         def crash(incident, state, body, **more):
+            save(incident, state, body, **more)
             if state == "merged":
                 raise OSError("power")
-            save(incident, state, body, **more)
 
         recovery._save = crash
         with self.assertRaises(OSError):
@@ -449,14 +460,14 @@ class RecoveryTests(unittest.TestCase):
                 self.assertIn("touch reset-file", self.alerts()[-1])
 
     def test_loss_alert_asks_not_to_reopen_only_while_leads_are_coming_back(self):
-        def detected(armed, started=0):
+        def detected(armed, started=0, lost_lead=0):
             db = sqlite3.connect(":memory:")
             self.addCleanup(db.close)
             monitor = Monitor(db, arm_recovery=armed)
             for number in range(started):
                 db.execute("INSERT INTO mass_loss_recovery VALUES (?,1,2000,'done','{}')", (str(number),))
             ids = frozenset(f"pij-test-{n}" for n in range(20))
-            leads = (Lead("pij-test-0", "p", "copilot", "s", "m", 10, 100, "work", "w"),)
+            leads = (Lead(f"pij-test-{lost_lead}", "p", "copilot", "s", "m", 10, 100, "work", "w"),)
             monitor.check(now_ms=1000, alive=ids, absent={}, deaths=(), leads=leads, complete=True)
             deaths = tuple(Death(f"pij-test-{i}", 2000, "observed-dead") for i in range(10))
             monitor.check(now_ms=3000, alive=ids - {d.seat for d in deaths}, absent={}, deaths=deaths,
@@ -470,6 +481,61 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn(wording, detected(True))
         self.assertNotIn("reopen", detected(False))
         self.assertNotIn("reopen", detected(True, started=3))
+        self.assertNotIn("reopen", detected(True, lost_lead=15), "only workers were lost")
+
+    def test_a_late_lead_never_closes_an_intent_it_did_not_open(self):
+        def late(number, meddle):
+            leads = [lead("pij-a", "a")]
+            fake = Fake(leads)
+            fake.slow.add("pij-a")
+            fake, recovery = self.begin(leads, fake=fake, incident=f"incident-{number}")
+            fake.register("pij-a")
+            fake.reports.add("pij-a")
+            meddle(fake)
+            recovery.tick()
+            self.assertEqual(fake.intents, {"pij-a": "open"}, number)
+            self.db.execute("DELETE FROM mass_loss_recovery")
+
+        late(1, lambda fake: fake.tokens.update({"pij-a": "a-newer-incident"}))
+        self.assertIn("left untouched", self.alerts()[-1])
+
+        def vanishes_before_the_lock(fake):
+            fake.on_lock = fake.live.clear
+
+        late(2, vanishes_before_the_lock)
+
+    def test_a_long_report_names_every_stuck_lead(self):
+        leads = [lead(f"pij-lead-{n:02}", f"project-{n:02}") for n in range(80)]
+        fake = Fake(leads)
+        fake, recovery = self.begin(leads, fake=fake)
+        fake.reports = {item["seat"] for item in leads[:10]}
+        fake.now += 900_000
+        recovery.tick()
+        sent = []
+        transport = type("T", (), {"send": lambda _, alert, repeat: sent.append(alert.text(repeat=repeat)) or "ok"})()
+        self.outbox.flush(fake.now, {"telegram": transport, "outpost": transport}, dry_run=False)
+        self.assertLessEqual(len(sent[0]), 3900)
+        for item in leads:
+            self.assertIn(item["seat"], sent[0])
+        self.assertIn("STUCK 70: ", sent[0])
+        self.assertTrue(any("full report" in line for line in self.log))
+
+        huge = Alert("incident-huge", "recovery", tuple(f"pij-seat-{n:03}" for n in range(400)),
+                     detail="STUCK 400: " + ", ".join(f"pij-seat-{n:03}" for n in range(400)))
+        text = huge.text(repeat=False)
+        self.assertLessEqual(len(text), 3900)
+        named = sum(1 for seat in huge.seats if seat in text)
+        self.assertTrue(text.endswith(f", and {400 - named} more seats: see the watcher log"))
+
+    def test_a_reset_dated_in_the_future_does_not_switch_the_cap_off(self):
+        leads = [lead("pij-a", "a")]
+        for number in range(1, 5):
+            fake = Fake(leads)
+            fake.now = number * 3_600_000
+            fake.cap_reset = 10 ** 12
+            self.begin(leads, fake=fake, incident=f"incident-{number}")
+        self.assertEqual(fake.revived, [])
+        self.assertIn("daily cap of 3", self.alerts()[-1])
 
     def test_armed_monitor_keeps_the_pre_loss_leads_with_the_detected_alert(self):
         monitor = Monitor(self.db, arm_recovery=True)

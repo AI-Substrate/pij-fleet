@@ -49,7 +49,12 @@ class Alert:
         prefix = "repeat " if repeat else ""
         if self.stage in ("recovery", "late"):
             # The "Fleet <incident> <stage>:" opening is what Outpost matches on retry.
-            return f"Fleet {self.incident} {self.stage}: {prefix}{self.detail}"[:3900]
+            text = f"Fleet {self.incident} {self.stage}: {prefix}{self.detail}"
+            if len(text) <= 3900:
+                return text
+            kept = text[:3800].rsplit(", ", 1)[0]
+            left = sum(1 for seat in self.seats if not re.search(re.escape(seat) + r"(?![a-z0-9-])", kept))
+            return f"{kept}, and {left} more seats: see the watcher log"
         detail = {
             "detected": "seats down after a restart or not confirmed back" if self.after_restart else "mass loss detected",
             "uncertain": "tmux unavailable; previously live seats may be down" if self.incident.startswith("tmux-")
