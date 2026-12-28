@@ -35,14 +35,6 @@ default:
 
 install:
     @just _npm-bin-path
-    @PATH="$(npm prefix -g)/bin:$PATH" just _install
-
-_npm-bin-path:
-    @bin="$(npm prefix -g)/bin"; case ":$PATH:" in *":$bin:"*) ;; *) \
-      echo "npm global bin missing from PATH: $bin. Add this to your shell profile and run it now:"; \
-      echo 'export PATH="$(npm prefix -g)/bin:$PATH"' ;; esac
-
-_install:
     @echo "=== 1/5 npm dependencies ==="
     just _root-lock-npm-ci
     @echo
@@ -50,7 +42,7 @@ _install:
     just rs-install
     @echo
     @echo "=== 3/5 install omp + link managed surfaces ==="
-    just omp-install
+    PATH="$(npm prefix -g)/bin:$PATH" just omp-install
     @echo
     @echo "=== 4/5 link the pij skill and CLI ==="
     just pij-skill-link-global
@@ -58,10 +50,15 @@ _install:
     @if [ "$(uname -s)" = Linux ]; then echo "Skipping cache proxy LaunchAgent on Linux (optional: pij-rs cache-proxy)"; else just cache-proxy-autostart; fi
     @echo
     @echo "=== 5/5 doctor ==="
-    just doctor
-    just _copilot-native-install-check
+    PATH="$(npm prefix -g)/bin:$PATH" just doctor
+    PATH="$(npm prefix -g)/bin:$PATH" just _copilot-native-install-check
     @echo
     @echo "✓ install complete. Start the daemon with: just bounce-rs"
+
+_npm-bin-path:
+    @bin="$(npm prefix -g)/bin"; case ":$PATH:" in *":$bin:"*) ;; *) \
+      echo "npm global bin missing from PATH: $bin. Add this to your shell profile and run it now:"; \
+      echo 'export PATH="$(npm prefix -g)/bin:$PATH"' ;; esac
 
 # Build pij-rs in release mode from the canonical checkout, install a copy at
 # ~/.local/share/pij/bin/pij-rs and link it as `pij-rs` in npm's global bin (the
