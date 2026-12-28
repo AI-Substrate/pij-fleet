@@ -214,6 +214,101 @@ async fn project_rename_moves_live_records_and_reserves_all_former_slugs() {
 }
 
 #[tokio::test]
+async fn project_rename_moves_plugin_state_and_guards_stale_watch_writes() {
+    let fresh = FreshStore::new();
+    let pool = pij_store::open(&fresh.path()).await.unwrap();
+    let store = SqliteOrchestration::new(pool.clone());
+    let old = reserve_fixture_stream(&store).await.project;
+    store
+        .approve_plugin(&old, "news", "digest", 1)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO fyis(id,recipient,sender,body,held_at_ms,state,plugin_project,plugin_name)
+                 VALUES ('news','','pij-fyi-plugins','snapshot',2,'pending',?1,'news')",
+    )
+    .bind(&old)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let details = "INSERT INTO plugin_details VALUES ('news.json', ?1, 'news', 'current')";
+    let job = "INSERT INTO background_jobs(job_id,owner,title,command,out_path,state,started_at)
+               VALUES (?2,?1 || ':news','news','digest','out','queued',1)";
+    sqlx::query(details)
+        .bind(&old)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for id in ["watch-live", "ordinary"] {
+        sqlx::query(job)
+            .bind(&old)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let jobs = pij_store::background::SqliteBackground::new(pool.clone());
+    let stale_watch = jobs.get("watch-live").await.unwrap().unwrap();
+    store
+        .rename_project(&old, "reroll", "rename", &SeatId::from("pij-renamer"), 3)
+        .await
+        .unwrap();
+    let status = store.plugin_status("reroll", "news", None).await.unwrap();
+    assert_eq!(status.approval.as_deref(), Some("digest"));
+    assert!(status.unread);
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fyis f JOIN plugin_details d ON d.project=f.plugin_project
+         JOIN background_jobs j ON j.owner=d.project || ':' || d.name
+         WHERE d.project='reroll' AND f.body='snapshot' AND j.job_id='watch-live'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 1);
+    let owner: String =
+        sqlx::query_scalar("SELECT owner FROM background_jobs WHERE job_id='ordinary'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(owner, format!("{old}:news"));
+    sqlx::query("UPDATE background_jobs SET state='done', finished_at=4, exit_code=1 WHERE job_id='watch-live'")
+        .execute(&pool).await.unwrap();
+    jobs.finish_plugin_watch(&old, "news", &stale_watch)
+        .await
+        .unwrap();
+    let current = jobs.get("watch-live").await.unwrap().unwrap();
+    assert!(!current.notified);
+    jobs.finish_plugin_watch("reroll", "news", &current)
+        .await
+        .unwrap();
+    assert!(jobs.get("watch-live").await.unwrap().unwrap().notified);
+    assert!(store.approve_plugin(&old, "news", "late", 4).await.is_err());
+    assert!(
+        sqlx::query(job)
+            .bind(&old)
+            .bind("watch-late")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    for stale in [
+        "UPDATE background_jobs SET owner=?1 || ':news' WHERE job_id='watch-live'",
+        "UPDATE fyis SET plugin_project=?1 WHERE plugin_name='news'",
+        "UPDATE plugin_details SET project=?1 WHERE name='news'",
+        "INSERT INTO plugin_details VALUES ('late.json', ?1, 'late', 'current')",
+        "INSERT INTO fyis(id,recipient,sender,body,held_at_ms,state,plugin_project,plugin_name)
+         VALUES ('late','','plugin','late',4,'pending',?1,'late')",
+    ] {
+        let err = sqlx::query(stale)
+            .bind(&old)
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("project renamed"), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn project_rename_refuses_mid_delivery_without_mutating_any_rows() {
     let fresh = FreshStore::new();
     let pool = pij_store::open(&fresh.path()).await.unwrap();

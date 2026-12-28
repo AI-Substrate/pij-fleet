@@ -166,10 +166,17 @@ impl SqliteOrchestration {
             for table in [
                 "task_assignments", "claims", "deliveries", "community_pointers",
                 "community_assignments", "community_outputs", "role_requests", "closed_role_requests",
+                "fyi_plugins", "plugin_details",
             ] {
                 sqlx::query(&format!("UPDATE {table} SET project=?2 WHERE project=?1"))
                     .bind(&old).bind(&new).execute(&mut *tx).await.map_err(adapter_error)?;
             }
+            sqlx::query("UPDATE fyis SET plugin_project=?2 WHERE plugin_project=?1")
+                .bind(&old).bind(&new).execute(&mut *tx).await.map_err(adapter_error)?;
+            sqlx::query(
+                "UPDATE background_jobs SET owner=?2 || substr(owner, instr(owner, ':')) \
+                 WHERE job_id GLOB 'watch-*' AND substr(owner, 1, instr(owner, ':')-1)=?1",
+            ).bind(&old).bind(&new).execute(&mut *tx).await.map_err(adapter_error)?;
             sqlx::query("DELETE FROM projects WHERE slug=?1")
                 .bind(&old).execute(&mut *tx).await.map_err(adapter_error)?;
             sqlx::query("INSERT INTO project_renames (old_slug, new_slug, why, actor, at) VALUES (?1, ?2, ?3, ?4, ?5)")

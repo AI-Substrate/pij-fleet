@@ -1,0 +1,16 @@
+{
+  "dd": {"schema":"builder/plan"},
+  "sections":[
+    {"name":"meta","value":{"title":"pij-fyi-plugins","slug":"pij-fyi-plugins","ordinal":259,"status":"in-progress","summary":"Project-owned facts without waking the prime.","backpressure":"assets/backpressure.dd.json#rows"}},
+    {"name":"summary","value":"Schedule on completed turns. Use the held FYI claim transaction as the delivery baseline. Commands execute only as approved snapshots; the built-in walks worktrees off the runtime."},
+    {"name":"goals","value":["Give the designated prime a current snapshot on its next turn."]},
+    {"name":"non_goals","value":["No deletion, idle timer, seat inventory or node-count plugin."]},
+    {"name":"acceptance_criteria","value":[
+      {"id":"ac-0001","claim":"A project retains cadence across restarts and primes. Only claims advance the delivery baseline; unread facts replace without waking.","state":"unchecked","pressure":"assets/backpressure.dd.json#rows/bp-0001"},
+      {"id":"ac-0002","claim":"No periodic process cost by default. One bounded command or one Git launch per due run.","state":"unchecked","pressure":"assets/backpressure.dd.json#rows/bp-0002"}
+    ]},
+    {"name":"phases","value":[{"id":"ph-0001","title":"Scheduled facts","brief":"Persistence, scheduling, approval, built-in, CLI and proof.","state":"unchecked"}]},
+    {"name":"tasks","value":[]},
+    {"name":"done_when","value":{}}
+  ]
+}

@@ -22,6 +22,7 @@ mod identity;
 mod lifecycle;
 pub mod memory_turn;
 mod output;
+pub(crate) mod plugins;
 mod pod;
 mod report;
 mod requests;
@@ -264,6 +265,8 @@ enum Endpoint {
     Claims,
     /// `pij delivered <pr>`, run once by the merger (plan 196, ruling C23).
     Delivered,
+    /// Machine-local FYI plugin configuration, approval and execution.
+    FyiPlugins,
     /// `pij requests` and `pij requests withdraw` (plan 212, F59).
     Requests,
     /// The `pij` block that ends a seat's reply, handed over by its harness at
@@ -280,7 +283,7 @@ enum Endpoint {
 }
 
 impl Endpoint {
-    const ALL: [Self; 66] = [
+    const ALL: [Self; 67] = [
         Self::Health,
         Self::Register,
         Self::Spawn,
@@ -341,6 +344,7 @@ impl Endpoint {
         Self::Claim,
         Self::Claims,
         Self::Delivered,
+        Self::FyiPlugins,
         Self::Requests,
         Self::TurnEnd,
         Self::SeatAuthError,
@@ -406,6 +410,7 @@ impl Endpoint {
             Self::Claim => "/v1/claim",
             Self::Claims => "/v1/claims",
             Self::Delivered => "/v1/delivered",
+            Self::FyiPlugins => "/v1/fyi-plugins",
             Self::Requests => "/v1/requests",
             Self::TurnEnd => "/v1/turn-end",
             Self::SeatAuthError => "/v1/seat/auth-error",
@@ -469,6 +474,7 @@ impl Endpoint {
             | Self::Claim
             | Self::Claims
             | Self::Delivered
+            | Self::FyiPlugins
             | Self::Requests
             | Self::TurnEnd
             | Self::SeatAuthError
@@ -732,6 +738,7 @@ fn router_with_optional_federation(
                     | Endpoint::Claim
                     | Endpoint::Claims
                     | Endpoint::Delivered
+                    | Endpoint::FyiPlugins
                     | Endpoint::Requests
                     | Endpoint::TurnEnd
                     | Endpoint::SeatAuthError
@@ -815,6 +822,7 @@ fn router_with_optional_federation(
             Endpoint::Output | Endpoint::Outputs => {
                 router.route(endpoint.path(), post(output::handle))
             }
+            Endpoint::FyiPlugins => router.route(endpoint.path(), post(plugins::handle)),
             Endpoint::Claim | Endpoint::Claims | Endpoint::Delivered => {
                 router.route(endpoint.path(), post(claims::handle))
             }

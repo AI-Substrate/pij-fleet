@@ -977,6 +977,11 @@ pub trait Queue: Send + Sync {
     /// How many FYIs wait for `recipient`.
     async fn pending_fyi_count(&self, recipient: &SeatId) -> Result<u64>;
 
+    /// Only ordinary holds may contribute to a warm wake.
+    async fn flushable_fyi_count(&self, recipient: &SeatId) -> Result<u64> {
+        self.pending_fyi_count(recipient).await
+    }
+
     /// The FYIs one claim delivered to `recipient` (plan 159): every row
     /// settled at `claimed_at_ms`, oldest first, bodies in full. Read-only, so
     /// a digest's reader can see the whole pile it summarised.

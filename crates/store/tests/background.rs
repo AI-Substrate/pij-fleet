@@ -43,6 +43,53 @@ async fn setup() -> (FreshStore, StorePool, SqliteBackground) {
 }
 
 #[tokio::test]
+async fn watch_failures_warn_once_even_after_claim_and_reset_on_success() {
+    let (_db, pool, bg) = setup().await;
+    sqlx::query("INSERT INTO projects(slug,created_by,created_at,prime_id) VALUES('demo','prime',0,'prime')")
+        .execute(&pool).await.unwrap();
+    let store = bg.plugin_store();
+    store
+        .approve_plugin("demo", "news", &queued("watch").command, 1)
+        .await
+        .unwrap();
+    for (i, (code, delay, notice)) in [
+        (7, 60_000, true),
+        (7, 120_000, false),
+        (0, 0, false),
+        (7, 60_000, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("watch-{i}");
+        let mut job = queued(&id);
+        job.started_at = 1_000 + i as u64 * 200_000;
+        let now = job.started_at + 100;
+        bg.insert(&job).await.unwrap();
+        bg.finish(&id, BackgroundState::Done, Some(code), now)
+            .await
+            .unwrap();
+        let finished = bg.get(&id).await.unwrap().unwrap();
+        for _ in 0..2 {
+            bg.finish_plugin_watch("demo", "news", &finished)
+                .await
+                .unwrap();
+        }
+        let status = store.plugin_status("demo", "news", None).await.unwrap();
+        assert_eq!(
+            status.watch_retry_ms,
+            if delay == 0 { 0 } else { now as i64 + delay }
+        );
+        assert_eq!(status.unread, notice);
+        sqlx::query("UPDATE fyis SET state='delivered',settled_at_ms=? WHERE state='pending'")
+            .bind(now as i64)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn background_pending_excludes_notified_history_and_preserves_reconciliation_order() {
     let (fresh, pool, background) = setup().await;
     let mut live = queued("queued");

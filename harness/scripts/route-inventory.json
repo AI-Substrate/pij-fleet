@@ -629,6 +629,12 @@
 		},
 		{
 			"method": "POST",
+			"path": "/v1/fyi-plugins",
+			"authority": "machine-public",
+			"reason": "Local machine bearer controls machine approvals and runs, including scripts without a seat. No peer bearer or seat assertion."
+		},
+		{
+			"method": "POST",
 			"path": "/v1/delivered",
 			"authority": "seat-authority",
 			"class": "role-and-holder",

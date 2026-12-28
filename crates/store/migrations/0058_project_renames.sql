@@ -55,4 +55,27 @@ CREATE TRIGGER closed_role_requests_project_update BEFORE UPDATE OF project ON c
 WHEN EXISTS (SELECT 1 FROM project_renames WHERE old_slug = NEW.project)
 BEGIN SELECT RAISE(ABORT, 'project renamed'); END;
 
-PRAGMA user_version = 55;
+-- fyi_plugins.project already references projects(slug). The other plugin
+-- keys are nullable, denormalized, or shared with ordinary seat jobs.
+CREATE TRIGGER fyis_project_insert BEFORE INSERT ON fyis
+WHEN NEW.plugin_project IS NOT NULL AND EXISTS (SELECT 1 FROM project_renames WHERE old_slug = NEW.plugin_project)
+BEGIN SELECT RAISE(ABORT, 'project renamed'); END;
+CREATE TRIGGER fyis_project_update BEFORE UPDATE OF plugin_project ON fyis
+WHEN NEW.plugin_project IS NOT NULL AND EXISTS (SELECT 1 FROM project_renames WHERE old_slug = NEW.plugin_project)
+BEGIN SELECT RAISE(ABORT, 'project renamed'); END;
+CREATE TRIGGER plugin_details_project_insert BEFORE INSERT ON plugin_details
+WHEN EXISTS (SELECT 1 FROM project_renames WHERE old_slug = NEW.project)
+BEGIN SELECT RAISE(ABORT, 'project renamed'); END;
+CREATE TRIGGER plugin_details_project_update BEFORE UPDATE OF project ON plugin_details
+WHEN EXISTS (SELECT 1 FROM project_renames WHERE old_slug = NEW.project)
+BEGIN SELECT RAISE(ABORT, 'project renamed'); END;
+CREATE TRIGGER watch_project_insert BEFORE INSERT ON background_jobs
+WHEN NEW.job_id GLOB 'watch-*' AND EXISTS (
+    SELECT 1 FROM project_renames WHERE old_slug = substr(NEW.owner, 1, instr(NEW.owner, ':')-1))
+BEGIN SELECT RAISE(ABORT, 'project renamed'); END;
+CREATE TRIGGER watch_project_update BEFORE UPDATE OF owner, job_id ON background_jobs
+WHEN NEW.job_id GLOB 'watch-*' AND EXISTS (
+    SELECT 1 FROM project_renames WHERE old_slug = substr(NEW.owner, 1, instr(NEW.owner, ':')-1))
+BEGIN SELECT RAISE(ABORT, 'project renamed'); END;
+
+PRAGMA user_version = 58;

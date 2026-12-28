@@ -785,6 +785,12 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// List, run or approve project FYI plugins.
+    #[command(disable_help_flag = true)]
+    FyiPlugins {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// List role requests, or withdraw a queued one (plan 212, F59).
     #[command(disable_help_flag = true)]
     Requests {
@@ -1638,6 +1644,14 @@ async fn run(cli: Cli) -> ExitCode {
             "output"
         };
         println!("{}", pij_core::outputs::help(family));
+        return ExitCode::SUCCESS;
+    }
+    if let Command::FyiPlugins { args } = &cli.command
+        && pij_core::directory::wants_help(args)
+    {
+        println!(
+            "pij fyi-plugins [list|run NAME|approve NAME|fire NAME [--text TEXT]] [--project SLUG]\nRead `pij docs get fyi-plugins` before approving a script on this machine."
+        );
         return ExitCode::SUCCESS;
     }
     // Claim help needs no daemon either (plan 196).
@@ -2505,6 +2519,7 @@ async fn run(cli: Cli) -> ExitCode {
         Command::Claim { args } => claims_verb(&client, "claim", &args, cli.json).await,
         Command::Claims { args } => claims_verb(&client, "claims", &args, cli.json).await,
         Command::Delivered { args } => claims_verb(&client, "delivered", &args, cli.json).await,
+        Command::FyiPlugins { args } => claims_verb(&client, "fyi-plugins", &args, cli.json).await,
         Command::Docs { .. } | Command::AgentsStartHere { .. } => {
             unreachable!("docs returned before the runtime")
         }
@@ -4943,6 +4958,7 @@ async fn claims_verb(client: &DaemonClient, family: &str, args: &[String], json:
 fn render_claims(family: &str, data: &Value) -> String {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
     match family {
+        "fyi-plugins" => text(&data["text"]),
         "claims" => {
             let rows = data["claims"].as_array().cloned().unwrap_or_default();
             let mut out = format!(
@@ -6093,6 +6109,7 @@ impl Command {
             Command::Claim { .. } => "pij claim",
             Command::Claims { .. } => "pij claims",
             Command::Delivered { .. } => "pij delivered",
+            Command::FyiPlugins { .. } => "pij fyi-plugins",
             Command::Requests { .. } => "pij requests",
             Command::SendFile { .. } => "pij send-file",
             Command::File { .. } => "pij file",
@@ -7365,6 +7382,7 @@ PEC notice";
                 "claim",
                 "claims",
                 "delivered",
+                "fyi-plugins",
                 "requests",
                 // Files through the daemons (Jordan, 2026-11-28).
                 "send-file",

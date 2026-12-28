@@ -35,6 +35,7 @@ export interface RsNativeRoute extends RouteIdentity {
 		| "claims"
 		| "community"
 		| "delivered"
+		| "fyi-plugins"
 		| "docs"
 		| "output"
 		| "outputs"
@@ -368,6 +369,7 @@ export const RS_ROUTE_TABLE: readonly RsRouteRow[] = [
 			"claims",
 			"community",
 			"delivered",
+			"fyi-plugins",
 			"output",
 			"outputs",
 			"pod",

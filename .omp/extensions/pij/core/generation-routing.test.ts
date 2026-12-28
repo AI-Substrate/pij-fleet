@@ -341,6 +341,7 @@ describe("explicit generation forcing", () => {
 			"claims",
 			"community",
 			"delivered",
+			"fyi-plugins",
 			"output",
 			"outputs",
 			"pod",

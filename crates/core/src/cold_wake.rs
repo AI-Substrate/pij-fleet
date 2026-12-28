@@ -76,10 +76,26 @@ pub struct ModelPrice {
     pub output: f64,
 }
 
-/// List prices (platform.claude.com, checked 2026-10-01). ESTIMATES for the
+/// List prices (platform.claude.com, checked 2026-12-21). ESTIMATES for the
 /// refusal and the seat views only; they never decide anything. Keys are
 /// [`price_key`] form: no provider prefix, `-` between version numbers.
 pub const PRICES_USD_PER_MTOK: &[(&str, ModelPrice)] = &[
+    (
+        "claude-opus-5-6",
+        ModelPrice {
+            cache_write_1h: 8.0,
+            cache_read: 0.20,
+            output: 20.0,
+        },
+    ),
+    (
+        "claude-sonnet-5-6",
+        ModelPrice {
+            cache_write_1h: 4.0,
+            cache_read: 0.10,
+            output: 10.0,
+        },
+    ),
     (
         "claude-opus-5-5",
         ModelPrice {
@@ -830,6 +846,10 @@ mod tests {
         assert!(close(opus, 5.39289), "{opus}");
         let sonnet = wake_estimate_usd("github-copilot/claude-sonnet-5.5", 600_000).unwrap();
         assert!(close(sonnet, 2.93803), "{sonnet}");
+        let opus_56 = wake_estimate_usd("claude-opus-5-6", 600_000).unwrap();
+        assert!(close(opus_56, 5.39289), "{opus_56}");
+        let sonnet_56 = wake_estimate_usd("claude-sonnet-5-6", 600_000).unwrap();
+        assert!(close(sonnet_56, 2.696445), "{sonnet_56}");
         let haiku = wake_estimate_usd("claude-haiku-4-5", 150_000).unwrap();
         assert!(close(haiku, 0.389015), "{haiku}");
         assert_eq!(wake_estimate_usd("some-new-model", 600_000), None);

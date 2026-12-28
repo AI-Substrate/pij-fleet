@@ -18,6 +18,8 @@ pub struct PriceTable {
 impl Default for PriceTable {
     fn default() -> Self {
         let models = BTreeMap::from([
+            ("opus-5.6".to_string(), Prices::opus_5_6()),
+            ("sonnet-5.6".to_string(), Prices::sonnet_5_6()),
             ("opus-5.5".to_string(), Prices::opus_5_5()),
             ("sonnet-5.5".to_string(), Prices::sonnet_5_5()),
             ("haiku-4.5".to_string(), Prices::haiku_4_5()),

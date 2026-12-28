@@ -565,6 +565,8 @@ pub(crate) fn models_for_harness(kind: Harness) -> Result<Vec<ModelRow>> {
             kind,
             "claude",
             &[
+                "claude-opus-5-6",
+                "claude-sonnet-5-6",
                 "claude-opus-5-5",
                 "claude-sonnet-5-5",
                 "claude-opus-5",
@@ -677,6 +679,15 @@ mod tests {
         assert!(rows.iter().any(|row| {
             row.runtime == "claude" && row.provider == "claude" && row.selector == "claude-fable-5"
         }));
+    }
+
+    #[test]
+    fn claude_catalog_leads_with_opus_and_sonnet_5_6() {
+        let rows = super::models_for_harness(Harness::Claude).expect("claude aliases");
+        for (index, model) in ["claude-opus-5-6", "claude-sonnet-5-6"].iter().enumerate() {
+            assert_eq!(rows[index].selector, *model);
+            assert_eq!(rows[index].request_model_id, *model);
+        }
     }
 
     #[test]

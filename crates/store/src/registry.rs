@@ -109,7 +109,7 @@ pub(crate) async fn tombstone_in_transaction(
     // records how many. Close, reap and revive all pass through here.
     let dropped = sqlx::query(
         "UPDATE fyis SET state = 'dropped', settled_at_ms = ?2, \
-         settled_via = 'tombstone' WHERE recipient = ?1 AND state = 'pending'",
+         settled_via = 'tombstone' WHERE recipient = ?1 AND state = 'pending' AND plugin_project IS NULL",
     )
     .bind(seat.as_str())
     .bind(event.at as i64)
@@ -596,7 +596,7 @@ impl Registry for SqliteRegistry {
                     // concurrent tombstone, role or declaration is never overwritten.
                     let affected = sqlx::query(
                         "UPDATE seats SET state = ?2, seq = ?3 \
-                         WHERE id = ?1 AND tombstoned_at IS NULL",
+                         WHERE id = ?1 AND tombstoned_at IS NULL AND state != ?2",
                     )
                     .bind(seat.as_str())
                     .bind(state.as_str())
