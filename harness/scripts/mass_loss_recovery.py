@@ -315,10 +315,18 @@ class Recovery:
         flagged = [(seat, result) for seat, result in body["results"].items() if result.get("intent")]
         if not flagged:
             return
+        sessions = {lead["seat"]: lead["session"] for lead in body["leads"]}
         try:
             with self.surfaces.lock() as lease:
                 for seat, result in flagged:
                     result["intent"] = open_intent(lease, seat)
+                    # Time has passed: the open intent may now be a later attempt's.
+                    try:
+                        lease.check_intent(seat)
+                    except Exception as error:
+                        if (getattr(error, "code", None) == "inflight"
+                                and (error.token, error.session) != (result.get("token"), sessions.get(seat))):
+                            result["intent"] = NOT_OURS
         except Exception as error:
             self.log(f"recovery intents not rechecked: {error}")
 

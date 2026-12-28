@@ -313,6 +313,16 @@ class RecoveryTests(unittest.TestCase):
         Recovery(self.db, self.outbox, crashed, dry_run=False).tick()
         self.assertIn("back 1: b pij-crash (inflight)", self.alerts()[-1])
 
+        for number, saved in enumerate(({"token": "mine"}, {}), 3):
+            other = Fake(leads[1:])
+            other.intents["pij-crash"] = "open"
+            other.tokens["pij-crash"] = "a-later-attempt"
+            result = {"status": "attempting", "reason": "", "intent": "intent may be open", **saved}
+            recovery = Recovery(self.db, self.outbox, other, dry_run=False)
+            body = {"leads": leads[1:], "results": {"pij-crash": result}}
+            recovery._recheck_intents(body)
+            self.assertIn("left untouched", result["intent"], number)
+
     def test_missing_tmux_is_started_once_before_launching(self):
         leads = [lead("pij-a", "a"), lead("pij-b", "b")]
         fake = Fake(leads)
