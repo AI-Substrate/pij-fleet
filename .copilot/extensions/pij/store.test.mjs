@@ -13,6 +13,7 @@ import {
 	createNativeReporter,
 	DaemonClient,
 	FileJournal,
+	HOLD_ESCALATION_MS,
 	NativeBridge,
 	NativeCompletion,
 	NativeError,
@@ -764,6 +765,8 @@ test("native discard recovery: concurrent journal rearm preserves one exclusive 
 	await first.accept(claim.message, "recovered-native");
 	assert.equal(await second.rearm(claim.message, "discarded-native"), false);
 	assert.equal((await second.load(claim.message)).nativeId, "recovered-native");
+	assert.equal(await second.rearm(claim.message, "recovered-native"), false,
+		"a second kill during recovery cannot rearm the recovered acceptance twice");
 });
 
 test("native consumption: accepted send stays unacknowledged until matching user message", async (t) => {
@@ -3807,6 +3810,131 @@ function endOwnedTurn(f) {
 	nativeTerminal(f, "assistant-current");
 }
 
+test("resume warning: consumed exact native message is not redelivered", () => {
+	const completion = new NativeCompletion(
+		{ msg_id: "consumed-steer", from: "pij-peer", body: "one" },
+		"0",
+	);
+	completion.bind("native-consumed");
+	completion.observe({
+		type: "user.message",
+		id: "native-consumption",
+		data: { messageId: "native-consumed" },
+	});
+	completion.observe({
+		type: "session.warning",
+		id: "steering-warning",
+		data: {
+			warningType: "steering_not_delivered",
+			originatingMessageId: "native-consumed",
+		},
+	});
+	assert.equal(completion.consumption.eventId, "native-consumption");
+	assert.equal(completion.discardedNativeId, undefined);
+});
+
+test("resume warning: exact undelivered native message is marked once for discard recovery", () => {
+	const completion = new NativeCompletion(
+		{ msg_id: "lost-steer", from: "pij-peer", body: "lost" },
+		"0",
+	);
+	completion.bind("native-lost-steer");
+	completion.observe({
+		type: "session.warning",
+		id: "steering-warning",
+		data: {
+			warningType: "steering_not_delivered",
+			originatingMessageId: "native-lost-steer",
+		},
+	});
+	completion.observe({
+		type: "session.warning",
+		id: "second-warning",
+		data: {
+			warningType: "steering_not_delivered",
+			originatingMessageId: "native-lost-steer",
+		},
+	});
+	assert.equal(completion.discardedNativeId, "native-lost-steer");
+	assert.equal(completion.triggered.size, 0);
+});
+
+test("resume warning: several undelivered native messages are matched independently", () => {
+	const first = new NativeCompletion({ msg_id: "first", from: "pij-peer", body: "1" }, "0");
+	const second = new NativeCompletion({ msg_id: "second", from: "pij-peer", body: "2" }, "0");
+	first.bind("native-first");
+	second.bind("native-second");
+	second.observe({
+		type: "session.warning",
+		id: "second-warning",
+		data: {
+			warningType: "steering_not_delivered",
+			originatingMessageId: "native-second",
+		},
+	});
+	assert.equal(first.discardedNativeId, undefined);
+	assert.equal(second.discardedNativeId, "native-second");
+});
+
+test("resume warning: an unmatched warning is uncertain and redelivers once, not forever", () => {
+	const completion = new NativeCompletion(
+		{ msg_id: "unknown-warning", from: "pij-peer", body: "unknown" },
+		"0",
+	);
+	completion.bind("native-accepted");
+	completion.observe({
+		type: "session.warning",
+		id: "unmatched-warning",
+		data: {
+			warningType: "steering_not_delivered",
+			originatingMessageId: "native-from-another-accepted-message",
+		},
+	});
+	assert.equal(completion.discardedNativeId, undefined);
+	assert.equal(completion.uncertainSteeringWarning, true);
+});
+
+test("resume with no warning leaves normal replay behavior unchanged", () => {
+	const completion = new NativeCompletion(
+		{ msg_id: "normal-replay", from: "pij-peer", body: "normal" },
+		"0",
+	);
+	completion.bind("native-normal");
+	completion.observe({
+		type: "session.resume",
+		id: "resume-event",
+		data: {},
+	});
+	assert.equal(completion.discardedNativeId, undefined);
+});
+
+test("resume acceptance: steering_not_delivered redelivers without a typed line", async (t) => {
+	const f = discardedQueueFixture();
+	t.after(() => f.bridge.stop());
+	f.state.processing = false;
+	const run = f.bridge.run();
+	await flush();
+	assert.equal(f.state.sends, 1);
+	f.history.push({
+		type: "session.warning",
+		id: "exact-lost-steering",
+		data: {
+			warningType: "steering_not_delivered",
+			originatingMessageId: "queued-native-1",
+		},
+	});
+	await flush();
+	await flush();
+	await flush();
+	assert.equal(f.state.sends, 2, "warning exact-match re-enqueues once");
+	assert.equal(
+		f.reports.filter((event) => event.kind === "inbox-acknowledged").length,
+		1,
+	);
+	f.bridge.stop();
+	await run;
+});
+
 test("C31: with steering on, the receiver claims into the turn its message started and still reports that turn once", async (t) => {
 	const f = fixture();
 	t.after(() => f.bridge.stop());
@@ -4693,6 +4821,62 @@ test("hydrafusion: a prompt seen only in history still owns the live fused outpu
 	);
 	f.bridge.stop();
 	await run;
+});
+
+test("receiver gap after escalation stays retryable instead of permanently stopping", async (t) => {
+	const f = fixture();
+	t.after(() => f.bridge.stop());
+	const completion = await f.bridge.newCompletion(claim.message, true, claim.job_id);
+	completion.bind("native-gap");
+	f.bridge.completion = completion;
+	completion.gapFirstSeenAt = f.bridge.now() - HOLD_ESCALATION_MS;
+	f.native.rpc.eventLog.tail = async () => ({ cursor: "after-gap" });
+	f.native.rpc.eventLog.read = async () => ({
+		events: [{ type: "assistant.message", id: "unrelated", data: { toolRequests: [] } }],
+		cursor: "gap-window",
+		hasMore: false,
+		cursorStatus: "ok",
+	});
+	await assert.rejects(
+		f.bridge.probeReceiver(completion),
+		(error) =>
+			error instanceof NativeError &&
+			error.retryable === true &&
+			error.holdKind === "receiver-gap",
+	);
+	assert.equal(f.bridge.receiverController.signal.aborted, false);
+	f.bridge.stop();
+});
+
+test("resume warning: a replay gap matching steering_not_delivered does not enter non-retryable hold", async (t) => {
+	const f = fixture();
+	t.after(() => f.bridge.stop());
+	const completion = await f.bridge.newCompletion(claim.message, true, claim.job_id);
+	completion.bind("native-lost-steer");
+	f.bridge.completion = completion;
+	completion.gapFirstSeenAt = f.bridge.now() - HOLD_ESCALATION_MS;
+	f.native.rpc.eventLog.tail = async () => ({ cursor: "after-warning" });
+	f.native.rpc.eventLog.read = async (request) =>
+		request.direction === "backward"
+			? {
+					events: [
+						{
+							type: "session.warning",
+							id: "steering-warning",
+							data: {
+								warningType: "steering_not_delivered",
+								originatingMessageId: "native-lost-steer",
+							},
+						},
+					],
+					cursor: "warning-window",
+					hasMore: false,
+					cursorStatus: "ok",
+				}
+			: { events: [], cursor: "0", hasMore: false, cursorStatus: "ok" };
+	await assert.doesNotReject(f.bridge.probeReceiver(completion));
+	assert.equal(completion.discardedNativeId, "native-lost-steer");
+	f.bridge.stop();
 });
 
 test("hydrafusion: a bounded history window's fused output orders its abort after a live prompt", async (t) => {
