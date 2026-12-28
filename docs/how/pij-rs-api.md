@@ -231,7 +231,9 @@ Every newly emitted daemon stdout/stderr line has a UTC RFC 3339 prefix,
 including multiline diagnostics. Existing appended log history is not rewritten.
 Orderly shutdown and panic unwind drain partial lines; SIGKILL cannot promise it.
 
-**Where the log lives and how big it gets (#90).** The daemon's stdout and
+**Where the log lives and how big it gets (#90).** On Linux under the
+`just rs-autostart` systemd user service, read the journal with
+`journalctl --user -u pij-rs-daemon.service`. For file-based launches, stdout and
 stderr go to `<state-dir>/daemon.log` (`~/.pij-rs/daemon.log`), opened by
 whichever launcher started it: `just bounce-rs` (`>>`), the `just rs-autostart`
 LaunchAgent (`StandardOutPath`) or `pij-rs daemon bounce`. When that file is the

@@ -31,10 +31,18 @@ default:
 #   4. Link the pij skill machine-wide and the `pij` CLI shim (`npm link`)
 #   5. Run `just doctor`
 #
-# Then start the daemon: `just bounce-rs` (or `pij-rs daemon`); on macOS,
-# `just rs-autostart` starts it at login.
+# Then start the daemon: `just bounce-rs` or `just rs-autostart` (launchd/systemd).
 
 install:
+    @just _npm-bin-path
+    @PATH="$(npm prefix -g)/bin:$PATH" just _install
+
+_npm-bin-path:
+    @bin="$(npm prefix -g)/bin"; case ":$PATH:" in *":$bin:"*) ;; *) \
+      echo "npm global bin missing from PATH: $bin. Add this to your shell profile and run it now:"; \
+      echo 'export PATH="$(npm prefix -g)/bin:$PATH"' ;; esac
+
+_install:
     @echo "=== 1/5 npm dependencies ==="
     just _root-lock-npm-ci
     @echo
@@ -47,8 +55,7 @@ install:
     @echo "=== 4/5 link the pij skill and CLI ==="
     just pij-skill-link-global
     npm link
-    @echo "(cache proxy, plan 228: its LaunchAgent; name an account with: pij-rs cache-proxy account <login>)"
-    just cache-proxy-autostart
+    @if [ "$(uname -s)" = Linux ]; then echo "Skipping cache proxy LaunchAgent on Linux (optional: pij-rs cache-proxy)"; else just cache-proxy-autostart; fi
     @echo
     @echo "=== 5/5 doctor ==="
     just doctor
@@ -79,6 +86,7 @@ rs-install:
 # Copilot extension, daemon health
 # and the Copilot cache proxy. Each one missing or stale prints its fix.
 doctor:
+    @just _npm-bin-path
     @global_npm_root="$(npm root -g)"; \
       pij_bin="$(command -v pij)"; \
       just _pij-bin-shape-check "$global_npm_root" "$pij_bin"
@@ -769,6 +777,10 @@ bounce-rs:
     bin="$(npm prefix -g)/bin"
     sh harness/scripts/install-pij-rs.sh "$built" "$bin" >/dev/null
     bin="$bin/pij-rs"
+    managed=no
+    if [ "$(uname -s)" = Linux ]; then
+      managed=$(bash harness/scripts/rs-systemd.sh state)
+    fi
     old=$(lsof -nP -iTCP:7461 -sTCP:LISTEN -t || true)
     # F238: SIGINT, the daemon's graceful stop, so its tmux control client leaves
     # through its teardown; then wait for the old pid before the new one starts.
@@ -918,6 +930,10 @@ bounce-rs:
           exit 1
         fi
       fi
+    fi
+    if [ "$managed" = active ]; then
+      systemctl --user restart pij-rs-daemon.service
+    elif [ -n "$old" ]; then
       kill -INT "$old" 2>/dev/null || true
       since=$SECONDS
       while kill -0 "$old" 2>/dev/null && [ $((SECONDS - since)) -lt 30 ]; do /bin/sleep 0.2; done
@@ -935,16 +951,20 @@ bounce-rs:
     fi
     # Telegram worker is OPT-IN by env (crates/daemon/src/lib.rs); a bare restart silently turns it off.
     # The idle-holder nudge is OFF in a bare daemon (Config::idle_nudge, F144) and ON from this recipe
-    # and rs-autostart (F147); `PIJ_IDLE_NUDGE=0 just bounce-rs` turns it off for one bounce.
-    mkdir -p "$HOME/.pij-rs"
-    (PIJ_RETIRED_HARNESSES="${PIJ_RETIRED_HARNESSES-pi}" PIJ_TELEGRAM_ENV="${PIJ_TELEGRAM_ENV:-$HOME/.pij/telegram.env}" PIJ_IDLE_NUDGE="$idle_nudge" nohup "$bin" daemon >> "$HOME/.pij-rs/daemon.log" 2>&1 &)
+    # and rs-autostart (F147). A managed restart uses the unit's saved environment.
+    if [ "$managed" = inactive ]; then
+      systemctl --user start pij-rs-daemon.service
+    elif [ "$managed" = no ]; then
+      mkdir -p "$HOME/.pij-rs"
+      (PIJ_RETIRED_HARNESSES="${PIJ_RETIRED_HARNESSES-pi}" PIJ_TELEGRAM_ENV="${PIJ_TELEGRAM_ENV:-$HOME/.pij/telegram.env}" PIJ_IDLE_NUDGE="$idle_nudge" nohup "$bin" daemon >> "$HOME/.pij-rs/daemon.log" 2>&1 &)
+    fi
     sleep 1.5
     new=$(lsof -nP -iTCP:7461 -sTCP:LISTEN -t || true)
     [ -n "$new" ] && [ "$new" != "$old" ] || { echo "bounce-rs: daemon did not come back (old=$old new=$new)" >&2; exit 1; }
     "$bin" ping
     echo "bounce-rs: pid $old -> $new"
 
-# Start the production rs daemon at login (launchd LaunchAgent, RunAtLoad only).
+# Start the production rs daemon at login (systemd user service or launchd LaunchAgent).
 # launchd execs Apple-signed /bin/sh, which execs pij-rs: after the 2026-09-27 macOS
 # upgrade launchd killed the ad-hoc (cargo linker-signed) binary at login with
 # OS_REASON_CODESIGNING "Launch Constraint Violation" while a shell ran it fine.
@@ -963,6 +983,7 @@ rs-autostart:
       0|off|false) idle_nudge=0 ;;
       *) echo "rs-autostart: PIJ_IDLE_NUDGE must be 1, on, true, 0, off or false (case-insensitive); nothing was changed" >&2; exit 2 ;;
     esac
+    if [ "$(uname -s)" = Linux ]; then exec bash harness/scripts/rs-systemd.sh on "$idle_nudge"; fi
     label=dev.pij.rs-daemon
     bin="$(npm prefix -g)/bin/pij-rs"
     plist="$HOME/Library/LaunchAgents/$label.plist"
@@ -993,11 +1014,14 @@ rs-autostart:
       launchctl bootstrap "gui/$(id -u)" "$plist" && echo "rs-autostart: installed and started $label"
     fi
 
-# Remove the login LaunchAgent. Does not stop a running daemon.
+# Remove the LaunchAgent or stop and disable the systemd user service.
 rs-autostart-off:
+    #!/bin/sh
+    set -eu
+    if [ "$(uname -s)" = Linux ]; then exec bash harness/scripts/rs-systemd.sh off; fi
     launchctl bootout "gui/$(id -u)/dev.pij.rs-daemon" 2>/dev/null || true
     rm -f "$HOME/Library/LaunchAgents/dev.pij.rs-daemon.plist"
-    @echo "rs-autostart: removed"
+    echo "rs-autostart: removed"
 
 # Run the Copilot cache-proxy sidecar (plan 228) at login and keep it running:
 # `pij-rs cache-proxy` on 127.0.0.1:7471, its own LaunchAgent, so a daemon bounce
