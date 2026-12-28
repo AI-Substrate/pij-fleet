@@ -349,6 +349,9 @@ impl PaneObserver {
         let wanted: BTreeSet<String> = seats
             .into_iter()
             .filter(|seat| seat.tombstoned_at.is_none())
+            // A human seat's pane is a person's terminal: never tapped, and
+            // never typed into, so there is no composer to gate.
+            .filter(|seat| seat.harness.is_agent())
             .filter_map(|seat| seat.pane)
             .collect();
         let all_panes = match self.tmux.list_panes().await {

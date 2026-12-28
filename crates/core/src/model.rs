@@ -143,6 +143,10 @@ pub enum Harness {
     Pi,
     /// Oh My Pi.
     Omp,
+    /// No harness: a plain shell a person uses (`pij adopt --human`). Never a
+    /// model, never a composer: messages queue and are pulled with
+    /// `pij inbox --wait`, and no cost, context or revive path applies.
+    Human,
 }
 
 impl Harness {
@@ -154,6 +158,7 @@ impl Harness {
             Harness::Codex => "codex",
             Harness::Pi => "pi",
             Harness::Omp => "omp",
+            Harness::Human => "human",
         }
     }
 
@@ -167,8 +172,17 @@ impl Harness {
             "codex" => Some(Harness::Codex),
             "pi" => Some(Harness::Pi),
             "omp" => Some(Harness::Omp),
+            "human" => Some(Harness::Human),
             _ => None,
         }
+    }
+}
+
+impl Harness {
+    /// Whether a model runs behind this seat. `false` only for
+    /// [`Harness::Human`]: nothing to price, compact, restart or type into.
+    pub const fn is_agent(self) -> bool {
+        !matches!(self, Harness::Human)
     }
 }
 
@@ -541,6 +555,9 @@ pub struct SeatDescriptor {
     /// False for legacy rows, pre-bind spawns, and retired or replaced incarnations.
     #[serde(default)]
     pub native_extension_delivery: bool,
+    /// Private app-server endpoint for this Codex launch, never a shared daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_socket: Option<String>,
 
     // --- bind evidence (R5 items 13-15) ------------------------------------
     //
@@ -722,6 +739,7 @@ impl SeatDescriptor {
             tombstone_reason: None,
             cross_session_inbound_accept: None,
             native_extension_delivery: false,
+            codex_socket: None,
             spawn_id: None,
             model: None,
             provider: None,
@@ -987,6 +1005,8 @@ pub enum DeliveryOrigin {
     /// Bytes submitted into a tmux pane — and nothing more. The pane accepted
     /// the write, but no recipient process acknowledged or decoded it.
     TypedToPane,
+    /// Submitted to Codex. A warning marks an unconfirmed, at-most-once send.
+    CodexSocket,
     /// Bytes accepted by a socket or RPC endpoint — and nothing more. The
     /// recipient process observed the write, but did not acknowledge the message.
     InjectedToTransport,
@@ -1008,7 +1028,7 @@ impl DeliveryOrigin {
         match self {
             DeliveryOrigin::TypedToPane => 0,
             DeliveryOrigin::InjectedToTransport => 1,
-            DeliveryOrigin::VerifiedArrival => 2,
+            DeliveryOrigin::VerifiedArrival | DeliveryOrigin::CodexSocket => 2,
             DeliveryOrigin::ReaderRead => 3,
         }
     }

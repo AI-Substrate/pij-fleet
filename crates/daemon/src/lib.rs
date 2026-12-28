@@ -17,6 +17,7 @@ pub mod carry;
 pub mod cheap_return;
 mod claude_bind;
 pub mod codex_bind;
+mod codex_socket;
 pub mod community;
 mod compaction_wake;
 pub mod death_sweep;
@@ -249,6 +250,8 @@ pub struct Services {
     /// Which Codex thread each pane runs, read from the pane's own Codex
     /// process (plan 181): the binder's evidence and a Codex caller's check.
     pub codex_threads: Arc<dyn codex_bind::CodexThreads>,
+    /// Private app-server sockets, one per launch.
+    pub codex_sockets: PathBuf,
     /// ddocs as resolved once at daemon start (plan 190, ruling C10).
     pub ddocs: Arc<community::ddocs::Ddocs>,
     /// The community directory's single writer (plan 190).
@@ -897,6 +900,10 @@ pub async fn build_services(config: &Config, pane_signal_dir: &Path) -> Result<S
                 .join(transfers::DIR),
         )),
         codex_threads,
+        codex_sockets: pane_signal_dir
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("codex"),
         ddocs,
         community: community_writer,
         directory,

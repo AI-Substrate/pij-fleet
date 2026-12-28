@@ -1,0 +1,4 @@
+› Ask Codex to do anything
+
+  Status line timed out · /statusline
+  ← for agents · ? for shortcuts                                                          ⚠ 1 warning · f2 to view

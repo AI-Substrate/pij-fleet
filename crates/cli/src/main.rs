@@ -114,6 +114,9 @@ enum Command {
         /// Durable stderr tail source for a failed launch.
         #[arg(long)]
         log_file: PathBuf,
+        /// Per-launch Codex endpoint selected by the daemon.
+        #[arg(long)]
+        codex_socket: Option<PathBuf>,
         /// Harness being launched, so its pane-dependent arguments can be
         /// appended once tmux has named the pane.
         #[arg(long, value_parser = parse_harness)]
@@ -199,12 +202,21 @@ enum Command {
     /// The pane form is the one `/pij ready` types. Identity is derived from the
     /// pane by the daemon, never asserted here: this process is a short-lived
     /// child of the seat, so its own pid is not the seat's.
+    ///
+    /// `--human` adopts a person's plain shell pane as a human seat (type
+    /// human-window): no harness, bound to the pane's shell. Nothing is ever
+    /// typed into it; read its mail with `pij inbox --wait [ms] [--json]` from
+    /// that pane, and `pij send` there sends as it. Refused outside tmux, and
+    /// in a pane running an agent harness (adopt that as its harness).
     Adopt {
         /// Pane to adopt. Defaults to `$TMUX_PANE`.
         pane: Option<String>,
-        /// Host harness.
+        /// Host harness: claude, copilot, codex, pi or omp.
+        #[arg(long, required_unless_present = "human", conflicts_with = "human")]
+        harness: Option<String>,
+        /// Adopt a person's plain shell as a human seat (no harness).
         #[arg(long)]
-        harness: String,
+        human: bool,
         /// Governing seat. Omitted means UNSAID — an existing parent survives.
         #[arg(long)]
         parent: Option<String>,
@@ -1302,6 +1314,7 @@ async fn run(cli: Cli) -> ExitCode {
     if let Command::SpawnChild {
         status_file,
         log_file,
+        codex_socket,
         harness,
         command,
     } = &cli.command
@@ -1315,7 +1328,7 @@ async fn run(cli: Cli) -> ExitCode {
                     .map(OsString::from),
             );
         }
-        return run_spawn_child(status_file, log_file, &command);
+        return run_spawn_child(status_file, log_file, &command, codex_socket.as_deref()).await;
     }
     if let Command::Send {
         command: Some(command),
@@ -1745,6 +1758,7 @@ async fn run(cli: Cli) -> ExitCode {
         Command::Adopt {
             pane,
             harness,
+            human,
             parent,
             role,
             extension_build,
@@ -1754,9 +1768,22 @@ async fn run(cli: Cli) -> ExitCode {
             take_over,
             why,
         } => {
+            let harness = if human {
+                pij_core::model::Harness::Human.as_str().to_string()
+            } else {
+                harness.expect("clap requires --harness unless --human")
+            };
+            let pane = pane.or_else(|| std::env::var("TMUX_PANE").ok());
+            if human && pane.is_none() {
+                eprintln!(
+                    "pij adopt --human: not in tmux ($TMUX_PANE is unset). A human seat is bound \
+                     to a tmux pane: run it inside tmux."
+                );
+                return ExitCode::from(2);
+            }
             warn_caller_claude_home(&harness);
             let mut argv = adopt_argv(
-                pane.or_else(|| std::env::var("TMUX_PANE").ok()).as_deref(),
+                pane.as_deref(),
                 &harness,
                 parent
                     .or_else(|| std::env::var("PIJ_PARENT_ID").ok())
@@ -2144,7 +2171,21 @@ async fn run(cli: Cli) -> ExitCode {
             } else {
                 let mut caller = caller_context();
                 caller.session_id = Some(target.to_string());
-                emit(&client.inbox(&target, wait, &caller).await, cli.json)
+                let response = client.inbox(&target, wait, &caller).await;
+                if let Some(messages) = response
+                    .data
+                    .as_ref()
+                    .filter(|m| response.ok && !cli.json && !m.is_empty())
+                {
+                    for message in messages {
+                        println!("{}", render_inbox_message(message));
+                    }
+                    if let Some(meta) = &response.meta {
+                        println!("{meta}");
+                    }
+                    return ExitCode::SUCCESS;
+                }
+                emit(&response, cli.json)
             }
         }
 
@@ -3822,6 +3863,23 @@ fn held_fyi_output(
     Some(line)
 }
 
+fn render_inbox_message(message: &pij_core::model::Msg) -> String {
+    use pij_core::address::render_destination;
+    use pij_core::directory::shell_word;
+    let sender = render_destination(&pij_core::model::Destination {
+        seat: message.from.clone(),
+        machine: message.from_machine.clone(),
+    });
+    format!(
+        "[pij from {}; msg_id={}]\n{}\nReply: pij send {} \"reply\" --in-reply-to {}",
+        json!(sender),
+        json!(message.msg_id),
+        message.body,
+        shell_word(&sender),
+        shell_word(&message.msg_id),
+    )
+}
+
 fn emit<T: serde::Serialize>(envelope: &Envelope<T>, json: bool) -> ExitCode {
     if json && let Some(raw) = &envelope.raw_json {
         print!("{raw}");
@@ -4987,6 +5045,13 @@ fn render_whoami(envelope: &Envelope<pij_core::model::SeatDescriptor>) -> String
             seat.extension_build.as_deref().unwrap_or("unknown"),
             seat.extension_path.as_deref().unwrap_or("unknown")
         );
+        if seat.harness == pij_core::model::Harness::Codex {
+            output.push_str(if seat.codex_socket.is_some() {
+                "\ndelivery: codex-socket"
+            } else {
+                "\ndelivery: tmux"
+            });
+        }
     }
     output
 }
@@ -5476,7 +5541,128 @@ fn write_exit_status(status_file: &Path, code: i32) -> std::io::Result<()> {
     std::fs::rename(&staged, status_file)
 }
 
-fn run_spawn_child(status_file: &Path, log_file: &Path, command: &[OsString]) -> ExitCode {
+fn codex_server(args: &[OsString], socket: &Path) -> std::io::Result<Vec<OsString>> {
+    use std::os::unix::fs::DirBuilderExt;
+    if socket.try_exists()? {
+        return Err(std::io::Error::other("Codex socket path already occupied"));
+    }
+    let bin = args
+        .iter()
+        .position(|s| Path::new(s).is_absolute() || !s.as_encoded_bytes().contains(&b'='))
+        .ok_or_else(|| std::io::Error::other("missing Codex executable"))?;
+    let mut server = args[..=bin].to_vec();
+    server.extend([
+        "app-server".into(),
+        "--listen".into(),
+        format!("unix://{}", socket.display()).into(),
+    ]);
+    // The server hosts tool shells. Keep seat, pane and config overrides on
+    // both processes; resume, model and approval flags belong to the TUI.
+    for pair in args[bin + 1..].windows(2) {
+        if pair[0] == "-c" {
+            server.extend_from_slice(pair);
+        }
+    }
+    let parent = socket
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing socket directory"))?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)?;
+    Ok(server)
+}
+
+async fn run_codex_tui(
+    server: &mut std::process::Child,
+    socket: &Path,
+    command: &[OsString],
+) -> std::io::Result<i32> {
+    let start = std::time::Instant::now();
+    while !socket.try_exists()? {
+        if let Some(status) = server.try_wait()? {
+            return Err(std::io::Error::other(format!(
+                "Codex app-server exited: {status}"
+            )));
+        }
+        if start.elapsed() >= Duration::from_secs(10) {
+            return Err(std::io::Error::other("Codex socket startup timed out"));
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let status = tokio::process::Command::new(&command[0])
+        .kill_on_drop(true)
+        .args(&command[1..])
+        .arg("--remote")
+        .arg(format!("unix://{}", socket.display()))
+        .status()
+        .await?;
+    Ok(status.code().unwrap_or(1))
+}
+
+async fn stop_codex_server(child: &mut std::process::Child, socket: &Path) {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    use std::os::unix::fs::FileTypeExt;
+
+    // The server owns the real listener. Give it time to unlink that file
+    // itself; never follow the alias into Codex's shared directory.
+    let mut exited = match child.try_wait() {
+        Ok(status) => status.is_some(),
+        Err(error) => {
+            eprintln!("pij-rs: checking Codex app-server exit: {error}");
+            false
+        }
+    };
+    if !exited {
+        let pid = Pid::from_raw(i32::try_from(child.id()).expect("child pid fits pid_t"));
+        if let Err(error) = kill(pid, Signal::SIGTERM) {
+            eprintln!("pij-rs: terminating Codex app-server: {error}");
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    exited = true;
+                    break;
+                }
+                Ok(None) => tokio::time::sleep(Duration::from_millis(25)).await,
+                Err(error) => {
+                    eprintln!("pij-rs: polling Codex app-server exit: {error}");
+                    break;
+                }
+            }
+        }
+    }
+    if !exited && let Err(error) = child.kill() {
+        eprintln!("pij-rs: stopping Codex app-server: {error}");
+    }
+    if let Err(error) = child.wait() {
+        eprintln!("pij-rs: waiting for Codex app-server: {error}");
+    }
+    let cleanup = socket.symlink_metadata().and_then(|meta| {
+        let kind = meta.file_type();
+        if kind.is_socket() || kind.is_symlink() {
+            std::fs::remove_file(socket)
+        } else {
+            Err(std::io::Error::other(
+                "not a socket or symlink; left in place",
+            ))
+        }
+    });
+    if let Err(error) = cleanup
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("pij-rs: removing Codex socket: {error}");
+    }
+}
+
+async fn run_spawn_child(
+    status_file: &Path,
+    log_file: &Path,
+    command: &[OsString],
+    socket: Option<&Path>,
+) -> ExitCode {
     let Some((executable, args)) = command.split_first() else {
         eprintln!("pij-rs spawn child: no executable followed `--`");
         return ExitCode::from(2);
@@ -5489,11 +5675,28 @@ fn run_spawn_child(status_file: &Path, log_file: &Path, command: &[OsString]) ->
             parent.display()
         );
     }
-    let mut child = match ProcessCommand::new(executable)
-        .args(args)
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+    let launch = || {
+        let mut cmd = ProcessCommand::new(executable);
+        let signals = if let Some(socket) = socket {
+            // A pane hangup can leave the server alive after its TUI and
+            // wrapper disappear. Install both listeners before creating it.
+            use tokio::signal::unix::{SignalKind, signal};
+            cmd.args(codex_server(args, socket)?)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null());
+            Some((
+                signal(SignalKind::hangup())?,
+                signal(SignalKind::terminate())?,
+            ))
+        } else {
+            cmd.args(args);
+            None
+        };
+        cmd.stderr(Stdio::piped())
+            .spawn()
+            .map(|child| (child, signals))
+    };
+    let (mut child, signals) = match launch() {
         Ok(child) => child,
         Err(error) => {
             let message = format!("could not launch {executable:?}: {error}");
@@ -5519,7 +5722,7 @@ fn run_spawn_child(status_file: &Path, log_file: &Path, command: &[OsString]) ->
     let log_file = log_file.to_path_buf();
     let copier = std::thread::spawn(move || {
         let mut input = stderr;
-        let mut terminal = std::io::stderr().lock();
+        let mut terminal = std::io::stderr();
         let mut log = std::fs::File::create(&log_file).ok();
         let mut buffer = [0_u8; 8 * 1024];
         loop {
@@ -5538,11 +5741,24 @@ fn run_spawn_child(status_file: &Path, log_file: &Path, command: &[OsString]) ->
             }
         }
     });
-    let code = match child.wait() {
-        Ok(status) => status.code().unwrap_or(1),
-        Err(error) => {
-            eprintln!("pij-rs spawn child: could not wait for {executable:?}: {error}");
+    let code = if let (Some(socket), Some((mut hup, mut term))) = (socket, signals) {
+        let result = tokio::select! {
+            result = run_codex_tui(&mut child, socket, command) => result,
+            _ = hup.recv() => Ok(129),
+            _ = term.recv() => Ok(143),
+        };
+        stop_codex_server(&mut child, socket).await;
+        result.unwrap_or_else(|error| {
+            eprintln!("pij-rs: starting Codex TUI: {error}");
             1
+        })
+    } else {
+        match child.wait() {
+            Ok(status) => status.code().unwrap_or(1),
+            Err(error) => {
+                eprintln!("pij-rs spawn child: could not wait for {executable:?}: {error}");
+                1
+            }
         }
     };
     let _ = copier.join();
@@ -7452,6 +7668,19 @@ PEC notice";
         };
         assert_eq!(body, None);
         assert_eq!(body_file, None);
+    }
+
+    #[test]
+    fn inbox_message_names_the_remote_sender_and_quotes_the_reply_id() {
+        let message = serde_json::from_value(serde_json::json!({
+            "from": "pij-peer", "from_machine": "lab", "to": "pij-reader",
+            "msg_id": "m$1", "body": "first\nsecond"
+        }))
+        .unwrap();
+        assert_eq!(
+            super::render_inbox_message(&message),
+            "[pij from \"pij-peer@lab\"; msg_id=\"m$1\"]\nfirst\nsecond\nReply: pij send pij-peer@lab \"reply\" --in-reply-to 'm$1'"
+        );
     }
 
     #[test]

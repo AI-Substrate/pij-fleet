@@ -139,6 +139,14 @@ pub fn validate_executable_override(harness: Harness, executable: Option<&str>) 
 /// Refuses `--effort` with a Copilot HydraFusion model, which routes effort itself.
 /// Executable overrides must be absolute paths and cannot name another harness.
 pub fn build_spawn_plan(input: SpawnPlanInput) -> Result<SpawnPlan> {
+    if input.harness == Harness::Human {
+        return Err(PijError::Adapter {
+            adapter: "spawn".to_string(),
+            message: "a human seat is not spawned: run `pij adopt --human` in the person's own \
+                      tmux pane"
+                .to_string(),
+        });
+    }
     if let Some(bin) = input.alt.as_ref().and_then(|alt| alt.bin.as_deref())
         && input.executable.is_some()
     {
@@ -227,6 +235,7 @@ pub fn build_spawn_plan(input: SpawnPlanInput) -> Result<SpawnPlan> {
             Harness::Copilot | Harness::Omp => args.push(format!("--resume={session}")),
             Harness::Pi => args.extend(["--session".to_string(), session.clone()]),
             Harness::Codex => args.extend(["resume".to_string(), session.clone()]),
+            Harness::Human => {}
         }
     }
     match input.harness {
@@ -278,8 +287,11 @@ pub fn build_spawn_plan(input: SpawnPlanInput) -> Result<SpawnPlan> {
             push_option(&mut args, "--effort", input.effort.as_deref());
         }
         Harness::Codex => {
-            args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
-            // Plan 181. Run this seat's thread in-process: a shared Codex
+            // Remote resume restores the thread's permissions and rejects overrides.
+            if input.resume.is_none() {
+                args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
+            }
+            // Plan 181. Keep this seat's thread in the pane tree: a shared Codex
             // app-server keeps the environment of whichever TUI started it, so
             // its tool shells claim that seat. Set this seat's identity per
             // thread too, so a shell gets it even when the daemon hosts it.
@@ -300,6 +312,8 @@ pub fn build_spawn_plan(input: SpawnPlanInput) -> Result<SpawnPlan> {
                 args.extend(["-c".to_string(), format!("model_reasoning_effort={effort}")]);
             }
         }
+        // Refused at the top of this function.
+        Harness::Human => {}
     }
     if let Some(alt) = &input.alt {
         args.extend(alt.args.iter().cloned());
@@ -980,6 +994,12 @@ mod tests {
         let mut request = input(Harness::Codex);
         request.resume = Some("01a17f40-5ad4-7ff3-aa69-991589587076".to_string());
         let plan = build_spawn_plan(request).expect("resume plan");
+        assert!(
+            !plan
+                .args
+                .iter()
+                .any(|arg| arg == "--dangerously-bypass-approvals-and-sandbox")
+        );
         assert_eq!(
             &plan.args[2..5],
             ["codex", "resume", "01a17f40-5ad4-7ff3-aa69-991589587076"]

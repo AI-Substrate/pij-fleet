@@ -283,6 +283,8 @@ pub(crate) fn classify_readiness(kind: Harness, text: &str) -> Readiness {
                     .any(|line| line.contains("◫") && line.contains("⬢"))
         }
         Harness::Omp => has_rule_prompt(text) && text.lines().any(|line| line.contains("◫")),
+        // A plain shell has no harness readiness to read: never "ready" for typing.
+        Harness::Human => false,
     };
     if ready {
         Readiness::Ready
@@ -348,6 +350,7 @@ fn observed_model(kind: Harness, text: &str) -> Option<String> {
         }),
         Harness::Codex => codex_footer_model(text),
         Harness::Pi | Harness::Omp => footer_model(kind, text),
+        Harness::Human => None,
     }
 }
 
@@ -709,6 +712,7 @@ mod tests {
             Harness::Codex => Arc::new(CodexHarness::new(tmux)),
             Harness::Pi => Arc::new(PiHarness::new(tmux)),
             Harness::Omp => Arc::new(OmpHarness::new(tmux)),
+            Harness::Human => unreachable!("no human-seat pane fixture"),
         }
     }
 

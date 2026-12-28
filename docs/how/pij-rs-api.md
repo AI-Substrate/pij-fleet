@@ -521,8 +521,10 @@ is named by the writer lock its process holds open,
 lock. A daemon-hosted TUI holds none, and its pane's thread cannot be derived.
 
 **Spawn.** `pij-rs spawn --harness codex` launches with
-`-c features.daemon_auto_start=false`, so the seat's thread runs in-process and
-its shells are children of its TUI. It also passes
+`-c features.daemon_auto_start=false`. The wrapper starts a private `codex
+app-server --listen unix://<state>/codex/<spawn-id>.sock` and attaches the TUI
+with `--remote`. Both stay in the pane tree. The server owns the thread lock
+and hosts the shells; it is the child recorded for binding. The TUI also gets
 `-c check_for_update_on_startup=false`, Codex's own key, so the update menu does
 not cover the prompt of a seat nobody is watching. Each of `PIJ_SESSION_ID`,
 `PIJ_SPAWN_ID` and `TMUX_PANE` is also set per thread
@@ -530,6 +532,33 @@ not cover the prompt of a seat nobody is watching. Each of `PIJ_SESSION_ID`,
 identity even if a shared daemon hosts it. The launch wrapper appends
 `TMUX_PANE` once tmux has named the pane, and records
 `<spawn evidence dir>/<spawn id>.child` with its own pid and the Codex child's.
+
+**Endpoint.** `codex_socket` records the per-launch path requested by pij.
+Codex 0.179 creates a symlink there to its actual Unix listener (0600) in
+`/private/tmp/codex-daemon-<euid>/` on macOS (0700, chosen and checked by
+Codex). There is no network listener or separate RPC authentication. C33
+trusts the user account: on a bypass-mode seat a same-user client can drive
+the thread just as it could by typing into the pane.
+On TUI exit or pane hangup the wrapper sends SIGTERM to its own server,
+allows two seconds for Codex to remove both paths, then kills a survivor.
+It unlinks only its own launch path if still a socket or symlink, never the
+target. A forced kill can leave a dead socket and lock file in Codex's directory.
+
+**Delivery.** The existing drain runs every five seconds by default.
+Ordinary sends queue (`reason: codex-socket`); the final `delivery.outcome`
+names `codex-socket` or `typed-to-pane`. Neither proves model completion.
+The worker verifies the bound thread against `thread/loaded/list`, reads
+its status and sends `turn/start` or `turn/steer` with its `expectedTurnId`.
+Both carry `clientUserMessageId = msg_id`. A failure before the turn write
+or an explicit RPC error logs the reason and tries guarded pane delivery.
+An ambiguous write or lost acknowledgment never triggers typing. After the
+three-second exchange budget, or an earlier ambiguous failure, one read-only
+reconnect (up to three seconds) checks the latest turn's user-message
+`clientId`. Without confirmation the worker still acknowledges the queue
+row once, with a `warning` on the outcome event: receipt is uncertain and
+the message may not have arrived.
+Controls stay on their existing path. No socket on the row means the old pane
+path, including hand-started seats. Revive allocates a new socket.
 
 **What binds it.** The daemon's Codex binder, the counterpart of the Claude
 binder, binds a pending spawned Codex row when all of these are observed: the
@@ -542,6 +571,8 @@ and the roster in-process on every tick and launches nothing unless a Codex
 thread started since the last tick or a new pending row appeared. Then it costs
 one process-file read per pending row (`/proc` on Linux, one `/usr/sbin/lsof`
 on macOS), and one tmux call and one `ps` per bind.
+Before binding, the two Codex siblings can make pane-only process selection
+ambiguous. Wait for the recorded thread before issuing seat commands.
 
 **When it cannot bind.** A Codex spawn that times out adds what is on screen to
 `timed out after <n>s waiting for registration:`
@@ -612,6 +643,69 @@ Bare native clients still need the explicit registered identity their API takes.
 Sources: [`registration.rs`](../../crates/daemon/src/registration.rs),
 [`shim.rs`](../../crates/daemon/src/http/shim.rs),
 [`generation-router.ts`](../../.omp/extensions/pij/adapters/generation-router.ts).
+
+## Human seats: `pij adopt --human`
+
+A plain tmux shell a person uses (or a desktop assistant driving one) joins the
+fleet as a **human seat**: harness `human`, seat type `human-window` (the
+`one-person` rule). `--human` is the one spelling; on the wire it is
+`--harness human`, and `/v1/adopt` accepts either.
+
+```bash
+pij adopt --human                      # in the person's own tmux pane
+pij inbox --wait 30000                 # read mail, from that same pane
+```
+
+Each message starts with `[pij from "<seat>"; msg_id="<id>"]` and ends with
+`Reply: pij send <seat> "reply" --in-reply-to <id>` using that message's
+sender and ID. Replace `"reply"` with your answer. With `--json`, read
+`message.from` and `message.msg_id` on each claim instead.
+
+- **Binding.** The seat is the pane's own shell (`pid` + start, `proc_source:
+  pane`), with no harness session and no harness process. Liveness and the
+  [death sweep](#death-sweep) read that shell: exiting it retires the seat.
+- **Refusals** (`details.code:"E-RS-ADOPT-HUMAN"`, nothing written): no pane (not in
+  tmux; the CLI refuses first); any agent harness (`claude`, `copilot`, `codex`,
+  `pi`, `omp`) anywhere in the pane's process tree, root included (adopt it as
+  that harness; one `ps` per adopt); the pane already held by a live **agent**
+  seat; `--harness-session` or `--reclaim`; `--human` with `--harness`.
+  `/v1/register` refuses `harness: human` (a person is adopted, never registered),
+  and spawn refuses it. The normal double-seat rules hold: a re-adopt in the same
+  pane keeps its seat. A **closed** human seat's id never returns (F149); the same
+  shell adopting again gets a new seat, and its retired row does not refuse it as
+  a subagent.
+- **Delivery.** Nothing is ever typed into a human seat and it has no composer:
+  every message queues (receipt reason `human-pull: …`), the drain worker skips
+  it, and its pane is never tapped by the pane observer. `pij inbox --wait [ms]
+  [--json]` claims exactly once and acknowledges after output, as for a
+  [paneless pull](#verified-paneless-external-admission); it is read **from the
+  seat's own pane only** (a reader that resolves to it any other way is refused),
+  and the shell must still be live at its recorded start. `pij send` from that
+  pane sends as the human seat.
+- **FYIs** are not held for a turn (a person has none): every FYI, whoever holds
+  it (`--fyi` sends, `--reply fyi` output notices, role and directory notes,
+  background notes), flushes at once into the same inbox as one `pij-bg` message
+  (`DeliveryService::hold_fyi`), which also wakes a waiting `inbox --wait`. `pij-rs fyi-read`
+  works as for any seat.
+- **Rules.** `pij list` shows harness `human`, type `human-window`, and `-` for
+  CTX, IDLE and CACHE (no session is read). The [cold-wake
+  guard](#cold-wake-guard-plan-157-phase-2) does not apply: the receipt's
+  `cold_check` is `n/a: human seat`. Controls refuse with `E-RS-CONTROL-HUMAN`;
+  revive refuses with `E-RS-REVIVE-HUMAN` (the person re-adopts); idle nudges,
+  compaction wakes and modal-stall watches never select it. `pij close` of a
+  human seat by anyone but itself or a prime needs `--why "<reason>"` (alias of
+  `--reason`), else `E-RS-CLOSE-HUMAN-WHY`; `--stop` refuses (pij never signals a
+  person's shell) and the close names no `kill_pane`.
+- **Trust (C33).** Same-user, local only, no new network surface. Federation
+  addresses it as `seat@machine` like any other seat.
+
+A CLI older than the daemon cannot decode a `human` descriptor; update both
+together (`just bounce-rs` installs one binary for both).
+
+Sources: [`identity.rs`](../../crates/daemon/src/http/identity.rs),
+[`shim.rs`](../../crates/daemon/src/http/shim.rs),
+[`delivery/mod.rs`](../../crates/daemon/src/delivery/mod.rs),
+[`lifecycle.rs`](../../crates/daemon/src/http/lifecycle.rs).
 
 ## Extension inbox recovery
 
@@ -1312,7 +1406,7 @@ pij-rs send --to <seat> --force --reason '<why>' --body 'text'   # native form
 
 | Surface | Contract |
 |---|---|
-| Refusal | HTTP 400, `{ok:false, error:"refused", meta:…}`. Nothing is sent. Since plan 160 the meta lists the sender's options, each priced (golden [`cold-wake/refusal.txt`](../../crates/testkit/fixtures/golden/cold-wake/refusal.txt)):<br>`E-RS-COLD-WAKE: ❄ pij-x is cold (720k, idle 1h52m). Options:`<br>`  --fyi                  only if they need do nothing; wakes no one  $0 now`<br>`  --force --reason "…"   wake on its current model                   ~$6.45`<br>`Estimates at list price: a 1-hour cache write of the whole context, plus about 5 calls.`<br>The wake estimate is `cold_wake::wake_estimate_usd`. The first call writes the whole context to the 1-hour cache. Each of the 4 further calls reads the context so far, writes ~1,585 new tokens and outputs ~590, which are the 2026-09-28 usage study's means. Every call outputs ~590. Prices come from the `PRICES_USD_PER_MTOK` table (Opus 5.5, Sonnet 5.5, Haiku 4.5, list prices checked 2026-10-01). Model ids are normalised first, and an unpriced model says `price unknown`. The shim prints the meta alone on stderr; the OMP/Pi and Copilot `pij_send` tools return it verbatim as the tool error. |
+| Refusal | HTTP 400, `{ok:false, error:"refused", meta:…}`. Nothing is sent. Since plan 160 the meta lists the sender's options, each priced (golden [`cold-wake/refusal.txt`](../../crates/testkit/fixtures/golden/cold-wake/refusal.txt)):<br>`E-RS-COLD-WAKE: ❄ pij-x is cold (720k, idle 1h52m). Options:`<br>`  --fyi                  only if they need do nothing; wakes no one  $0 now`<br>`  --force --reason "…"   wake on its current model                   ~$6.45`<br>`Estimates at list price: a 1-hour cache write of the whole context, plus about 5 calls.`<br>The wake estimate is `cold_wake::wake_estimate_usd`. The first call writes the whole context to the 1-hour cache. Each of the 4 further calls reads the context so far, writes ~1,585 new tokens and outputs ~590, which are the 2026-09-28 usage study's means. Every call outputs ~590. Prices come from the `PRICES_USD_PER_MTOK` table (Opus and Sonnet 5.6 and 5.5, Haiku 4.5, list prices checked 2026-12-21). Model ids are normalised first, and an unpriced model says `price unknown`. The shim prints the meta alone on stderr; the OMP/Pi and Copilot `pij_send` tools return it verbatim as the tool error. |
 | POST `/v1/send` `"force": true, "reason": "<why>"` | Wakes a cold recipient anyway. `force` without a non-empty `reason` is refused with a meta starting `E-RS-COLD-WAKE:` that names `--reason`. The tools refuse it too, before any request. |
 | A designated prime is never refused | Jordan's ruling (2026-12-07): what reaches a prime is governance it must act on. A recipient that is any project's designated prime (`projects.prime_id`, C24) or the machine's current designation (`prime_designation`, state `current`) is woken without `--force`, whatever project the sender is in and whichever surface sends. A seat send (`/v1/send`, a paired machine's forward included), the shim's `pij send` (end-of-turn blocks included) and a `role:` send to a live holder are audited as `send.cold-wake-forced` with `reason: "recipient is a prime"` (a sender's own `--force --reason` keeps its reason), and their receipt reads `cold_check: cold`. A `send-file` to a cold prime also wakes it with that audit, but its receipt carries no `cold_check`. An `output` notice that answers a request was already a forced wake, audited with its own reason (`output <path> answers the request`), and is unchanged. A legacy `prime` role row does not count, and once the designation is cleared or retired the seat is refused again. Cost: two SQLite reads (`is_designated_prime`: the store's schema-version `PRAGMA user_version` check, then one designation `SELECT`), made only when a send without `--force` would otherwise be refused; nothing on a warm, busy, warned, unknown, FYI, control or forced send; no loop, poll or launch. Daemon-originated notices (park notices, watchdog nudges, idle nudges) keep their own cold rules, except a background job's notice for a cold owner (held events, or a final turn whose owner stayed gone): it goes to the owner's prime (nearest ancestor that is a current designated prime, else its project's prime, else the machine designation; a legacy `prime` role row never counts, C24) warm or cold, audited from `pij-bg` with the same reason when cold, and reaches Telegram only when that prime is gone or there is none. |
 | Spine `send.cold-wake-forced` | The audit of every forced cold wake, and of every cold wake of a designated prime, persisted before the wake. `seat` is the recipient; payload `{from, from_machine, msg_id, reason, context_tokens, idle_ms, model, estimate_usd, not_estimable, cache_ttl}`; `from_machine` is null for a local sender and the paired machine's alias for a forwarded one; `cache_ttl` is the TTL and its basis (`5m native`), null when unknown. |

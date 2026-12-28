@@ -113,6 +113,19 @@ pub struct Prices {
 }
 
 impl Prices {
+    /// Claude Opus 5.6 has the same list prices and window as 5.5.
+    pub fn opus_5_6() -> Self {
+        Self::opus_5_5()
+    }
+
+    /// Claude Sonnet 5.6 halves the 5.5 cache read price.
+    pub fn sonnet_5_6() -> Self {
+        Self {
+            read: 0.1,
+            ..Self::sonnet_5_5()
+        }
+    }
+
     /// Claude Opus 5.5 API list prices, the RCA's yardstick.
     pub fn opus_5_5() -> Self {
         Self {

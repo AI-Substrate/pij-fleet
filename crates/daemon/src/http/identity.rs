@@ -41,8 +41,9 @@ use serde_json::{Value, json};
 
 use super::route_counts::{self, StageSpan, WhoamiStage};
 use super::{
-    AppState, Registration, RegistrationResponse, allocate_memorable_id, double_seat, envelope,
-    internal, pane_harness_identity, refused, retired_seat_refused,
+    AppState, PaneHarnessIdentity, ProcSource, Registration, RegistrationResponse,
+    allocate_memorable_id, double_seat, envelope, internal, pane_harness_identity, refused,
+    retired_seat_refused,
 };
 use crate::registration::RegistrationError;
 
@@ -292,6 +293,7 @@ pub(crate) fn parse_adopt_argv(argv: &[String]) -> Result<AdoptArgs, String> {
     let mut args = AdoptArgs::default();
     let mut tokens = argv.iter().map(String::as_str).peekable();
     let (mut take_over, mut why_given) = (false, None);
+    let mut human_flag = false;
     match tokens.peek().copied() {
         Some("adopt") => {
             tokens.next();
@@ -310,12 +312,23 @@ pub(crate) fn parse_adopt_argv(argv: &[String]) -> Result<AdoptArgs, String> {
     while let Some(token) = tokens.next() {
         match token {
             "--harness" => {
+                if human_flag {
+                    return Err("give --harness or --human, not both".to_string());
+                }
                 args.harness = Some(
                     tokens
                         .next()
                         .ok_or_else(|| "--harness needs a value".to_string())?
                         .to_string(),
                 );
+            }
+            // `pij adopt --human`: the canonical spelling of `--harness human`.
+            "--human" => {
+                if args.harness.is_some() {
+                    return Err("give --harness or --human, not both".to_string());
+                }
+                human_flag = true;
+                args.harness = Some(pij_core::model::Harness::Human.as_str().to_string());
             }
             "--parent" => {
                 args.parent = Some(
@@ -747,6 +760,61 @@ const LSOF: &str = "/usr/sbin/lsof";
 const LSOF: &str = "lsof";
 
 const ADOPT: &str = "pij adopt";
+/// `pij adopt --human` refused: the pane runs an agent harness, already holds
+/// an agent seat, or the adopt carried an agent-only flag.
+pub(crate) const ADOPT_HUMAN: &str = "E-RS-ADOPT-HUMAN";
+
+/// A refusal carrying a stable code in `details.code`.
+fn refused_code(command: &str, code: &str, message: String) -> Response {
+    let mut answer: Envelope<()> = Envelope::refused(
+        command,
+        pij_core::model::ErrorKind::Refused,
+        format!("{code}: {message}"),
+    );
+    answer.details = Some(json!({ "code": code }));
+    envelope(StatusCode::BAD_REQUEST, &answer)
+}
+
+/// `adopt --human`: the pane's own shell is the seat's process. Refused when
+/// any agent harness runs in the pane's tree, root included: that pane adopts
+/// as its harness, never as a person (no guessed harness either way). One
+/// `ps` snapshot per adopt; nothing repeats.
+async fn human_pane_identity(
+    state: &AppState,
+    pane: &str,
+    pane_pid: u32,
+) -> std::result::Result<Option<PaneHarnessIdentity>, Box<Response>> {
+    let running = tokio::task::spawn_blocking(move || pij_tmux::agent_harness_in_pane(pane_pid))
+        .await
+        .unwrap_or(None);
+    if let Some(harness) = running {
+        return Err(Box::new(refused_code(
+            ADOPT,
+            ADOPT_HUMAN,
+            format!(
+                "pane `{pane}` runs {harness}, so it is not a person's plain shell — nothing was \
+                 written. Adopt it as `--harness {harness}`"
+            ),
+        )));
+    }
+    let start = state
+        .services
+        .liveness
+        .proc_start(pane_pid)
+        .await
+        .map_err(|error| Box::new(internal(ADOPT, error)))?;
+    Ok(start.map(|proc_start| {
+        let proc = pij_core::model::ProcIdentity {
+            pid: pane_pid,
+            proc_start,
+        };
+        PaneHarnessIdentity {
+            proc,
+            source: ProcSource::Pane,
+            subtree: vec![proc],
+        }
+    }))
+}
 const WHOAMI: &str = "pij whoami";
 const PHONEHOME: &str = "pij phonehome";
 
@@ -801,7 +869,8 @@ pub(crate) async fn adopt(
     let Some(harness) = args.harness.clone() else {
         return refused(
             ADOPT,
-            "adopt needs `--harness <claude|copilot|codex|omp>` — the harness is declared, never guessed",
+            "adopt needs `--harness <claude|copilot|codex|pi|omp>`, or `--human` for a person's \
+             plain shell: the harness is declared, never guessed",
         );
     };
 
@@ -835,9 +904,16 @@ pub(crate) async fn adopt(
         let Some(kind) = pij_core::model::Harness::parse(&harness) else {
             return refused(ADOPT, format!("unknown harness `{harness}`"));
         };
-        let identity = match pane_harness_identity(&state, observed.pid, kind).await {
-            Ok(identity) => identity,
-            Err(error) => return internal(ADOPT, error),
+        let identity = if kind == pij_core::model::Harness::Human {
+            match human_pane_identity(&state, pane, observed.pid).await {
+                Ok(identity) => identity,
+                Err(response) => return *response,
+            }
+        } else {
+            match pane_harness_identity(&state, observed.pid, kind).await {
+                Ok(identity) => identity,
+                Err(error) => return internal(ADOPT, error),
+            }
         };
         let Some(binding) = identity else {
             return refused(
@@ -850,6 +926,14 @@ pub(crate) async fn adopt(
             );
         };
         (observed.cwd, Some(binding.proc), binding.source)
+    } else if harness == pij_core::model::Harness::Human.as_str() {
+        return refused_code(
+            ADOPT,
+            ADOPT_HUMAN,
+            "a human seat is bound to a tmux pane, and this adopt named none: run \
+             `pij adopt --human` inside tmux"
+                .to_string(),
+        );
     } else {
         // F005 — ADOPT DERIVES ITS EVIDENCE; `register` ACCEPTS AN ASSERTED ONE.
         // PANELESS REGISTRATION IS REFUSED OUTRIGHT.
@@ -889,6 +973,23 @@ pub(crate) async fn adopt(
              knows its own.",
         );
     };
+
+    // A human seat has no conversation to carry and no harness to reclaim.
+    if harness == pij_core::model::Harness::Human.as_str()
+        && let Some(flag) = [
+            args.harness_session.as_ref().map(|_| "--harness-session"),
+            args.reclaim.as_ref().map(|_| "--reclaim"),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+    {
+        return refused_code(
+            ADOPT,
+            ADOPT_HUMAN,
+            format!("`{flag}` does not apply to a human seat: it has no harness or conversation"),
+        );
+    }
 
     // Plan 156 AC6: an operator reclaims a dead seat whose continuity evidence
     // is gone. Every guard refuses before anything is written.
@@ -1045,6 +1146,26 @@ pub(crate) async fn adopt(
             incumbent = Some(seat);
             break;
         }
+    }
+    // One pane, one seat: a live human seat and a live agent seat never
+    // share a pane, and an adopt never turns one into the other.
+    if let Some(held) = incumbent
+        && reclaim.is_none()
+        && held.harness.is_agent() != kind.is_none_or(pij_core::model::Harness::is_agent)
+    {
+        return refused_code(
+            ADOPT,
+            ADOPT_HUMAN,
+            format!(
+                "pane `{}` already holds seat `{}` ({}) — nothing was written. Close it first \
+                 (`pij close {}`), or adopt as `--harness {}`",
+                pane.as_deref().unwrap_or_default(),
+                held.id,
+                held.harness,
+                held.id,
+                held.harness,
+            ),
+        );
     }
     let existing = reclaim
         .as_ref()

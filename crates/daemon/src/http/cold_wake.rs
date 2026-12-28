@@ -65,6 +65,9 @@ async fn pane_is_idle(services: &Services, seat: &pij_core::model::SeatDescripto
     let Some(pane) = seat.pane.clone() else {
         return false;
     };
+    if !seat.harness.is_agent() {
+        return false;
+    }
     let harness = services.harnesses.get(seat.harness).clone();
     let runtime = tokio::runtime::Handle::current();
     let probe = tokio::task::spawn_blocking(move || runtime.block_on(harness.idle(&pane)));
@@ -128,6 +131,10 @@ pub(crate) async fn verdict(
     seat: &SeatDescriptor,
     now_ms: u64,
 ) -> pij_core::error::Result<ColdCheck> {
+    // A human seat has no model and no cache: nothing to wake cold.
+    if !seat.harness.is_agent() {
+        return Ok(ColdCheck::Clear);
+    }
     let block = tokio::time::timeout(
         STATUS_WAIT,
         session_status_block(services.session_status.as_ref(), seat, now_ms),
@@ -222,6 +229,10 @@ pub(crate) async fn guard(
         Ok(_) => return Ok(None),
         Err(error) => return Err(Box::new(internal(command, error))),
     };
+    // A human seat pulls its mail; no model runs behind it (no cost to guard).
+    if !seat.harness.is_agent() {
+        return Ok(Some(pij_core::cold_wake::HUMAN_SEAT_LABEL.to_string()));
+    }
     let now_ms = system_time_ms().map_err(|error| Box::new(internal(command, error)))?;
     let verdict = verdict(&state.services, &seat, now_ms)
         .await

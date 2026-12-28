@@ -437,7 +437,8 @@ pub fn select_rung(
     human_typing: bool,
     composer_idle: bool,
 ) -> DeliveryRung {
-    if recipient.pane.is_none() {
+    // A human seat has a pane but no composer: it pulls, and is never typed into.
+    if recipient.pane.is_none() || !recipient.harness.is_agent() {
         return DeliveryRung::Observe;
     }
     if msg.command.is_none() && socket_available {
@@ -668,6 +669,20 @@ mod tests {
             from_machine: None,
             in_reply_to: None,
             command: command.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_human_seat_is_never_typed_into_whatever_its_pane_shows() {
+        let mut human = bound_recipient();
+        human.harness = Harness::Human;
+        for command in [None, Some("compact")] {
+            let msg = message("hello", command);
+            assert_eq!(
+                select_rung(&human, &msg, true, false, true),
+                DeliveryRung::Observe,
+                "a human seat pulls with `pij inbox`; it has no composer"
+            );
         }
     }
 

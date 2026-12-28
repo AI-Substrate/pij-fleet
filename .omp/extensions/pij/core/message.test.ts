@@ -219,7 +219,9 @@ it("keeps legacy frame heads out of maintained surfaces with no unused allowance
 				);
 			const lines = readFileSync(absolute, "utf8").split("\n");
 			for (const [index, line] of lines.entries()) {
-				if (!line.includes("[pij from")) continue;
+				// The agent-style inbox header carries a correlation ID, unlike a legacy frame.
+				const withoutInboxHeaders = line.replace(/\[pij from [^\]\n]+; msg_id=[^\]\n]+\]/g, "");
+				if (!withoutInboxHeaders.includes("[pij from")) continue;
 				if (allowance && (!allowance.lines || allowance.lines.includes(line.trim()))) {
 					fired.add(allowance.lines ? `${allowance.path}:${line.trim()}` : allowance.path);
 				} else {

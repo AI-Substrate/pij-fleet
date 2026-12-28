@@ -40,6 +40,8 @@ struct Call {
     attribution: Vec<SeatId>,
     seat: Option<SeatId>,
     reason: String,
+    /// The closer said why (`--reason`/`--why`), rather than taking the default.
+    reason_given: bool,
     dry_run: bool,
     /// `close --stop` (PRD 007 req-12).
     stop: bool,
@@ -78,6 +80,7 @@ fn parse(body: Value, operation: Operation) -> std::result::Result<Call, String>
         attribution: Vec::new(),
         seat: None,
         reason: pij_core::model::OWNER_CLOSE.to_string(),
+        reason_given: false,
         dry_run: false,
         stop: false,
     };
@@ -110,12 +113,13 @@ fn parse(body: Value, operation: Operation) -> std::result::Result<Call, String>
                         .ok_or("--actor requires a seat")?;
                     call.attribution.push(actor.as_str().into());
                 }
-                "--reason" if matches!(operation, Operation::Close) && !reason_seen => {
+                "--reason" | "--why" if matches!(operation, Operation::Close) && !reason_seen => {
                     reason_seen = true;
+                    call.reason_given = true;
                     call.reason = args
                         .next()
                         .filter(|text| !text.trim().is_empty() && !text.starts_with('-'))
-                        .ok_or("--reason requires a reason")?
+                        .ok_or_else(|| format!("{arg} requires a reason"))?
                         .clone();
                 }
                 "--dry-run" if matches!(operation, Operation::Reap) && !call.dry_run => {
@@ -147,6 +151,7 @@ fn parse(body: Value, operation: Operation) -> std::result::Result<Call, String>
                     .transpose()?;
                 if let Some(reason) = object.get("reason") {
                     call.reason = nonempty(reason, "reason")?;
+                    call.reason_given = true;
                 }
                 if let Some(stop) = object.get("stop") {
                     call.stop = stop.as_bool().ok_or("stop must be boolean")?;
@@ -163,6 +168,26 @@ fn parse(body: Value, operation: Operation) -> std::result::Result<Call, String>
         return Err("close requires a seat".to_string());
     }
     Ok(call)
+}
+
+/// What closing a human seat leaves: the person's own shell, untouched.
+const HUMAN_CLOSE_NOTE: &str = "pij close retires the human seat; its person's shell and pane are theirs and keep running. They re-adopt with `pij adopt --human`.";
+
+/// A human seat closed by someone other than its person or a prime, with no `--why`.
+pub const CLOSE_HUMAN_WHY: &str = "E-RS-CLOSE-HUMAN-WHY";
+
+fn human_close_failure(command: &str, target: &SeatId) -> Response {
+    let mut answer: Envelope<Value> = Envelope::refused(
+        command,
+        ErrorKind::Refused,
+        format!(
+            "{CLOSE_HUMAN_WHY}: `{target}` is a human seat (one person's window; type rule \
+             `one-person`). Only its person or a prime closes it as is; say why with \
+             `pij close {target} --why \"<reason>\"`"
+        ),
+    );
+    answer.details = Some(json!({"code": CLOSE_HUMAN_WHY, "seat": target}));
+    envelope(StatusCode::FORBIDDEN, &answer)
 }
 
 fn argument_failure(command: &str, reason: String) -> Response {
@@ -523,6 +548,21 @@ async fn handle(
             if !may_close(&state, &actor.id, &expected).await {
                 return ownership_failure(command, &actor.id, &target, expected.parent.as_ref());
             }
+            // The human-window type's fixed `one-person` rule: a person's
+            // seat is closed by that person, or a prime; anyone else (its
+            // parent) says why. A BRAKE: removing it closes the same seats.
+            if !expected.harness.is_agent()
+                && actor.id != expected.id
+                && !call.reason_given
+                && !state
+                    .services
+                    .roles
+                    .acts_as_prime(&actor.id)
+                    .await
+                    .unwrap_or(false)
+            {
+                return human_close_failure(command, &target);
+            }
             // Plan 201: a role holder writes its memory before it is closed,
             // and so does a seat that released one in this context (F130). A
             // turn already pending answers first, whatever the seat's notes
@@ -558,6 +598,14 @@ async fn handle(
                     command,
                     &target,
                     "a memory turn is already pending for it, asked for without --stop; run `pij close --stop` again once that turn ends",
+                    Value::Null,
+                );
+            }
+            if call.stop && !expected.harness.is_agent() {
+                return not_stopped(
+                    command,
+                    &target,
+                    "it is a human seat: its process is a person's own shell, which pij never stops",
                     Value::Null,
                 );
             }
@@ -894,9 +942,16 @@ pub(super) async fn close_seat(
             Err(error) => return Err(refused(error)),
         },
     };
-    let now = pane_now(state, &expected).await;
-    let note = process_note(expected.pane.as_deref(), &now);
-    let kill = pane_to_kill(expected.pane.as_deref(), &now).map(str::to_string);
+    // A human seat's pane is a person's own terminal: pij names no kill.
+    let (note, kill) = if expected.harness.is_agent() {
+        let now = pane_now(state, &expected).await;
+        (
+            process_note(expected.pane.as_deref(), &now),
+            pane_to_kill(expected.pane.as_deref(), &now).map(str::to_string),
+        )
+    } else {
+        (HUMAN_CLOSE_NOTE.to_string(), None)
+    };
     // A repeat close returns the existing owner-close. A seat retired for any
     // other reason (observed dead, reaped) is closed again as its owner's, so
     // its own session can't lift it either (F149, review of #200).
@@ -1192,6 +1247,80 @@ mod tests {
             .expect("close request");
         let status = response.status().as_u16();
         (status, response.json().await.expect("close envelope"))
+    }
+
+    /// The human-window `one-person` rule: a human seat is closed by its
+    /// person or a prime as is; its parent must say why.
+    #[tokio::test]
+    async fn a_human_seat_is_closed_by_its_person_or_a_prime_or_with_a_why() {
+        let human = |id: &str, pane: &str, pid: u32| {
+            let mut seat = seat(id, Some("pij-parent"), Some(pane), Some((pid, 1_000)));
+            seat.harness = Harness::Human;
+            seat
+        };
+        let (addr, registry, server) = world(
+            vec![
+                seat("pij-parent", None, None, None),
+                seat("pij-prime", None, None, None),
+                human("pij-person-a", "%71", 710),
+                human("pij-person-b", "%72", 720),
+                human("pij-person-c", "%73", 730),
+            ],
+            &[("%71", 710), ("%72", 720), ("%73", 730)],
+            &[(710, 1_000), (720, 1_000), (730, 1_000)],
+        )
+        .await;
+        let (status, refused) = close(addr, "pij-parent", "pij-person-a").await;
+        assert_eq!(status, 403, "{refused}");
+        assert_eq!(refused["details"]["code"], CLOSE_HUMAN_WHY, "{refused}");
+        let live = registry.get(&"pij-person-a".into()).await.unwrap().unwrap();
+        assert!(live.tombstoned_at.is_none(), "nothing was closed");
+
+        let response = reqwest::Client::new()
+            .post(format!("http://{addr}/v1/close"))
+            .bearer_auth("key")
+            .json(&json!({
+                "argv": ["close", "pij-person-a", "--why", "the person left for the day"],
+                "caller": {"PIJ_SESSION_ID": "pij-parent"},
+            }))
+            .send()
+            .await
+            .expect("close request");
+        assert_eq!(response.status().as_u16(), 200);
+        let closed = registry.get(&"pij-person-a".into()).await.unwrap().unwrap();
+        assert!(
+            closed
+                .tombstone_reason
+                .as_deref()
+                .is_some_and(|reason| reason.ends_with("the person left for the day")),
+            "{closed:?}"
+        );
+
+        // A prime passes the rule (its close then goes through the SQL prime
+        // close, which this fake registry cannot complete).
+        let (_, body) = close(addr, "pij-prime", "pij-person-b").await;
+        assert_ne!(body["details"]["code"], CLOSE_HUMAN_WHY, "{body}");
+        // `--stop` never signals a person's shell.
+        let response = reqwest::Client::new()
+            .post(format!("http://{addr}/v1/close"))
+            .bearer_auth("key")
+            .json(&json!({
+                "seat": "pij-person-c", "stop": true,
+                "caller": {"PIJ_SESSION_ID": "pij-person-c"},
+            }))
+            .send()
+            .await
+            .expect("close request");
+        assert_eq!(response.status().as_u16(), 409);
+        let (status, body) = close(addr, "pij-person-c", "pij-person-c").await;
+        assert_eq!(status, 200, "its person closes it as is: {body}");
+        assert_eq!(
+            body["data"].get("kill_pane"),
+            None,
+            "never a person's pane: {body}"
+        );
+        assert_eq!(body["data"]["process"], HUMAN_CLOSE_NOTE, "{body}");
+        server.abort();
     }
 
     /// F175: tmux restarted, and %61 now runs pij-estimated-eel. Closing the

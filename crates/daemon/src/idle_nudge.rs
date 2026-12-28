@@ -95,6 +95,8 @@ pub(crate) async fn round(
             seat.tombstoned_at.is_none()
                 && seat.state == SystemState::Idle
                 && seat.id.as_str() != BG_ACTOR
+                // A person is never nudged by the daemon for sitting idle.
+                && seat.harness.is_agent()
         })
         .collect();
     if candidates.is_empty() {
