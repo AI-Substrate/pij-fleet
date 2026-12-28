@@ -489,7 +489,7 @@ impl SqliteOrchestration {
         let rows = sqlx::query(
             "SELECT recipient, COUNT(*) AS count, MIN(held_at_ms) AS oldest, \
              MAX(held_at_ms) AS newest FROM fyis WHERE state = 'pending' \
-             AND NOT (sender = ?1 AND origin = '') \
+             AND plugin_project IS NULL AND NOT (sender = ?1 AND origin = '') \
              GROUP BY recipient ORDER BY recipient",
         )
         .bind(pij_core::BG_ACTOR)

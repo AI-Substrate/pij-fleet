@@ -32,6 +32,7 @@ pub async fn governance(
         "claim" => "/v1/claim",
         "claims" => "/v1/claims",
         "delivered" => "/v1/delivered",
+        "fyi-plugins" => "/v1/fyi-plugins",
         "requests" => "/v1/requests",
         "send-file" | "file" => "/v1/files",
         _ => {

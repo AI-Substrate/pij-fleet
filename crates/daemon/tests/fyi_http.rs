@@ -111,6 +111,173 @@ async fn pending(addr: SocketAddr) -> Value {
     state["data"]["pendingFyis"].clone()
 }
 
+async fn plugin_turn(addr: SocketAddr) {
+    for state in ["working", "idle", "idle"] {
+        let (code, response) = post(
+            addr,
+            "/v1/activity",
+            json!({"seat":RECIPIENT,"pane":PANE,"state":state}),
+        )
+        .await;
+        assert_eq!(code, 200, "{response}");
+    }
+}
+
+async fn plugin_command(addr: SocketAddr, args: &[&str]) -> Value {
+    let argv: Vec<_> = ["fyi-plugins"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .chain(["--project", "demo"])
+        .collect();
+    let (code, response) = post(addr, "/v1/fyi-plugins", json!({"argv":argv})).await;
+    assert_eq!(code, 200, "{response}");
+    response["data"].clone()
+}
+
+async fn wait_for_plugin(addr: SocketAddr, expected: &str) {
+    tokio::time::timeout(
+        pij_testkit::time::scaled(std::time::Duration::from_secs(5)),
+        async {
+            loop {
+                let data = plugin_command(addr, &["list"]).await;
+                if data["text"].as_str().unwrap().contains(expected) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        },
+    )
+    .await
+    .unwrap_or_else(|_| panic!("plugin never showed {expected}"));
+}
+
+async fn plugin_claim(addr: SocketAddr) -> Value {
+    post(addr, "/v1/fyi/claim", json!({"pane":PANE,"via":"hook:omp"}))
+        .await
+        .1["data"]
+        .clone()
+}
+
+#[tokio::test]
+async fn fyi_plugins_follow_real_turns_across_restart_and_compare_to_delivery_not_runs() {
+    let db = FreshStore::new();
+    let config = config(&db);
+    let root = pij_testkit::fresh_dir("plugin-http")
+        .canonicalize()
+        .unwrap();
+    let folder = root.join(".pij");
+    std::fs::create_dir(&folder).unwrap();
+    let settings = folder.join("fyi-plugins.toml");
+    let configure = |turns| {
+        std::fs::write(&settings,format!("[plugin.repo-health]\nenabled=false\n[plugin.sample]\nevery_turns={turns}\nevery='1s'\ncommand=['./sample']")).unwrap()
+    };
+    configure(2);
+    std::fs::write(
+        root.join("sample"),
+        r#"#!/bin/sh
+echo "$(cat value) $PIJ_FYI_PREVIOUS"
+if test -n "$PIJ_FYI_LAST_DELIVERED_MS"; then cat "$PIJ_FYI_LAST_DELIVERED_FILE"; fi
+"#,
+    )
+    .unwrap();
+    let signals = root.join("signals");
+    let services = pij_daemon::build_services(&config, &signals).await.unwrap();
+    services.registry.put(recipient()).await.unwrap();
+    let store = services.watchdogs();
+    store
+        .create_project(&pij_core::orchestration::Project {
+            slug: "demo".into(),
+            repo: Some(root.display().to_string()),
+            description: None,
+            plan_path: None,
+            prime_id: Some(RECIPIENT.into()),
+            created_by: RECIPIENT.into(),
+            created_at: 1,
+        })
+        .await
+        .unwrap();
+    assert!(
+        store
+            .plugin_projects(&"other".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let (addr, server) = serve_services(services).await;
+    plugin_turn(addr).await;
+    wait_for_plugin(addr, "turns left: 1; last: never").await;
+    assert_eq!(pending(addr).await, 0);
+    server.abort();
+    drop(store);
+    let services = pij_daemon::build_services(&config, &signals).await.unwrap();
+    let queue = services.queue.clone();
+    let store = services.watchdogs();
+    let (addr, server) = serve_services(services).await;
+    plugin_turn(addr).await;
+    wait_for_plugin(addr, "not approved").await;
+    assert!(
+        plugin_claim(addr).await["block"]
+            .as_str()
+            .unwrap()
+            .contains("approve sample")
+    );
+    plugin_command(addr, &["approve", "sample"]).await;
+    configure(1);
+    for (value, expected) in [
+        ("A", "A delivered"),
+        ("B", "B delivered"),
+        ("C", "C unread"),
+    ] {
+        std::fs::write(root.join("value"), value).unwrap();
+        plugin_turn(addr).await;
+        wait_for_plugin(addr, expected).await;
+        if value == "A" {
+            assert_eq!(plugin_claim(addr).await["count"], 1);
+        }
+    }
+    assert_eq!(
+        queue.flushable_fyi_count(&RECIPIENT.into()).await.unwrap(),
+        0
+    );
+    assert!(queued_bodies(&config).await.is_empty());
+    let claimed = plugin_claim(addr).await;
+    assert_eq!(claimed["count"], 1);
+    let block = claimed["block"].as_str().unwrap();
+    assert!(
+        block.contains("C unread")
+            && block.contains("A delivered")
+            && !block.contains("B delivered"),
+        "{block}"
+    );
+    configure(0);
+    tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
+    assert_eq!(pending(addr).await, 0);
+    std::fs::write(root.join("value"), "D").unwrap();
+    plugin_turn(addr).await;
+    wait_for_plugin(addr, "D delivered").await;
+    store
+        .update_project(
+            "demo",
+            &pij_core::orchestration::ProjectUpdate {
+                prime_id: Some(Some("pij-next".into())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .plugin_status("demo", "sample", None)
+            .await
+            .unwrap()
+            .delivered
+            .is_none()
+    );
+    assert_eq!(pending(addr).await, 0);
+    server.abort();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Every body queued for the recipient, oldest first, without claiming any.
 async fn queued_bodies(config: &Config) -> Vec<String> {
     let services = pij_daemon::build_services(

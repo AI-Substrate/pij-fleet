@@ -205,7 +205,7 @@ pub(crate) async fn after_hold(
 /// the FYIs pending for the next real turn and never fails the caller.
 async fn flush_if_warm(state: &AppState, recipient: &SeatId, now_ms: u64) {
     let delivery = &state.services.delivery;
-    match delivery.pending_fyi_count(recipient).await {
+    match state.services.queue.flushable_fyi_count(recipient).await {
         Ok(count) if count >= FLUSH_AT => {}
         Ok(_) => return,
         Err(error) => {
@@ -382,6 +382,9 @@ pub(crate) async fn activity(
     };
     if let Some(armed) = armed {
         reports.record_control(&seat.id, seat.proc, armed);
+    }
+    if changed && observed == SystemState::Idle && seat.state == SystemState::Working {
+        super::plugins::turn(&state.services, seat.id.clone());
     }
     envelope(
         StatusCode::OK,

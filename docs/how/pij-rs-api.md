@@ -1562,6 +1562,7 @@ All POST families below use argv/caller unless the typed alternative is named. U
 | POST `/v1/claim` | `claim <kind> --for <subject> [--project <slug>]`; `claim release <kind> <number> [--why <text>] [--project <slug>]`; `--help`. See [Number claims and delivery at merge](#number-claims-and-delivery-at-merge-plan-196) | — (`crates/daemon/tests/claims_http.rs`) |
 | POST `/v1/claims` | `claims [--project <slug>] [--open]` | — (`crates/daemon/tests/claims_http.rs`) |
 | POST `/v1/delivered` | `delivered <pr> [--pm <seat>] [--project <slug>]` | — (`crates/daemon/tests/claims_http.rs`) |
+| POST `/v1/fyi-plugins` | `fyi-plugins [list\|run NAME\|approve NAME] [--project <slug>]` | Machine-local; [pij-fyi-plugins](../cli/fyi-plugins.md) |
 | POST `/v1/requests` | `requests [--role <id>] [--state queued\|delivering\|delivered\|closed] [--project <slug>]`; `requests withdraw <id> --why <text>`; `--help`. See [Send to a role](#send-to-a-role-plan-199) | — (`crates/daemon/tests/directory_http.rs`) |
 | POST `/v1/adopt` | Existing identity admission plus optional asserted role; omitted parent and role remain unsaid | `adopt-with-role` |
 | POST `/v1/register` | Existing verified registration plus optional asserted role; failed admission cannot commit a role | `register-with-role` |

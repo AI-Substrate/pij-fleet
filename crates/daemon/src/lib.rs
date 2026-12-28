@@ -164,6 +164,7 @@ pub struct Services {
     pub(crate) auth_recovery: Arc<auth_recovery::Ledger>,
     /// F190: native-session-boundary carries, one at a time.
     pub(crate) carries: Arc<carry::Carries>,
+    pub(crate) plugins: Arc<http::plugins::Plugins>,
     /// The commit this daemon was built from ([`BUILD_COMMIT`]), shown in `ping`.
     pub build_commit: Option<String>,
     /// The extension trees this daemon was built with, for the PA digest's
@@ -861,6 +862,9 @@ pub async fn build_services(config: &Config, pane_signal_dir: &Path) -> Result<S
         observer_counts: Arc::new(pane_observer::ObserverCounts::new()),
         auth_recovery: Arc::new(auth_recovery::Ledger::new()),
         carries: Arc::default(),
+        plugins: Arc::new(http::plugins::Plugins::new(
+            pane_signal_dir.parent().unwrap_or(Path::new(".")),
+        )),
         build_commit: BUILD_COMMIT.map(str::to_string),
         extension_trees: ExtensionTrees {
             copilot: EXTENSION_TREE_COPILOT.map(str::to_string),
