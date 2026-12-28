@@ -216,24 +216,24 @@ class Monitor:
                 lead_cache.pop(seat, None)
                 held_down.pop(seat, None)
             baseline.remove(seat)
-        if held:
+        if held or not held_down:
             state["hold_ended"] = None
-        elif held_down:
-            if state.get("hold_ended") is None:
-                state["hold_ended"] = now_ms
-            if now_ms - state["hold_ended"] >= 300_000:
-                for seat, evidence in list(held_down.items()):
-                    if not evidence["confirmed"] or seat in unknown:
-                        continue
-                    pending.append({
-                        "seat": seat, "at": evidence["at"], "baseline": len(baseline),
-                        "after_restart": True, "source": "hold",
-                    })
-                    newly_dead.add(seat)
-                    baseline.discard(seat)
-                    del held_down[seat]
-        else:
-            state["hold_ended"] = None
+        elif state.get("hold_ended") is None:
+            state["hold_ended"] = now_ms
+        since_hold = now_ms - state["hold_ended"] if state["hold_ended"] is not None else 0
+        for seat, evidence in list(held_down.items()):
+            confirmed = evidence["confirmed"] and seat not in unknown
+            # Still unproven long after the hold, or across repeated holds, is a loss.
+            if not (since_hold >= (300_000 if confirmed else 900_000)
+                    or now_ms - evidence["at"] >= 2_700_000):
+                continue
+            pending.append({
+                "seat": seat, "at": evidence["at"], "baseline": len(baseline),
+                "after_restart": True, "source": "hold",
+            })
+            newly_dead.add(seat)
+            baseline.discard(seat)
+            del held_down[seat]
         state["held_down"] = held_down
         if complete:
             baseline.update(set(alive) - newly_dead)

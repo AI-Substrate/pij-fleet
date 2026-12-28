@@ -496,6 +496,44 @@ class ReviewRegressionTests(unittest.TestCase):
         w.tick(480)
         self.assert_loss(w.first_detected(), range(2, 54))
 
+    def test_post_hold_unregistered_seats_are_reported_after_fifteen_minutes(self):
+        w = self.world()
+        w.tick(60)
+        w.hold = (300_000, False, 80_000)
+        w.tomb(range(1, 54), 90)
+        w.tick(120)
+        w.registry.execute(
+            "UPDATE seats SET tombstoned_at=NULL,pid=NULL,proc_start=NULL "
+            "WHERE id!='pij-test-0' AND tombstoned_at IS NOT NULL"
+        )
+        w.registry.commit()
+        w.hold = (None, False)
+        w.tick(180)
+        w.tick(1079)
+        self.assertEqual(w.detected(), [])
+        w.tick(1080)
+        self.assert_loss(w.first_detected(), range(1, 54))
+        w.tick(1140)
+        self.assertEqual(len(w.detected()), 1)
+
+    def test_repeated_holds_cannot_hide_a_loss_past_forty_five_minutes(self):
+        w = self.world()
+        w.tick(60)
+        w.hold = (1_000_000, False, 100_000)
+        w.tomb(range(1, 54), 110)
+        w.tick(120)
+        w.hold = (1_900_000, False, 1_000_000)
+        w.tick(1020)
+        w.hold = (2_800_000, False, 1_900_000)
+        w.tick(1920)
+        w.hold = (3_700_000, False, 2_800_000)
+        w.tick(2809)
+        self.assertEqual(w.detected(), [])
+        w.tick(2810)
+        self.assert_loss(w.first_detected(), range(1, 54))
+        w.tick(2870)
+        self.assertEqual(len(w.detected()), 1)
+
     def test_successful_restart_never_pages_while_held(self):
         w = self.world()
         w.tick(60)
