@@ -305,6 +305,13 @@ function classifyBroadKill(command, depth = 0, budget = { work: 0 }) {
 		const words = unwrapWrappers(statement.words);
 		const rawExe = baseName(normalizedWord(statement.words[0] ?? ""));
 		const exe = baseName(normalizedWord(words[0] ?? ""));
+		const signal = normalizedWord(words[1] ?? "");
+		const signalZero =
+			exe === "kill" &&
+			(signal === "-0" ||
+				signal === "--signal=0" ||
+				((signal === "-s" || signal === "-n" || signal === "--signal") &&
+					normalizedWord(words[2] ?? "") === "0"));
 		if (
 			rawExe === "command" &&
 			(statement.words.some((word) => normalizedWord(word) === "-v") ||
@@ -316,7 +323,7 @@ function classifyBroadKill(command, depth = 0, budget = { work: 0 }) {
 		if (exe === "done") loopSearch = false;
 
 		for (const payload of statement.substitutions) {
-			if (exe === "kill" && isProcessSearchPayload(payload))
+			if (exe === "kill" && !signalZero && isProcessSearchPayload(payload))
 				return { category: "pipe-substitution", match: SAFE_REFUSAL };
 			if (depth < BROAD_KILL_DEPTH_LIMIT) {
 				const nested = classifyBroadKill(payload, depth + 1, budget);
@@ -348,6 +355,7 @@ function classifyBroadKill(command, depth = 0, budget = { work: 0 }) {
 		}
 
 		if (exe === "kill") {
+			if (signalZero) continue;
 			const args = words.slice(1).map(normalizedWord);
 			let afterTerminator = false;
 			for (let i = 0; i < args.length; i++) {
@@ -392,7 +400,10 @@ export function broadKillRefusal(toolName, toolArgs, mode = BROAD_KILL_MODE) {
 			return undefined;
 		}
 		const result = classifyBroadKill(command);
-		if (!result.match) return undefined;
+		if (!result.match) {
+			if (result.category === "budget") logCategory("budget");
+			return undefined;
+		}
 		const actualMode = normalizeMode(mode);
 		if (actualMode === "off") return undefined;
 		logCategory(result.category);

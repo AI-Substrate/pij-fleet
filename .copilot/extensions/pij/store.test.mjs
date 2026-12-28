@@ -81,6 +81,9 @@ test("broad-kill precision refuse/allow matrix", () => {
 		"env A=B pkill foo",
 		"kill 0",
 		'kill "0"',
+		"kill -TERM 0",
+		"kill -9 0",
+		"kill -- 0",
 		"kill -1 123",
 		"kill -9 -1",
 		"kill -- -1234",
@@ -106,6 +109,13 @@ test("broad-kill precision refuse/allow matrix", () => {
 		"kill -l 9",
 		"kill -s TERM 123",
 		"kill --signal TERM 123",
+		"kill -0 123",
+		"kill -s 0 123",
+		"kill -n 0 123",
+		'kill -0 "$PID"',
+		'kill -0 -- "-1234"',
+		"kill -0 -- -$pgid",
+		"kill -0 $(pgrep foo)",
 		"kill $!",
 		"kill $$",
 		"kill 123",
@@ -140,6 +150,23 @@ test("broad-kill precision refuse/allow matrix", () => {
 	const started = performance.now();
 	assert.equal(broadKillRefusal("bash", { command: budgetCommand }, "enforce"), undefined);
 	assert.ok(performance.now() - started < 100);
+});
+
+test("over-budget commands log one category without command text", () => {
+	const lines = [];
+	const originalError = console.error;
+	console.error = (...args) => lines.push(args.join(" "));
+	try {
+		assert.equal(
+			broadKillRefusal("bash", { command: `SECRET ${"x".repeat(64 * 1024)}` }, "enforce"),
+			undefined,
+		);
+		assert.equal(lines.length, 1);
+		assert.match(lines[0], /"category":"budget"/);
+		assert.doesNotMatch(lines[0], /SECRET/);
+	} finally {
+		console.error = originalError;
+	}
 });
 
 test("broad-kill mode defaults to log and budget/malformed inputs fail open", () => {
