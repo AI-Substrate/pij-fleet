@@ -5,7 +5,7 @@ import json
 import sqlite3
 import subprocess
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from mass_loss_detector import Death, Lead
@@ -18,6 +18,9 @@ class Observation:
     deaths: tuple[Death, ...]
     leads: tuple[Lead, ...]
     complete: bool
+    unknown: frozenset[str] = frozenset()
+    tmux_missing: bool = False
+    identities: dict[str, tuple[int, int, str | None]] = field(default_factory=dict)
 
 
 def _processes(output: str):
@@ -44,18 +47,27 @@ def _under(pid, root, processes):
     return False
 
 
-def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run) -> Observation:
+def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, since_ms=None,
+            known_identities=None) -> Observation:
     ps = runner(
         ["/bin/ps", "-axo", "pid=,ppid=,lstart="], capture_output=True,
         text=True, timeout=10, check=True, env={"LC_ALL": "C"},
     )
-    panes = runner(
-        [tmux, "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}"],
-        capture_output=True, text=True, timeout=10, check=True,
-    )
+    tmux_missing = False
+    try:
+        panes = runner(
+            [tmux, "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}"],
+            capture_output=True, text=True, timeout=10, check=True,
+        )
+    except (subprocess.CalledProcessError, RuntimeError) as error:
+        message = str(getattr(error, "stderr", "") or error).lower()
+        if not any(text in message for text in ("no server running", "no such file or directory", "no server")):
+            raise
+        tmux_missing = True
+        panes = None
     processes = _processes(ps.stdout)
     roots = {}
-    for line in panes.stdout.splitlines():
+    for line in panes.stdout.splitlines() if panes else ():
         pane, root = line.split()
         if not pane.startswith("%") or pane in roots:
             raise ValueError("invalid pane snapshot")
@@ -72,7 +84,8 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run) -> Ob
         ).fetchall()
         rows = db.execute(
             "SELECT seat,at,payload FROM spine_events WHERE kind='seat.tombstone' "
-            "AND at>? AND at<=? ORDER BY seq", (now_ms - 300_000, now_ms)
+            "AND at>? AND at<=? ORDER BY seq",
+            (0 if since_ms is None else since_ms, now_ms),
         ).fetchall()
     events = []
     for seat, at, payload in rows:
@@ -81,8 +94,7 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run) -> Ob
             raise ValueError("invalid event")
         events.append(Death(seat, at, value["reason"]))
 
-    alive, absent, leads = set(), {}, {}
-    complete = True
+    alive, absent, unknown, leads, identities = set(), {}, set(), {}, {}
     projects_by_seat = {}
     for project, seat in projects:
         if not isinstance(project, str) or not isinstance(seat, str):
@@ -92,8 +104,9 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run) -> Ob
         if not isinstance(seat, str) or not seat:
             raise ValueError("invalid seat")
         if type(pid) is not int or type(started) is not int:
-            complete = False
+            unknown.add(seat)
             continue
+        identities[seat] = (pid, started, pane)
         present = pid in processes and processes[pid][1] == started
         root = roots.get(pane) if pane else None
         is_live = present and (pane is None or (root is not None and _under(pid, root, processes)))
@@ -101,11 +114,32 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run) -> Ob
             alive.add(seat)
             if seat in projects_by_seat:
                 if not all((harness, session, model)):
-                    complete = False
+                    unknown.add(seat)
                 else:
                     leads[seat] = Lead(seat, projects_by_seat[seat], harness, session, model)
-        elif pane is not None and not present and root is None:
+        elif pane is not None and not present:
             absent[seat] = (pid, started, pane)
         else:
-            complete = False
-    return Observation(frozenset(alive), absent, tuple(events), tuple(leads.values()), complete)
+            unknown.add(seat)
+    listed = {row[0] for row in seats}
+    retired = {event.seat for event in events}
+    for seat, identity in (known_identities or {}).items():
+        if seat in listed or seat in retired:
+            continue
+        if (not isinstance(identity, (list, tuple)) or len(identity) != 3
+                or type(identity[0]) is not int or type(identity[1]) is not int
+                or not isinstance(identity[2], str)):
+            unknown.add(seat)
+            continue
+        pid, started, pane = identity
+        present = pid in processes and processes[pid][1] == started
+        root = roots.get(pane)
+        if present and root is not None and _under(pid, root, processes):
+            alive.add(seat)
+            identities[seat] = (pid, started, pane)
+        elif not present:
+            absent[seat] = (pid, started, pane)
+        else:
+            unknown.add(seat)
+    return Observation(frozenset(alive), absent, tuple(events), tuple(leads.values()),
+                       True, frozenset(unknown), tmux_missing, identities)

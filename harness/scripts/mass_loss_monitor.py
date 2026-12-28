@@ -1,19 +1,10 @@
-"""Alert-only monitor state machine, independent of OS and transport adapters."""
+"""Durable per-seat evidence and alert-only incident handling."""
 
 import json
 import sqlite3
 import uuid
 
-from mass_loss_detector import (
-    AbsenceObservation,
-    Death,
-    Decision,
-    Lead,
-    LeadSnapshot,
-    confirmed_absences,
-    detect,
-    refresh_leads,
-)
+from mass_loss_detector import Decision
 from mass_loss_outbox import Alert, Outbox
 
 
@@ -23,159 +14,218 @@ class Monitor:
         self.outbox = Outbox(db)
         db.execute("CREATE TABLE IF NOT EXISTS mass_loss_state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS mass_loss_faults (component TEXT PRIMARY KEY, incident TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS mass_loss_probes (component TEXT PRIMARY KEY, first_ms INTEGER, failures INTEGER)")
         db.commit()
 
-    def fault(self, component, active, now_ms):
+    def fault(self, component, active, now_ms, *, outcome=True):
         with self.db:
             row = self.db.execute(
                 "SELECT incident FROM mass_loss_faults WHERE component=?", (component,)
             ).fetchone()
             if active:
                 incident = row[0] if row else f"{component}-{uuid.uuid4().hex[:12]}"
-                self.db.execute(
-                    "INSERT OR IGNORE INTO mass_loss_faults VALUES (?,?)", (component, incident)
-                )
+                self.db.execute("INSERT OR IGNORE INTO mass_loss_faults VALUES (?,?)", (component, incident))
                 self.outbox._enqueue(Alert(incident, "uncertain", ()), now_ms=now_ms)
             elif row:
-                self.outbox._enqueue(Alert(row[0], "outcome", ()), now_ms=now_ms)
+                if outcome:
+                    self.outbox._enqueue(Alert(row[0], "outcome", ()), now_ms=now_ms)
                 self.db.execute("DELETE FROM mass_loss_faults WHERE component=?", (component,))
+
+    def daemon_probe(self, healthy, now_ms, *, held=False):
+        if held or healthy:
+            with self.db:
+                self.db.execute("DELETE FROM mass_loss_probes WHERE component='daemon'")
+            if healthy and not held:
+                self.fault("daemon", False, now_ms)
+            return
+        with self.db:
+            self.db.execute(
+                "INSERT INTO mass_loss_probes VALUES ('daemon',?,1) "
+                "ON CONFLICT(component) DO UPDATE SET failures=failures+1",
+                (now_ms,),
+            )
+            first, count = self.db.execute(
+                "SELECT first_ms,failures FROM mass_loss_probes WHERE component='daemon'"
+            ).fetchone()
+        if count >= 3 and now_ms - first >= 180_000:
+            self.fault("daemon", True, now_ms)
+
+    def observer_probe(self, healthy, now_ms):
+        if healthy:
+            with self.db:
+                self.db.execute("DELETE FROM mass_loss_probes WHERE component='observer'")
+            self.fault("observer", False, now_ms)
+            return
+        with self.db:
+            self.db.execute(
+                "INSERT INTO mass_loss_probes VALUES ('observer',?,1) "
+                "ON CONFLICT(component) DO UPDATE SET failures=failures+1",
+                (now_ms,),
+            )
+            first, count = self.db.execute(
+                "SELECT first_ms,failures FROM mass_loss_probes WHERE component='observer'"
+            ).fetchone()
+        if count >= 2 and now_ms - first >= 60_000:
+            self.fault("observer", True, now_ms)
 
     def _load(self):
         row = self.db.execute("SELECT body FROM mass_loss_state WHERE id=1").fetchone()
         return json.loads(row[0]) if row else None
 
-    def _save(self, state, *, alert=None, now_ms=0):
+    def event_since(self, now_ms):
+        state = self._load()
+        return state["at"] if state else now_ms
+
+    def identities(self):
+        state = self._load()
+        return state.get("identities", {}) if state else {}
+
+    def _save(self, state, *, alerts=(), now_ms=0):
         with self.db:
             self.db.execute(
                 "INSERT INTO mass_loss_state VALUES (1, ?) "
                 "ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                 (json.dumps(state, separators=(",", ":")),),
             )
-            if alert is not None:
+            for alert in alerts:
                 self.outbox._enqueue(alert, now_ms=now_ms)
 
+    @staticmethod
+    def _batches(records):
+        """Find bursts at their original timestamps, including late observations."""
+        records = sorted(records, key=lambda item: (item["at"], item["seat"]))
+        alerts = []
+        while records:
+            matched = None
+            for point in sorted({item["at"] for item in records}):
+                window = [item for item in records if point - 300_000 < item["at"] <= point]
+                minute = {item["seat"] for item in window if point - 60_000 < item["at"]}
+                seats = {item["seat"] for item in window}
+                size = max((item["baseline"] for item in window), default=0)
+                if len(minute) >= 10 or (len(seats) >= 5 and len(seats) * 5 >= size):
+                    matched = point
+                    break
+            if matched is None:
+                break
+            source = next(item.get("source") for item in records if item["at"] == matched)
+            selected = [item for item in records if matched - 300_000 < item["at"] <= matched + 60_000
+                        and (item["at"] <= matched or item.get("source") == source)]
+            selected_seats = {item["seat"] for item in selected}
+            alerts.append(Alert(
+                uuid.uuid4().hex[:12], "detected", tuple(sorted(selected_seats)),
+                min(item["at"] for item in selected),
+                any(item.get("after_restart", False) for item in selected),
+            ))
+            records = [item for item in records if item not in selected]
+        return alerts, records
+
     def check(
-        self, *, now_ms, alive, absent, deaths, leads, complete, hold_until_ms=None
+        self, *, now_ms, alive, absent, deaths, leads, complete, hold_until_ms=None,
+        hold_start_ms=None, boot_id=None, tmux_missing=False, unknown=frozenset(), identities=None,
     ):
-        """One check; observations must already have been independently verified."""
         state = self._load()
-        if hold_until_ms is not None and hold_until_ms > now_ms:
-            if state is not None:
-                state["hold_cutoff"] = max(state.get("hold_cutoff", 0), hold_until_ms)
-                state["held"] = True
-                state["prior_absent"] = {}
-                state["deaths"] = []
-                self._save(state)
-            return Decision.HOLD
         if state is None:
-            snapshot = None
-            if complete and alive:
-                try:
-                    snapshot = refresh_leads(None, leads, now_ms=now_ms, evidence_complete=True)
-                except ValueError:
-                    pass
+            held = hold_until_ms is not None and hold_until_ms > now_ms
             state = {
-                "at": now_ms,
-                "baseline": sorted(alive) if snapshot else [],
-                "leads": [vars(lead) for lead in snapshot.leads] if snapshot else [],
-                "prior_absent": {},
-                "deaths": [],
-                "hold_cutoff": 0,
-                "held": False,
-                "baseline_at": now_ms,
-                "incident": None if snapshot else {
-                    "id": uuid.uuid4().hex[:12], "seats": [], "kind": "uncertain",
-                },
+                "at": now_ms, "baseline": sorted(alive) if complete else [], "prior_absent": {},
+                "pending": [], "holds": [[hold_start_ms if hold_start_ms is not None else now_ms, hold_until_ms]] if held else [], "held": held, "boot_id": boot_id,
+                "restart_pending": False, "unknown_since": {}, "loss_snapshots": {},
+                "leads": [vars(lead) for lead in leads],
+                "identities": {seat: list(identity) for seat, identity in (identities or {}).items()
+                               if seat in alive} if complete else {},
             }
-            if state["incident"]:
-                self._save(state, alert=Alert(state["incident"]["id"], "uncertain", ()), now_ms=now_ms)
+            if not complete or not alive:
+                alert = Alert(uuid.uuid4().hex[:12], "uncertain", ())
+                self._save(state, alerts=(alert,), now_ms=now_ms)
                 return Decision.UNCERTAIN
             self._save(state)
-            return Decision.CLEAR
-        if state.get("held"):
-            early_end = now_ms < state["hold_cutoff"]
-            state["hold_cutoff"] = min(state["hold_cutoff"], now_ms)
-            state["held"] = False
-            if early_end:
-                complete = False
-        if not state["baseline"] and complete and alive:
-            try:
-                snapshot = refresh_leads(None, leads, now_ms=now_ms, evidence_complete=True)
-            except ValueError:
-                pass
-            else:
-                state["at"] = now_ms
-                state["baseline_at"] = now_ms
-                state["baseline"] = sorted(alive)
-                state["leads"] = [vars(lead) for lead in snapshot.leads]
-                incident = state["incident"]
-                state["incident"] = None
-                self._save(
-                    state,
-                    alert=Alert(incident["id"], "outcome", ()) if incident else None,
-                    now_ms=now_ms,
-                )
-                return Decision.CLEAR
-        if now_ms < state["at"]:
-            complete = False
+            return Decision.HOLD if held else Decision.CLEAR
 
-        prior = AbsenceObservation(
-            state["at"],
-            {seat: tuple(identity) for seat, identity in state["prior_absent"].items()},
-            True,
-        )
-        current = AbsenceObservation(now_ms, absent, complete)
-        stored = [Death(**event) for event in state["deaths"]]
-        if complete and now_ms > state["at"]:
-            stored.extend(confirmed_absences(prior, current))
-            stored.extend(
-                death for death in deaths
-                if death.at_ms > max(state.get("hold_cutoff", 0), state["baseline_at"])
-            )
-        stored = [death for death in stored if now_ms - 300_000 < death.at_ms <= now_ms]
-        unique = {(death.seat, death.at_ms, death.reason): death for death in stored}
-        result = detect(
-            now_ms=now_ms,
-            baseline=frozenset(state["baseline"]),
-            deaths=tuple(unique.values()),
-            evidence_complete=complete,
-        )
+        if now_ms < state["at"]:
+            self.fault("clock", True, now_ms)
+            return Decision.UNCERTAIN
+        self.fault("clock", False, now_ms)
+        baseline = set(state["baseline"])
+        pending = state.get("pending", [])
+        holds = state.get("holds", [])
+        held = hold_until_ms is not None and hold_until_ms > now_ms
+        if held:
+            start = now_ms if hold_start_ms is None else hold_start_ms
+            if not holds or holds[-1][1] <= state["at"]:
+                holds.append([start, hold_until_ms])
+            else:
+                holds[-1] = [min(holds[-1][0], start), max(holds[-1][1], hold_until_ms)]
+        elif state.get("held") and holds:
+            holds[-1][1] = min(holds[-1][1], now_ms)
+        state["held"] = held
+        if boot_id and state.get("boot_id") and boot_id != state["boot_id"]:
+            state["restart_pending"] = True
+        if boot_id:
+            state["boot_id"] = boot_id
+        old_unknown = state.get("unknown_since", {})
+        unknown_since = {seat: old_unknown.get(seat, now_ms) for seat in set(unknown) - set(alive)}
+        lead_cache = {lead["seat"]: lead for lead in state.get("leads", [])}
+        active_projects = {lead.project: lead.seat for lead in leads}
+        for seat, lead in list(lead_cache.items()):
+            if (seat in alive and lead["project"] in active_projects
+                    and active_projects[lead["project"]] != seat):
+                del lead_cache[seat]
+        lead_cache.update({lead.seat: vars(lead) for lead in leads})
+
+        def in_hold(at):
+            return any(start <= at < end for start, end in holds)
+
+        previous = state.get("prior_absent", {})
+        current = {}
+        facts = []
+        for seat, identity in absent.items():
+            identity = list(identity)
+            previous_seat = previous.get(seat)
+            if (previous_seat and previous_seat["identity"] == identity
+                    and now_ms - previous_seat["at"] >= 60_000):
+                facts.append((now_ms, seat, "observed-dead", "absence"))
+            current[seat] = {"identity": identity, "at": previous_seat["at"] if previous_seat and previous_seat["identity"] == identity else now_ms}
+        facts.extend((death.at_ms, death.seat, death.reason, "tombstone") for death in deaths
+                     if state["at"] < death.at_ms <= now_ms)
+        newly_dead = set()
+        for at, seat, reason, source in sorted(facts):
+            if seat not in baseline:
+                continue
+            if reason == "observed-dead" and not in_hold(at):
+                expired_unknown = {name for name, since in unknown_since.items() if at - since >= 120_000}
+                recent = sum(1 for item in pending if at - 300_000 < item["at"] <= at)
+                pending.append({
+                    "seat": seat, "at": at, "baseline": len(baseline - expired_unknown) + recent,
+                    "after_restart": state.get("restart_pending", False),
+                    "source": source,
+                })
+                newly_dead.add(seat)
+            elif reason != "observed-dead":
+                lead_cache.pop(seat, None)
+            baseline.remove(seat)
         if complete:
-            state["at"] = now_ms
-            state["prior_absent"] = {seat: list(identity) for seat, identity in absent.items()}
-            state["deaths"] = [vars(death) for death in unique.values()]
-            if result.decision == Decision.CLEAR and not absent and not stored:
-                previous = LeadSnapshot(
-                    state["at"], tuple(Lead(**lead) for lead in state["leads"])
-                )
-                try:
-                    refreshed = refresh_leads(previous, leads, now_ms=now_ms, evidence_complete=True)
-                    state["leads"] = [vars(lead) for lead in refreshed.leads]
-                    state["baseline"] = sorted(alive)
-                    state["baseline_at"] = now_ms
-                except ValueError:
-                    result = type(result)(Decision.UNCERTAIN, alert=True)
-        alert = None
-        if result.decision == Decision.MASS_LOSS and (
-            state["incident"] is None or state["incident"]["kind"] != "mass-loss"
-        ):
-            state["incident"] = {
-                "id": uuid.uuid4().hex[:12], "seats": list(result.seats), "kind": "mass-loss",
-            }
-        elif result.decision == Decision.UNCERTAIN and state["incident"] is None:
-            state["incident"] = {"id": uuid.uuid4().hex[:12], "seats": [], "kind": "uncertain"}
-        elif (
-            result.decision == Decision.CLEAR
-            and state["incident"] is not None
-            and not absent
-            and not stored
-        ):
-            incident = state["incident"]
-            alert = Alert(incident["id"], "outcome", tuple(incident["seats"]))
-            state["incident"] = None
-        incident = state["incident"]
-        if incident:
-            alert = Alert(incident["id"], "uncertain" if incident["kind"] == "uncertain" else "detected",
-                          tuple(incident["seats"]))
-        self._save(state, alert=alert, now_ms=now_ms)
-        return result.decision
+            baseline.update(set(alive) - newly_dead)
+        alerts, pending = self._batches(pending)
+        if alerts:
+            state["restart_pending"] = False
+            snapshots = state.setdefault("loss_snapshots", {})
+            for alert in alerts:
+                snapshots[alert.incident] = [lead_cache[seat] for seat in alert.seats if seat in lead_cache]
+        pending = [item for item in pending if item["at"] > now_ms - 300_000]
+        state.update({"baseline": sorted(baseline), "pending": pending})
+        if complete:
+            known = state.get("identities", {})
+            known.update({seat: list(identity) for seat, identity in (identities or {}).items() if seat in alive})
+            state.update({
+                "at": now_ms,
+                "prior_absent": current, "holds": [window for window in holds if window[1] > now_ms],
+                "unknown_since": unknown_since,
+                "leads": list(lead_cache.values()),
+                "identities": {seat: identity for seat, identity in known.items() if seat in baseline},
+            })
+        self._save(state, alerts=alerts, now_ms=now_ms)
+        if alerts:
+            return Decision.MASS_LOSS
+        if held:
+            return Decision.HOLD
+        return Decision.CLEAR if complete else Decision.UNCERTAIN

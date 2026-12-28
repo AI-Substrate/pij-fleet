@@ -26,7 +26,7 @@ class MonitorTests(unittest.TestCase):
         events = tuple(Death(f"pij-test-{i}", 2000, "observed-dead") for i in range(10))
         self.assertEqual(self.check(3000, deaths=events), Decision.MASS_LOSS)
         self.monitor = Monitor(self.db)
-        self.assertEqual(self.check(4000, deaths=events), Decision.MASS_LOSS)
+        self.assertEqual(self.check(4000, deaths=events), Decision.CLEAR)
         self.assertEqual(
             self.db.execute("SELECT COUNT(DISTINCT incident) FROM mass_loss_alerts").fetchone()[0], 1
         )
@@ -59,7 +59,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.check(3000, absent={}), Decision.CLEAR)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM mass_loss_alerts").fetchone()[0], 0)
 
-    def test_new_incident_after_resolution_has_new_key_and_prior_outcome(self):
+    def test_new_incident_after_resolution_has_new_key(self):
         self.assertEqual(self.check(1000), Decision.CLEAR)
         first = tuple(Death(f"pij-test-{i}", 2000, "observed-dead") for i in range(10))
         self.assertEqual(self.check(3000, deaths=first), Decision.MASS_LOSS)
@@ -69,6 +69,6 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(
             self.db.execute("SELECT COUNT(DISTINCT incident) FROM mass_loss_alerts").fetchone()[0], 2
         )
-        self.assertEqual(
-            self.db.execute("SELECT COUNT(*) FROM mass_loss_alerts WHERE stage='outcome'").fetchone()[0], 2
-        )
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM mass_loss_alerts WHERE stage='detected'"
+        ).fetchone()[0], 4)

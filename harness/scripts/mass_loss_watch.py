@@ -40,25 +40,31 @@ def _hold(state_dir, now_ms):
             type(owner) is not int or owner <= 0
             or not all(type(value) in (int, float) and math.isfinite(value) for value in (created, expires))
             or not 0 <= created < expires
+            or expires - created > 900
+            or created * 1000 > now_ms
         ):
             return None, True
         expires_ms = int(expires * 1000)
         if expires_ms <= now_ms:
             return None, True
-        return expires_ms, False
+        return expires_ms, False, int(created * 1000)
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
         return None, True
 
 
-def _boot_id():
+def _boot_ids():
     result = subprocess.run(
-        ["/usr/sbin/sysctl", "-n", "kern.boottime"], check=True,
+        ["/usr/sbin/sysctl", "-n", "kern.boottime", "kern.bootsessionuuid"], check=True,
         capture_output=True, text=True, timeout=5,
     )
-    match = re.search(r"\bsec\s*=\s*(\d+)", result.stdout)
-    if not match:
+    boot_time = re.search(r"\bsec\s*=\s*(\d+)", result.stdout)
+    boot_session = re.search(
+        r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
+        result.stdout,
+    )
+    if not boot_time or not boot_session:
         raise ValueError("boot identity unavailable")
-    return match.group(1)
+    return boot_time.group(1), boot_session.group(0).lower()
 
 
 def _health():
@@ -108,7 +114,7 @@ def main():
     tmux = os.environ.get("PIJ_TMUX_BIN") or shutil.which("tmux")
     if tmux is None or not os.path.isabs(tmux):
         raise ValueError("tmux executable unavailable")
-    boot_id = _boot_id()
+    boot_id, reboot_id = _boot_ids()
     pij_db = Path.home() / ".pij-rs" / "pij.sqlite"
     telegram_file = Path(os.environ.get("PIJ_TELEGRAM_ENV", Path.home() / ".pij" / "telegram.env"))
     outpost_dir = Path(os.environ.get("OUTPOST_CONFIG_DIR", Path.home() / ".config" / "outpost"))
@@ -121,13 +127,15 @@ def main():
         now_ms = int(time.time() * 1000)
         run_pass(
             monitor=monitor,
-            observer=lambda: observe(pij_db, tmux, now_ms),
+            observer=lambda: observe(pij_db, tmux, now_ms, since_ms=monitor.event_since(now_ms),
+                                     known_identities=monitor.identities()),
             health=_health,
             hold=lambda now: _hold(state_dir, now),
             heartbeat=lambda boot, now, result: write_heartbeat(state_dir, boot, now, result),
             transports=transports,
             now_ms=now_ms,
             boot_id=boot_id,
+            reboot_id=reboot_id,
             dry_run=dry_run,
             local_notice=_local_notice,
             log=lambda message: print(message, flush=True),

@@ -8,7 +8,9 @@ from mass_loss_detector import Death, Lead
 from mass_loss_monitor import Monitor
 from mass_loss_observer import Observation
 from mass_loss_runner import run_pass
-from mass_loss_watch import _hold
+from mass_loss_watch import _boot_ids, _hold
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 class FakeTransport:
@@ -62,16 +64,23 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.beats[-1], ("123", 1000, "degraded"))
         self.assertEqual(self.channels["telegram"].sent, [])
 
-    def test_daemon_down_alerts_directly(self):
+    def test_daemon_down_alerts_after_three_minutes(self):
         sample = Observation(self.ids, {}, (), self.leads, True)
         self.assertEqual(self.run_sample(1000, sample, health=lambda: False), "degraded")
+        self.run_sample(61_000, sample, health=lambda: False)
+        self.assertEqual(self.channels["telegram"].sent, [])
+        self.run_sample(181_000, sample, health=lambda: False)
         self.assertEqual(self.channels["telegram"].sent[0][0].stage, "uncertain")
 
     def test_separate_daemon_outages_alert_again_after_recovery(self):
         sample = Observation(self.ids, {}, (), self.leads, True)
         self.run_sample(1000, sample, health=lambda: False)
-        self.run_sample(2000, sample)
-        self.run_sample(3000, sample, health=lambda: False)
+        self.run_sample(61_000, sample, health=lambda: False)
+        self.run_sample(181_000, sample, health=lambda: False)
+        self.run_sample(182_000, sample)
+        self.run_sample(183_000, sample, health=lambda: False)
+        self.run_sample(243_000, sample, health=lambda: False)
+        self.run_sample(363_000, sample, health=lambda: False)
         alerts = [alert for alert, _ in self.channels["telegram"].sent]
         self.assertEqual([alert.stage for alert in alerts], ["uncertain", "outcome", "uncertain"])
         self.assertNotEqual(alerts[0].incident, alerts[2].incident)
@@ -81,7 +90,7 @@ class RunnerTests(unittest.TestCase):
         self.run_sample(1000, sample)
         events = tuple(Death(f"pij-test-{i}", 2000, "observed-dead") for i in range(10))
         self.run_sample(3000, Observation(self.ids, {}, events, self.leads, True),
-                        hold=lambda _: (5000, False))
+                        hold=lambda _: (5000, False, 1000))
         self.assertEqual(self.channels["outpost"].sent, [])
 
     def test_hold_requires_complete_desk_marker(self):
@@ -91,5 +100,11 @@ class RunnerTests(unittest.TestCase):
             marker.write_text(json.dumps({"expires_at": 10}))
             self.assertEqual(_hold(root, 1000), (None, True))
             marker.write_text(json.dumps({"owner_pid": 42, "created_at": 1, "expires_at": 10}))
-            self.assertEqual(_hold(root, 2000), (10_000, False))
+            self.assertEqual(_hold(root, 2000), (10_000, False, 1000))
             self.assertEqual(_hold(root, 10_000), (None, True))
+
+    def test_boot_ids_keep_heartbeat_time_and_reboot_uuid_separate(self):
+        result = SimpleNamespace(stdout="{ sec = 1234, usec = 0 }\nABCDEF01-1234-5678-90AB-CDEF01234567\n")
+        with patch("mass_loss_watch.subprocess.run", return_value=result) as probe:
+            self.assertEqual(_boot_ids(), ("1234", "abcdef01-1234-5678-90ab-cdef01234567"))
+        self.assertEqual(len(probe.call_args.args[0]), 4)

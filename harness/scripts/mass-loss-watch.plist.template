@@ -14,6 +14,8 @@
     <key>PIJ_TMUX_BIN</key><string>__TMUX__</string>
   </dict>
   <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>__LOG__</string>
+  <key>StandardErrorPath</key><string>__LOG__</string>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>60</integer>
 </dict>

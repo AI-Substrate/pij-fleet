@@ -43,15 +43,15 @@ class ObserverTests(unittest.TestCase):
         self.assertTrue(observed.complete)
         self.assertEqual(observed.leads[0].seat, "pij-test-seat")
 
-    def test_unrelated_or_transient_process_is_uncertain_not_dead(self):
+    def test_process_missing_with_pane_is_individual_absence(self):
         def runner(args, **kwargs):
             if args[0] == "/bin/ps":
                 return SimpleNamespace(stdout="10 1 Mon Dec 28 00:59:59 2026\n")
             return SimpleNamespace(stdout="%1 10\n")
 
         observed = observe(self.db, "/fake/tmux", 1000, runner)
-        self.assertFalse(observed.complete)
-        self.assertEqual(observed.absent, {})
+        self.assertTrue(observed.complete)
+        self.assertEqual(observed.absent["pij-test-seat"], (11, 20261228010000, "%1"))
 
     def test_process_and_pane_both_absent(self):
         def runner(args, **kwargs):

@@ -55,7 +55,7 @@ class OutboxTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Alert("incident-1", "detected", ("pij-a\nsecret",))
 
-    def test_failed_channels_retry_for_two_hours_with_repeat_marker(self):
+    def test_failed_channels_keep_slow_retry_after_two_hours(self):
         self.outbox.enqueue(self.alert, now_ms=0)
         outpost, telegram = FakeTransport(True), FakeTransport(True)
         channels = {"outpost": outpost, "telegram": telegram}
@@ -71,8 +71,15 @@ class OutboxTests(unittest.TestCase):
         self.outbox.flush(7_200_000, channels, dry_run=False)
         self.assertEqual(
             self.db.execute("SELECT state FROM mass_loss_alerts ORDER BY channel").fetchall(),
-            [("exhausted",), ("exhausted",)],
+            [("pending",), ("pending",)],
         )
+        self.assertEqual(self.db.execute(
+            "SELECT DISTINCT next_attempt_ms FROM mass_loss_alerts"
+        ).fetchall(), [(9_000_000,)])
+        self.outbox.flush(86_400_000, channels, dry_run=False)
+        self.assertEqual(self.db.execute(
+            "SELECT DISTINCT state FROM mass_loss_alerts"
+        ).fetchall(), [("pending",)])
 
     def test_definite_rejection_does_not_retry_and_retry_after_is_honoured(self):
         class FakeError:
