@@ -9,6 +9,7 @@ import { setImmediate as flush } from "node:timers/promises";
 import {
 	ACTIVITY_RETRY_MS,
 	AUTH_ERROR_ROUTE,
+	broadKillRefusal,
 	chooseRegistration,
 	createNativeReporter,
 	DaemonClient,
@@ -66,6 +67,28 @@ const tuple = {
 	pid: registration.pid,
 	proc_start: registration.proc_start,
 };
+test("broad-kill shell guard refuses broad and pattern-fed kills while allowing exact PIDs and text", () => {
+	const cases = [
+		{ command: 'pkill -f "fight/tests/test_smooth.gd" -u $USER', blocked: true },
+		{ command: "killall node", blocked: true },
+		{ command: "kill -1 123", blocked: true },
+		{ command: "kill $(pgrep -f old-worker)", blocked: true },
+		{ command: "pgrep -f old-worker | xargs kill", blocked: true },
+		{ command: "ps | grep old-worker | xargs kill", blocked: true },
+		{ command: "kill 123", blocked: false },
+		{ command: "kill -- 123 456", blocked: false },
+		{ command: "pgrep -f old-worker", blocked: false },
+		{ command: 'echo "pkill -f old-worker"', blocked: false },
+		{ command: 'grep -n pkill README.md', blocked: false },
+		{ command: "cat <<'EOF'\npkill -f old-worker\nEOF", blocked: false },
+		{ command: 'git commit -m "mention pkill in test"', blocked: false },
+	];
+	for (const { command, blocked } of cases) {
+		const result = broadKillRefusal("bash", { command });
+		assert.equal(result.blocked, blocked, command);
+	}
+	assert.equal(broadKillRefusal("read_file", { command: "pkill -f old-worker" }).blocked, false);
+});
 function observedTyping(overrides = {}, consumer = tuple) {
 	return {
 		state: "observed",

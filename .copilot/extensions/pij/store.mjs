@@ -50,6 +50,153 @@ export const TURN_END_ROUTE = "/v1/turn-end";
 export const TURN_END_TIMEOUT_MS = 30000;
 /** F212: the daemon route a lost Copilot login is reported to. */
 export const AUTH_ERROR_ROUTE = "/v1/seat/auth-error";
+
+const SHELL_TOOL_NAMES = new Set([
+	"bash",
+	"shell",
+	"sh",
+	"terminal",
+	"run_in_terminal",
+	"run_in_terminal_command",
+	"run_terminal_command",
+	"run_command",
+]);
+
+function stripHeredocBodies(command) {
+	const lines = String(command).split(/\r?\n/);
+	const kept = [];
+	let active = undefined;
+	for (const line of lines) {
+		if (active) {
+			if (line.trim() === active) active = undefined;
+			continue;
+		}
+		const marker = /<<-?\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))/.exec(line);
+		if (marker) active = marker[1] ?? marker[2] ?? marker[3];
+		kept.push(line);
+	}
+	return kept.join("\n");
+}
+
+function shellSegments(command) {
+	const text = stripHeredocBodies(command);
+	const segments = [];
+	let segment = "";
+	let quote = undefined;
+	let escaped = false;
+	for (let i = 0; i < text.length; i++) {
+		const char = text[i];
+		if (escaped) {
+			segment += " ";
+			escaped = false;
+			continue;
+		}
+		if (char === "\\" && quote !== "'") {
+			escaped = true;
+			segment += " ";
+			continue;
+		}
+		if (quote) {
+			if (char === quote) quote = undefined;
+			continue;
+		}
+		if (char === "'" || char === '"') {
+			quote = char;
+			continue;
+		}
+		if (char === "\n" || char === ";" || char === "|") {
+			segments.push(segment);
+			segment = "";
+			continue;
+		}
+		if ((char === "&" && text[i + 1] === "&") || (char === "|" && text[i + 1] === "|")) {
+			segments.push(segment);
+			segment = "";
+			i++;
+			continue;
+		}
+		segment += char;
+	}
+	segments.push(segment);
+	return segments;
+}
+
+function unquotedWords(segment) {
+	return segment
+		.trim()
+		.split(/\s+/)
+		.map((word) => word.replace(/^['"]|['"]$/g, ""))
+		.filter(Boolean);
+}
+
+function shellCommandKind(segment) {
+	let words = unquotedWords(segment);
+	while (
+		words[0] &&
+		(words[0] === "sudo" ||
+			words[0] === "env" ||
+			words[0] === "command" ||
+			words[0] === "nice" ||
+			words[0] === "nohup")
+	)
+		words = words.slice(1);
+	return words;
+}
+
+export function broadKillRefusal(toolName, toolArgs) {
+	if (typeof toolName !== "string" || typeof toolArgs !== "object" || toolArgs === null)
+		return { blocked: false };
+	const normalizedName = toolName.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+	if (!SHELL_TOOL_NAMES.has(normalizedName)) return { blocked: false };
+	const command =
+		typeof toolArgs.command === "string"
+			? toolArgs.command
+			: typeof toolArgs.cmd === "string"
+				? toolArgs.cmd
+				: typeof toolArgs.script === "string"
+					? toolArgs.script
+					: typeof toolArgs === "string"
+						? toolArgs
+						: undefined;
+	if (!command) return { blocked: false };
+
+	const segments = shellSegments(command);
+	for (let index = 0; index < segments.length; index++) {
+		const words = shellCommandKind(segments[index]);
+		const executable = words[0]?.replace(/^.*[/]/, "");
+		if (executable === "pkill" || executable === "killall")
+			return {
+				blocked: true,
+				reason: `${executable} is blocked in shared Pij seats. List with pgrep, then stop only an exact PID you started: kill <pid>.`,
+			};
+		if (executable === "kill") {
+			const args = words.slice(1);
+			if (args.includes("-1") || args.includes("--1") || /^\-(?:[0-9]+|[A-Z]+)$/.test(args[0] ?? ""))
+				return {
+					blocked: true,
+					reason: "Signal-based kill is blocked in shared Pij seats. List with pgrep, then stop only an exact PID you started: kill <pid>.",
+				};
+			const explicitArgs = args.filter((arg) => arg !== "--");
+			if (
+				explicitArgs.length > 0 &&
+				!explicitArgs.every((arg) => /^\d+$/.test(arg))
+			)
+				return {
+					blocked: true,
+					reason: "Pattern-fed or non-explicit kill is blocked in shared Pij seats. List with pgrep, then stop only an exact PID you started: kill <pid>.",
+				};
+		}
+		if (executable === "xargs" && words.slice(1).some((word) => word === "kill")) {
+			const prior = segments.slice(0, index).join(" ");
+			if (/\b(?:pgrep|ps)\b/.test(prior) && (prior.includes("pgrep") || /\bgrep\b/.test(prior)))
+				return {
+					blocked: true,
+					reason: "A pattern search feeding kill is blocked. List with pgrep, then stop only an exact PID you started: kill <pid>.",
+				};
+		}
+	}
+	return { blocked: false };
+}
 /**
  * The one Copilot error with no code: its enterprise login's credential
  * authority refusing (CLI 1.0.114). Matched by prefix; the text is never sent.
