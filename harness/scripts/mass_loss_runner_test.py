@@ -1,10 +1,17 @@
 import sqlite3
 import json
+import runpy
+import sys
 import tempfile
+import threading
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 
 from mass_loss_detector import Death, Lead
+from mass_loss_control import handle_test, open_control, submit_test
+from mass_loss_io import write_heartbeat
 from mass_loss_monitor import Monitor
 from mass_loss_observer import Observation
 from mass_loss_runner import run_pass
@@ -108,3 +115,86 @@ class RunnerTests(unittest.TestCase):
         with patch("mass_loss_watch.subprocess.run", return_value=result) as probe:
             self.assertEqual(_boot_ids(), ("1234", "abcdef01-1234-5678-90ab-cdef01234567"))
         self.assertEqual(len(probe.call_args.args[0]), 4)
+
+    def test_control_rejects_dry_run_and_queues_only_in_alert_mode(self):
+        class FakeOutbox:
+            def __init__(self):
+                self.times = []
+
+            def enqueue_test(self, now):
+                self.times.append(now)
+                return True
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "control.sock"
+            server = open_control(path)
+            box = FakeOutbox()
+            try:
+                for dry in (True, False):
+                    thread = threading.Thread(target=lambda: (
+                        server.setblocking(True), handle_test(server, box, dry, 1234)
+                    ))
+                    thread.start()
+                    if dry:
+                        with self.assertRaisesRegex(ValueError, "dry-run"):
+                            submit_test(path)
+                    else:
+                        self.assertEqual(submit_test(path), "queued")
+                    thread.join(timeout=2)
+                    self.assertFalse(thread.is_alive())
+                self.assertEqual(box.times, [1234])
+            finally:
+                server.close()
+            with self.assertRaises(OSError):
+                submit_test(path)
+
+    def test_running_control_queues_to_real_outbox_only(self):
+        db = sqlite3.connect(":memory:", check_same_thread=False)
+        monitor = Monitor(db)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "control.sock"
+            server = open_control(path)
+            server.setblocking(True)
+            thread = threading.Thread(target=handle_test, args=(server, monitor.outbox, False, 1234))
+            try:
+                thread.start()
+                self.assertEqual(submit_test(path), "queued")
+                thread.join(timeout=2)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(monitor.outbox.test_status(), {
+                    "requested_at_ms": 1234,
+                    "channels": {"outpost": "pending", "telegram": "pending"},
+                })
+                self.assertIsNone(monitor._load())
+                self.assertEqual(self.channels["outpost"].sent, [])
+                self.assertEqual(self.channels["telegram"].sent, [])
+            finally:
+                server.close()
+                db.close()
+
+    def test_heartbeat_records_each_test_channel_after_flush(self):
+        sample = Observation(self.ids, {}, (), self.leads, True)
+        self.assertTrue(self.monitor.outbox.enqueue_test(1000))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "mass-loss").mkdir()
+            run_pass(
+                monitor=self.monitor, observer=lambda: sample, health=lambda: True,
+                hold=lambda _: (None, False),
+                heartbeat=lambda boot, at, result: write_heartbeat(
+                    root, boot, at, result, self.monitor.outbox.test_status()
+                ),
+                transports=self.channels, now_ms=2000, boot_id="123", dry_run=False,
+            )
+            heartbeat = json.loads((root / "mass-loss/heartbeat.json").read_text())
+            self.assertEqual(heartbeat["test_alert"]["channels"],
+                             {"outpost": "accepted", "telegram": "accepted"})
+            self.assertEqual(heartbeat["test_alert"]["requested_at_ms"], 1000)
+
+    def test_old_python_refuses_before_importing_watcher_modules(self):
+        path = Path(__file__).with_name("mass_loss_watch.py")
+        stderr = StringIO()
+        with patch.object(sys, "version_info", (3, 9, 6)), redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as result:
+                runpy.run_path(str(path))
+        self.assertEqual(str(result.exception), "fleet watcher requires Python 3.10 or newer")

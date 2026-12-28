@@ -11,6 +11,8 @@ from typing import Protocol
 SEAT = re.compile(r"pij-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 KEY = re.compile(r"[a-zA-Z0-9_.-]{1,63}\Z")
 CHANNELS = ("outpost", "telegram")
+TEST_INCIDENT = "watcher-test"
+TEST_TEXT = "TEST from the pij fleet watcher. No action needed. If you can read this, mass-loss alerts reach you here."
 
 
 @dataclass(frozen=True)
@@ -24,8 +26,12 @@ class Alert:
     def __post_init__(self):
         if not KEY.fullmatch(self.incident):
             raise ValueError("invalid incident key")
-        if self.stage not in ("detected", "outcome", "uncertain"):
+        if self.stage not in ("detected", "outcome", "uncertain", "test"):
             raise ValueError("invalid alert stage")
+        if self.stage == "test" and (
+            self.incident != TEST_INCIDENT or self.seats or self.occurred_at_ms is None or self.after_restart
+        ):
+            raise ValueError("invalid test alert")
         if any(not SEAT.fullmatch(seat) for seat in self.seats):
             raise ValueError("invalid seat")
         if len(set(self.seats)) != len(self.seats):
@@ -34,9 +40,11 @@ class Alert:
             raise ValueError("invalid event time")
 
     def text(self, *, repeat: bool):
+        if self.stage == "test":
+            return TEST_TEXT
         prefix = "repeat " if repeat else ""
         detail = {
-            "detected": "seats down after a restart" if self.after_restart else "mass loss detected",
+            "detected": "seats down after a restart or not confirmed back" if self.after_restart else "mass loss detected",
             "uncertain": "tmux unavailable; previously live seats may be down" if self.incident.startswith("tmux-") else "monitoring evidence unavailable or invalid",
             "outcome": "alert condition cleared; recovery unverified and not attempted",
         }[self.stage]
@@ -81,7 +89,48 @@ class Outbox:
             "CREATE TABLE IF NOT EXISTS mass_loss_local_notices "
             "(incident TEXT NOT NULL, stage TEXT NOT NULL, PRIMARY KEY (incident,stage))"
         )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS mass_loss_test_request "
+            "(id INTEGER PRIMARY KEY CHECK(id=1), last_ms INTEGER NOT NULL)"
+        )
         self.db.commit()
+
+    def enqueue_test(self, now_ms):
+        if type(now_ms) is not int or now_ms < 0:
+            raise ValueError("invalid test time")
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.db.execute("SELECT last_ms FROM mass_loss_test_request WHERE id=1").fetchone()
+            pending = self.db.execute(
+                "SELECT 1 FROM mass_loss_alerts WHERE incident=? AND stage='test' AND state='pending'",
+                (TEST_INCIDENT,),
+            ).fetchone()
+            if pending or (row and now_ms - row[0] < 3_600_000):
+                self.db.rollback()
+                return False
+            self.db.execute(
+                "DELETE FROM mass_loss_alerts WHERE incident=? AND stage='test'", (TEST_INCIDENT,)
+            )
+            self.db.execute(
+                "INSERT INTO mass_loss_test_request VALUES (1,?) "
+                "ON CONFLICT(id) DO UPDATE SET last_ms=excluded.last_ms",
+                (now_ms,),
+            )
+            self._enqueue(Alert(TEST_INCIDENT, "test", (), now_ms), now_ms=now_ms)
+            self.db.commit()
+            return True
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def test_status(self):
+        rows = self.db.execute(
+            "SELECT channel,state,occurred_at_ms FROM mass_loss_alerts "
+            "WHERE incident=? AND stage='test' ORDER BY channel", (TEST_INCIDENT,)
+        ).fetchall()
+        if not rows:
+            return None
+        return {"requested_at_ms": rows[0][2], "channels": {row[0]: row[1] for row in rows}}
 
     def enqueue(self, alert: Alert, *, now_ms: int = 0):
         with self.db:
@@ -108,7 +157,8 @@ class Outbox:
             return
         rows = self.db.execute(
             "SELECT incident, stage, channel, seats, attempts, created_at_ms, occurred_at_ms, after_restart FROM mass_loss_alerts "
-            "WHERE state='pending' AND next_attempt_ms<=? ORDER BY rowid",
+            "WHERE state='pending' AND next_attempt_ms<=? "
+            "ORDER BY CASE WHEN stage='test' THEN 1 ELSE 0 END,rowid",
             (now_ms,),
         ).fetchall()
         def send(row):
@@ -119,7 +169,8 @@ class Outbox:
         with self.db:
             for incident, stage, channel, _, _, _, _, _ in rows:
                 self.db.execute(
-                    "UPDATE mass_loss_alerts SET attempts=attempts+1 WHERE incident=? "
+                    "UPDATE mass_loss_alerts SET attempts=attempts+1,"
+                    "state=CASE WHEN stage='test' THEN 'inflight' ELSE state END WHERE incident=? "
                     "AND stage=? AND channel=? AND state='pending'",
                     (incident, stage, channel),
                 )
@@ -141,6 +192,8 @@ class Outbox:
                         delay = 1_800_000
                     if isinstance(error, RetryAfter):
                         delay = max(delay, error.milliseconds)
+                    if stage == "test":
+                        state = "exhausted"
                     if attempts >= 3:
                         accepted = self.db.execute(
                             "SELECT 1 FROM mass_loss_alerts WHERE incident=? AND stage=? "
@@ -152,7 +205,8 @@ class Outbox:
                 with self.db:
                     self.db.execute(
                         "UPDATE mass_loss_alerts SET state=?,receipt=?,"
-                        "next_attempt_ms=? WHERE incident=? AND stage=? AND channel=? AND state='pending'",
+                        "next_attempt_ms=? WHERE incident=? AND stage=? AND channel=? "
+                        "AND state IN ('pending','inflight')",
                         (state, receipt, now_ms + delay, incident, stage, channel),
                     )
 

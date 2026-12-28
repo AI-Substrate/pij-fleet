@@ -58,7 +58,7 @@ def run_pass(
         except Exception:
             result = "degraded"
         pending = monitor.db.execute(
-            "SELECT 1 FROM mass_loss_alerts WHERE state IN ('pending','rejected','exhausted') LIMIT 1"
+            "SELECT 1 FROM mass_loss_alerts WHERE state IN ('pending','inflight','rejected','exhausted') LIMIT 1"
         ).fetchone()
         overdue = monitor.db.execute(
             "SELECT 1 FROM mass_loss_alerts GROUP BY incident,stage "

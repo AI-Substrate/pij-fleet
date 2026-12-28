@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 """Independent alert-only watcher; no process termination or seat revival."""
 
+import sys
+
+if sys.version_info < (3, 10):
+    sys.exit("fleet watcher requires Python 3.10 or newer")
+
 import argparse
 import fcntl
 import json
 import math
 import os
 import re
+import select
 import shutil
 import sqlite3
 import stat
 import subprocess
-import sys
 import time
 import urllib.request
 from pathlib import Path
 
+from mass_loss_control import handle_test, open_control, submit_test
 from mass_loss_io import write_heartbeat
 from mass_loss_monitor import Monitor
 from mass_loss_observer import observe
@@ -98,10 +104,14 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="log decisions without sending")
     mode.add_argument("--alerts", action="store_true", help="enable direct alert delivery")
+    mode.add_argument("--test-alert", action="store_true", help="request one test from the running alert-mode watcher")
     args = parser.parse_args()
     dry_run = not args.alerts
     state_dir = Path(os.environ.get("DESK_STATE", Path.home() / ".local/state/desk"))
     directory = state_dir / "mass-loss"
+    if args.test_alert:
+        print(submit_test(directory / "control.sock"))
+        return
     _private_directory(directory)
     lock = os.open(directory / "watcher.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -125,6 +135,7 @@ def main():
         "telegram": Telegram(telegram_file),
         "outpost": Outpost(outpost_dir / "agent-header"),
     }
+    control = open_control(directory / "control.sock")
     while True:
         start = time.monotonic()
         now_ms = int(time.time() * 1000)
@@ -134,7 +145,9 @@ def main():
                                      known_identities=monitor.identities()),
             health=_health,
             hold=lambda now: _hold(state_dir, now),
-            heartbeat=lambda boot, now, result: write_heartbeat(state_dir, boot, now, result),
+            heartbeat=lambda boot, now, result: write_heartbeat(
+                state_dir, boot, now, result, monitor.outbox.test_status()
+            ),
             transports=transports,
             now_ms=now_ms,
             boot_id=boot_id,
@@ -143,7 +156,14 @@ def main():
             local_notice=_local_notice,
             log=lambda message: print(message, flush=True),
         )
-        time.sleep(max(0, 60 - (time.monotonic() - start)))
+        deadline = start + 60
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            ready, _, _ = select.select([control], [], [], remaining)
+            if ready:
+                handle_test(control, monitor.outbox, dry_run, int(time.time() * 1000))
 
 
 if __name__ == "__main__":

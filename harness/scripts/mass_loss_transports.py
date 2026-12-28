@@ -6,7 +6,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from mass_loss_outbox import Alert, Rejected, RetryAfter
+from mass_loss_outbox import Alert, Rejected, RetryAfter, TEST_TEXT
 
 
 def _json_response(opener, request):
@@ -93,7 +93,8 @@ class Outpost:
             isinstance(first, dict)
             and first.get("role") == "agent"
             and isinstance(first.get("text"), str)
-            and first["text"].startswith(f"Fleet {alert.incident} {alert.stage}:")
+            and (first["text"] == TEST_TEXT if alert.stage == "test"
+                 else first["text"].startswith(f"Fleet {alert.incident} {alert.stage}:"))
         ):
             return "accepted", key
         return "collision", None
@@ -104,6 +105,8 @@ class Outpost:
         if not separator or not name.strip() or not value.strip() or "\n" in header or "\r" in header:
             raise ValueError("invalid Outpost header")
         key = f"fleet:{alert.incident}" + ("-outcome" if alert.stage == "outcome" else "")
+        if alert.stage == "test":
+            key += f"-{alert.occurred_at_ms}"
         headers = {name.strip(): value.strip()}
         for suffix in ("", "-retry"):
             if repeat or suffix:

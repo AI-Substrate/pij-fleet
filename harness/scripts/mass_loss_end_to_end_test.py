@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 from mass_loss_io import write_heartbeat
 from mass_loss_monitor import Monitor
-from mass_loss_observer import observe
+from mass_loss_observer import Observation, observe
+from mass_loss_outbox import TEST_TEXT
 from mass_loss_runner import run_pass
 from mass_loss_transports import Outpost, Telegram
 from mass_loss_transports_test import Response
@@ -19,6 +20,42 @@ START = int(datetime.datetime(2026, 12, 28, 1, tzinfo=datetime.timezone.utc)
 
 
 class EndToEndTests(unittest.TestCase):
+    def test_test_alert_uses_real_queue_and_adapters_with_fake_http(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "mass-loss").mkdir()
+            header = root / "header"
+            header.write_text("X-Fake: test")
+            credentials = root / "credentials"
+            credentials.write_text("TELEGRAM_BOT_TOKEN=fake\nTELEGRAM_CHAT_ID=123\n")
+            calls = []
+
+            def http(request, timeout):
+                body = json.loads(request.data)
+                calls.append((request.full_url, body))
+                if "telegram" in request.full_url:
+                    return Response(200, {"ok": True, "result": {"message_id": 42}})
+                return Response(201, {"ok": True, "data": {"id": body["key"]}})
+
+            with closing(sqlite3.connect(root / "watcher.sqlite")) as db:
+                monitor = Monitor(db)
+                self.assertTrue(monitor.outbox.enqueue_test(1000))
+                transports = {"outpost": Outpost(header, http), "telegram": Telegram(credentials, http)}
+                run_pass(
+                    monitor=monitor,
+                    observer=lambda: Observation(frozenset({"pij-test-0"}), {}, (), (), True),
+                    health=lambda: True, hold=lambda _: (None, False),
+                    heartbeat=lambda boot, at, result: write_heartbeat(
+                        root, boot, at, result, monitor.outbox.test_status()
+                    ),
+                    transports=transports, now_ms=2000, boot_id="123", dry_run=False,
+                )
+                self.assertEqual(len(calls), 2)
+                self.assertTrue(all(body["text"] == TEST_TEXT for _, body in calls))
+                self.assertEqual(json.loads((root / "mass-loss/heartbeat.json").read_text())
+                                 ["test_alert"]["channels"],
+                                 {"outpost": "accepted", "telegram": "accepted"})
+
     def test_loss_observed_from_fake_store_to_both_fake_http_channels(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

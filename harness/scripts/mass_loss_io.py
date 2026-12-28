@@ -35,7 +35,7 @@ def read_deaths(database: Path, since_ms: int, now_ms: int) -> tuple[Death, ...]
     return tuple(result)
 
 
-def write_heartbeat(state_dir: Path, boot_id: str, now_ms: int, result: str) -> None:
+def write_heartbeat(state_dir: Path, boot_id: str, now_ms: int, result: str, test_alert=None) -> None:
     """Atomically publish one completed check in a private, pre-existing directory."""
     if not boot_id or type(now_ms) is not int or now_ms < 0:
         raise ValueError("invalid heartbeat identity or time")
@@ -48,6 +48,8 @@ def write_heartbeat(state_dir: Path, boot_id: str, now_ms: int, result: str) -> 
         "checked_at_ms": now_ms,
         "result": result,
     }
+    if test_alert is not None:
+        record["test_alert"] = test_alert
     data = json.dumps(record, separators=(",", ":")).encode()
     temp = None
     try:
