@@ -669,7 +669,14 @@ pub async fn build_services(config: &Config, pane_signal_dir: &Path) -> Result<S
                 config.claim_lease_secs,
                 config.delivered_id_capacity,
             )?
-            .with_native_hold_secs(config.native_hold_secs),
+            .with_native_hold_secs(config.native_hold_secs)
+            .with_plugin_dir(
+                pane_signal_dir
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join("bg"),
+            )
+            .await,
         ),
     };
 

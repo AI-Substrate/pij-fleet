@@ -71,16 +71,23 @@ pub(super) fn turn(services: &Services, seat: SeatId) {
 
 async fn schedule(services: &Services, seat: &SeatId) -> Result<(), Refusal> {
     let store = services.watchdogs();
-    for (project, root) in store.plugin_projects(seat).await.map_err(error)? {
+    for (project, root, warned) in store.plugin_projects(seat).await.map_err(error)? {
         let repo = PathBuf::from(root);
         if !repo.is_absolute() {
             continue;
         }
         let config = services.plugins.config(&repo).await?;
         let now = system_time_ms().map_err(error)? as i64;
-        if !config.errors.is_empty() {
+        if warned || !config.errors.is_empty() {
             store
-                .plugin_result(&project, ":config", now, 0, &config.errors.join("; "), true)
+                .plugin_result(
+                    &project,
+                    ":config",
+                    now,
+                    0,
+                    &config.errors.join("; "),
+                    !config.errors.is_empty(),
+                )
                 .await
                 .map_err(error)?;
         }

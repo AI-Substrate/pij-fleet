@@ -169,7 +169,8 @@ async fn fyi_plugins_follow_real_turns_across_restart_and_compare_to_delivery_no
     std::fs::create_dir(&folder).unwrap();
     let settings = folder.join("fyi-plugins.toml");
     let configure = |turns| {
-        std::fs::write(&settings,format!("[plugin.repo-health]\nenabled=false\n[plugin.sample]\nevery_turns={turns}\nevery='1s'\ncommand=['./sample']")).unwrap()
+        let period = if turns == 0 { "1s" } else { "off" };
+        std::fs::write(&settings,format!("[plugin.repo-health]\nenabled=false\n[plugin.sample]\nevery_turns={turns}\nevery='{period}'\ncommand=['./sample']")).unwrap()
     };
     configure(2);
     std::fs::write(
@@ -182,21 +183,8 @@ if test -n "$PIJ_FYI_LAST_DELIVERED_MS"; then cat "$PIJ_FYI_LAST_DELIVERED_FILE"
     )
     .unwrap();
     let signals = root.join("signals");
-    let services = pij_daemon::build_services(&config, &signals).await.unwrap();
-    services.registry.put(recipient()).await.unwrap();
+    let services = plugin_services(&config, &root).await;
     let store = services.watchdogs();
-    store
-        .create_project(&pij_core::orchestration::Project {
-            slug: "demo".into(),
-            repo: Some(root.display().to_string()),
-            description: None,
-            plan_path: None,
-            prime_id: Some(RECIPIENT.into()),
-            created_by: RECIPIENT.into(),
-            created_at: 1,
-        })
-        .await
-        .unwrap();
     assert!(
         store
             .plugin_projects(&"other".into())
@@ -236,10 +224,6 @@ if test -n "$PIJ_FYI_LAST_DELIVERED_MS"; then cat "$PIJ_FYI_LAST_DELIVERED_FILE"
             assert_eq!(plugin_claim(addr).await["count"], 1);
         }
     }
-    std::fs::write(root.join("quiet"), "").unwrap();
-    plugin_turn(addr).await;
-    wait_for_plugin(addr, "turns left: 1; last: silent").await;
-    std::fs::remove_file(root.join("quiet")).unwrap();
     assert_eq!(
         queue.flushable_fyi_count(&RECIPIENT.into()).await.unwrap(),
         0
@@ -254,12 +238,41 @@ if test -n "$PIJ_FYI_LAST_DELIVERED_MS"; then cat "$PIJ_FYI_LAST_DELIVERED_FILE"
             && !block.contains("B delivered"),
         "{block}"
     );
+    std::fs::write(root.join("value"), "stale").unwrap();
+    plugin_turn(addr).await;
+    wait_for_plugin(addr, "stale delivered").await;
+    std::fs::write(root.join("quiet"), "").unwrap();
+    plugin_turn(addr).await;
+    wait_for_plugin(addr, "turns left: 1; last: silent").await;
+    std::fs::remove_file(root.join("quiet")).unwrap();
+    assert_eq!(plugin_claim(addr).await["count"], 0);
     configure(0);
     tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
     assert_eq!(pending(addr).await, 0);
     std::fs::write(root.join("value"), "D").unwrap();
     plugin_turn(addr).await;
     wait_for_plugin(addr, "D delivered").await;
+    std::fs::write(&settings, "[invalid").unwrap();
+    plugin_turn(addr).await;
+    wait_for_count(addr, 2).await;
+    assert!(
+        plugin_claim(addr).await["block"]
+            .as_str()
+            .unwrap()
+            .contains("invalid repo")
+    );
+    configure(100);
+    plugin_turn(addr).await;
+    wait_for_plugin(addr, "turns left: 99").await;
+    std::fs::write(&settings, "[invalid").unwrap();
+    plugin_turn(addr).await;
+    wait_for_count(addr, 1).await;
+    assert!(
+        plugin_claim(addr).await["block"]
+            .as_str()
+            .unwrap()
+            .contains("invalid repo")
+    );
     store
         .update_project(
             "demo",
@@ -279,6 +292,148 @@ if test -n "$PIJ_FYI_LAST_DELIVERED_MS"; then cat "$PIJ_FYI_LAST_DELIVERED_FILE"
             .is_none()
     );
     assert_eq!(pending(addr).await, 0);
+    server.abort();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+async fn wait_for_count(addr: SocketAddr, count: usize) {
+    tokio::time::timeout(
+        pij_testkit::time::scaled(std::time::Duration::from_secs(3)),
+        async {
+            while pending(addr).await != count {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        },
+    )
+    .await
+    .expect("expected pending FYI count");
+}
+
+async fn plugin_services(config: &Config, root: &std::path::Path) -> pij_daemon::Services {
+    let services = pij_daemon::build_services(config, &root.join("signals"))
+        .await
+        .unwrap();
+    services.registry.put(recipient()).await.unwrap();
+    let store = services.watchdogs();
+    store
+        .create_project(&pij_core::orchestration::Project {
+            slug: "demo".into(),
+            repo: Some(root.display().to_string()),
+            description: None,
+            plan_path: None,
+            prime_id: Some(RECIPIENT.into()),
+            created_by: RECIPIENT.into(),
+            created_at: 1,
+        })
+        .await
+        .unwrap();
+    services
+}
+
+#[tokio::test]
+async fn fyi_plugins_never_tip_a_warm_flush() {
+    use pij_core::session_status::{CacheTtl, Fact, SeatStatus, SessionStatusReply};
+    let db = FreshStore::new();
+    let config = config(&db);
+    let root = pij_testkit::fresh_dir("plugin-warm");
+    let mut services = plugin_services(&config, &root).await;
+    let store = services.watchdogs();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    services.session_status =
+        std::sync::Arc::new(pij_testkit::fakes::FakeSessionStatus::new().with_reply(
+            SESSION,
+            SessionStatusReply::Status(SeatStatus {
+                last_call_at_ms: Fact::native(now - 1000),
+                cache_ttl: Fact::derived(CacheTtl::ONE_HOUR),
+                ..SeatStatus::unknown()
+            }),
+        ));
+    let (addr, server) = serve_services(services).await;
+    store
+        .plugin_result("demo", "news", now as i64, 0, "snapshot", false)
+        .await
+        .unwrap();
+    for i in 1..=4 {
+        assert_eq!(
+            send(addr, "pij-sender", "ordinary", &format!("hold-{i}"), true)
+                .await
+                .0,
+            200
+        );
+    }
+    assert_eq!(pending(addr).await, 5);
+    assert!(queued_bodies(&config).await.is_empty());
+    send(addr, "pij-sender", "ordinary", "hold-5", true).await;
+    assert_eq!(
+        pending(addr).await,
+        0,
+        "the fifth ordinary hold must actually flush"
+    );
+    assert_eq!(queued_bodies(&config).await.len(), 1);
+    server.abort();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn fyi_plugins_survive_prime_close() {
+    let db = FreshStore::new();
+    let root = pij_testkit::fresh_dir("plugin-close");
+    let services = plugin_services(&config(&db), &root).await;
+    let store = services.watchdogs();
+    store
+        .plugin_result("demo", "news", 1, 0, "for successor", false)
+        .await
+        .unwrap();
+    services
+        .registry
+        .tombstone(&RECIPIENT.into(), "closed")
+        .await
+        .unwrap();
+    store
+        .update_project(
+            "demo",
+            &pij_core::orchestration::ProjectUpdate {
+                prime_id: Some(Some("pij-next".into())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let retained = store.pending_fyis(&"pij-next".into()).await.unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].body, "for successor");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn fyi_plugins_concurrent_idle_posts_publish_one_transition() {
+    let db = FreshStore::new();
+    let config = config(&db);
+    let root = pij_testkit::fresh_dir("plugin-race");
+    let services = plugin_services(&config, &root).await;
+    let (addr, server) = serve_services(services).await;
+    let publish = |state: &'static str| {
+        post(
+            addr,
+            "/v1/activity",
+            json!({"seat":RECIPIENT,"pane":PANE,"state":state}),
+        )
+    };
+    assert_eq!(publish("working").await.1["data"]["changed"], true);
+    // Keep the first writer from committing until both readers have seen working.
+    let pool = pij_store::open(&db.path()).await.unwrap();
+    let tx = pij_store::migrate::begin_write(&pool).await.unwrap();
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tx.rollback().await.unwrap();
+    };
+    let (a, b, ()) = tokio::join!(publish("idle"), publish("idle"), release);
+    assert_eq!((a.0, b.0), (200, 200));
+    assert_ne!(a.1["data"]["changed"], b.1["data"]["changed"]);
+    wait_for_plugin(addr, "turns left: 19").await;
     server.abort();
     std::fs::remove_dir_all(root).unwrap();
 }

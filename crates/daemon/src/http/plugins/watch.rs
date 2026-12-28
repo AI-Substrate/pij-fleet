@@ -153,6 +153,9 @@ pub(super) async fn start(
     p: &Plugin,
     status: &Status,
 ) -> Result<(), Refusal> {
+    if status.watch_retry_ms > system_time_ms().map_err(error)? as i64 {
+        return Ok(());
+    }
     let approved = scripts(repo, p).await?;
     if status.approval.as_ref() != Some(&approved.digest) {
         return Err(unapproved(name));

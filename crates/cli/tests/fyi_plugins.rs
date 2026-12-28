@@ -97,6 +97,28 @@ exec /bin/sleep 20
     let daemon = boot(&config, root.clone()).await.unwrap();
     config.bind_addr = daemon.addr.to_string();
     let addr = &config.bind_addr;
+    let denied = tokio::process::Command::new(BIN)
+        .current_dir(&root)
+        .env_clear()
+        .env("HOME", &root)
+        .arg("--state-dir")
+        .arg(&root)
+        .args([
+            "--addr",
+            addr,
+            "fyi-plugins",
+            "fire",
+            "repo-health",
+            "--text",
+            "not allowed",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        !denied.status.success() && String::from_utf8_lossy(&denied.stdout).contains("on_event"),
+        "{denied:?}"
+    );
     cli(&root, addr, &["approve", "news"]).await;
     let wait = |seat: &'static str, text: &'static str| {
         let store = store.clone();
@@ -173,7 +195,7 @@ exec /bin/sleep 20
             .unwrap(),
         0
     );
-    fs::write(watch, "#!/bin/sh\necho changed").unwrap();
+    fs::write(&watch, "#!/bin/sh\necho changed").unwrap();
     let jobs =
         pij_store::background::SqliteBackground::new(pij_store::open(&db.path()).await.unwrap());
     tokio::time::timeout(scaled(Duration::from_secs(12)), async {
@@ -183,6 +205,42 @@ exec /bin/sleep 20
     })
     .await
     .expect("changed watcher stopped");
+    fs::write(
+        &watch,
+        "#!/bin/sh\nif test -f healthy; then exec /bin/sleep 30; fi\nexit 7\n",
+    )
+    .unwrap();
+    cli(&root, addr, &["approve", "news"]).await;
+    let failure = wait("pij-second", "watch failed").await;
+    assert!(
+        failure.contains("exit 7") && failure.contains("3 events"),
+        "{failure}"
+    );
+    let status = store.plugin_status("demo", "news", None).await.unwrap();
+    assert!(status.watch_retry_ms > 0);
+    fs::write(root.join("healthy"), "").unwrap();
+    cli(&root, addr, &["approve", "news"]).await;
+    assert_eq!(
+        store
+            .plugin_status("demo", "news", None)
+            .await
+            .unwrap()
+            .watch_retry_ms,
+        0
+    );
+    assert!(jobs.plugin_watch("demo:news").await.unwrap().is_some());
+    fs::write(
+        root.join(".pij/fyi-plugins.toml"),
+        format!("[plugin.news]\nwatch=['./watch','{BIN}']\non_event=true\nenabled=false"),
+    )
+    .unwrap();
+    tokio::time::timeout(scaled(Duration::from_secs(12)), async {
+        while jobs.plugin_watch("demo:news").await.unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("disabled watcher stopped");
     daemon.shutdown().await.unwrap();
     fs::remove_dir_all(root).unwrap();
 }

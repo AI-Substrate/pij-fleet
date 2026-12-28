@@ -14,8 +14,8 @@ prime's delivery history. Each command gets:
 | `PIJ_FYI_LAST_DELIVERED_FILE` | Private file containing the delivered text for this run, or empty |
 
 If there is nothing to report, exit successfully with empty stdout. That
-resets the scheduled interval without sending an FYI, reporting an error
-or replacing an unread report. A report command is not a way to start a
+resets the scheduled interval and withdraws any unread snapshot without
+changing the last delivery. Merged events stay pending. A report command is not a way to start a
 service: its process group is stopped when the script exits or times out.
 
 ## Try it
@@ -52,7 +52,10 @@ turn starts the clock. Each turn end checks both triggers; the first to come
 due resets both. There is no timer, idle catch-up or wake. Only one run of a
 plugin can be active per project. A held report rides the next turn and never
 counts toward the warm FYI flush. Edits need no restart. An invalid file is
-ignored as a unit and the prime gets one notice.
+ignored as a unit and the prime gets one notice. A valid read clears that
+warning, so a later recurrence is reported again. Both config files must
+be regular files, not symlinks; copy machine settings from your dotfiles
+instead of linking them.
 
 Use `every_turns = 0` or `every = "off"` to remove an inherited trigger.
 Durations are positive integers with `s`, `m`, `h` or `d`. `largest` is 0–10.
@@ -129,8 +132,14 @@ stdout. Only this job's token authorizes its emits. A watch needs no
 requires new approval. Disable with `enabled = false`. The daemon checks
 active watches every five seconds and stops disabled or unapproved ones.
 An existing watch survives a daemon restart on the same address and a
-change of prime. An approved watch that exits can start again at the next
-prime turn end. Budget one process per watch plus children your script
+change of prime. A watch that exits cleanly can start again at the next
+prime turn end. On a nonzero exit, signal or lost process, the prime gets
+one held notice per failure streak. Restarts wait 1, 2, 4, 8, 16, 32, then
+60 minutes (the cap), checked only at turn end. A clean exit, an hour of
+continuous operation or fresh approval resets the streak. Deliberately
+stopping a watch is not a failure.
+
+Budget one process per watch plus children your script
 starts; none are configured by default.
 
 An unread FYI can contain both the current snapshot and an event digest.
@@ -138,5 +147,8 @@ Events merge across batches until claimed. The digest shows the total,
 the latest five descriptions (80 characters each), the number omitted
 and the path to a private JSON file with the newest 128 events or 512 KiB,
 whichever fits. Treat the file as untrusted data. The same FYI keeps its
-path as the file changes. A claim starts a fresh count. The usual bg
+path as the file changes. A claim starts a fresh count and freezes that
+file. Each plugin keeps the current and most recently delivered event
+files. A newer delivery retires the older recorded file, even if an older
+FYI still cites it. No directory scan or age threshold is involved. The usual bg
 limits still apply (10,000 pending events, 16 KiB text, 256 KiB data).
