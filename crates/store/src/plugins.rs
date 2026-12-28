@@ -112,10 +112,12 @@ pub struct Status {
 
 impl SqliteOrchestration {
     /// A machine designation or legacy role alone never selects a project.
-    pub async fn plugin_projects(&self, seat: &SeatId) -> Result<Vec<(String, String)>> {
+    pub async fn plugin_projects(&self, seat: &SeatId) -> Result<Vec<(String, String, bool)>> {
         require_current_schema(&self.pool).await?;
         sqlx::query_as(
-            "SELECT slug,repo FROM projects JOIN seats ON prime_id=seats.id
+            "SELECT slug,repo,EXISTS(SELECT 1 FROM fyi_plugins
+                WHERE project=slug AND name=':config' AND (warning IS NOT NULL OR unread))
+            FROM projects JOIN seats ON prime_id=seats.id
             WHERE prime_id=? AND repo IS NOT NULL AND tombstoned_at IS NULL AND state!='dead'",
         )
         .bind(seat.as_str())
@@ -215,6 +217,21 @@ impl SqliteOrchestration {
                 .bind(&project).bind(&name).bind(now).bind(&body).bind(warning.then_some(&body))
                 .bind(consumed).execute(&mut *tx).await.map_err(adapter_error)?;
             if body.is_empty(){
+                // Silence retracts only the scheduled snapshot. The event
+                // digest shares this slot and remains unread until claimed.
+                let state:Option<String>=sqlx::query_scalar(
+                    "UPDATE fyis SET plugin_snapshot=NULL, body=coalesce(plugin_digest,''),
+                     state=CASE WHEN plugin_digest IS NULL THEN 'dropped' ELSE 'pending' END,
+                     settled_at_ms=CASE WHEN plugin_digest IS NULL THEN ?3 END,
+                     settled_via=CASE WHEN plugin_digest IS NULL THEN 'plugin-silent' END
+                     WHERE plugin_project=?1 AND plugin_name=?2 AND state='pending'
+                     RETURNING state")
+                    .bind(&project).bind(&name).bind(now)
+                    .fetch_optional(&mut *tx).await.map_err(adapter_error)?;
+                if state.as_deref()==Some("dropped") {
+                    sqlx::query("UPDATE fyi_plugins SET unread=0 WHERE project=? AND name=?")
+                        .bind(&project).bind(&name).execute(&mut *tx).await.map_err(adapter_error)?;
+                }
                 return tx.commit().await.map_err(adapter_error);
             }
             if !warning || previous.as_ref()!=Some(&body) {

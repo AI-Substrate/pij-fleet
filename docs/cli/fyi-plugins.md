@@ -14,8 +14,8 @@ prime's delivery history. Each command gets:
 | `PIJ_FYI_LAST_DELIVERED_FILE` | Private file containing the delivered text for this run, or empty |
 
 If there is nothing to report, exit successfully with empty stdout. That
-resets the scheduled interval without sending an FYI, reporting an error
-or replacing an unread report. A report command is not a way to start a
+resets the scheduled interval and withdraws any unread snapshot without
+changing the last delivery. Merged events stay pending. A report command is not a way to start a
 service: its process group is stopped when the script exits or times out.
 
 ## Try it
@@ -52,7 +52,10 @@ turn starts the clock. Each turn end checks both triggers; the first to come
 due resets both. There is no timer, idle catch-up or wake. Only one run of a
 plugin can be active per project. A held report rides the next turn and never
 counts toward the warm FYI flush. Edits need no restart. An invalid file is
-ignored as a unit and the prime gets one notice.
+ignored as a unit and the prime gets one notice. A valid read clears that
+warning, so a later recurrence is reported again. Both config files must
+be regular files, not symlinks; copy machine settings from your dotfiles
+instead of linking them.
 
 Use `every_turns = 0` or `every = "off"` to remove an inherited trigger.
 Durations are positive integers with `s`, `m`, `h` or `d`. `largest` is 0–10.

@@ -174,6 +174,17 @@ async fn an_idle_prime_gets_one_bounded_fyi_after_thousands_of_events_and_elapse
     let next = store.pending_fyis(&seat.id).await.unwrap();
     assert_eq!(next.len(), 1);
     assert!(next[0].body.contains("1 event") && !next[0].body.contains("event-4999"));
+    store
+        .plugin_result("demo", "changes", 40_000_000, 0, "obsolete", false)
+        .await
+        .unwrap();
+    store
+        .plugin_result("demo", "changes", 41_000_000, 0, "", false)
+        .await
+        .unwrap();
+    let kept = store.pending_fyis(&seat.id).await.unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].body, next[0].body);
     std::fs::remove_dir_all(root).unwrap();
 }
 impl BackgroundService {
