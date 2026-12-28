@@ -154,6 +154,8 @@ fn try_run_faked(
         &format!("[ -f '{out}/lsof' ] && echo 4242; touch '{out}/lsof'; exit 0"),
     );
     fake(&bin, "sleep", "exit 0");
+    // Exercise launchd even on Linux CI unless a test supplies a fake user manager.
+    fake(&bin, "uname", "echo Darwin");
     fake(&bin, "plutil", "exit 0");
     fake(&bin, "launchctl", "exit 0");
     // An older install on PATH: launching it instead of the fresh build is a bug.
@@ -168,6 +170,7 @@ fn try_run_faked(
     // they build through release-build.sh, which runs shared-build).
     for script in [
         "install-pij-rs.sh",
+        "rs-systemd.sh",
         "nice19.sh",
         "release-build.sh",
         "shared-build.sh",
@@ -308,6 +311,69 @@ fn rs_autostart_writes_the_idle_nudge_into_the_launch_agent() {
                 .expect("rs-autostart wrote its plist");
         assert!(plist.contains(expected), "{env:?}: {plist}");
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+}
+
+const SERVICE: &str = ".config/systemd/user/pij-rs-daemon.service";
+const SYSTEMCTL: &str =
+    "echo \"$*\" >> '@OUT@/calls'; if [ \"$2\" = show ]; then echo activating; fi";
+
+#[test]
+fn linux_autostart_preserves_seats_and_removes_the_unit() {
+    let fakes = [
+        ("uname", "echo Linux"),
+        ("systemctl", SYSTEMCTL),
+        ("loginctl", "echo no"),
+        ("lsof", "exit 1"),
+    ];
+    let (home, ok) = try_run_faked("rs-autostart", &[("PIJ_IDLE_NUDGE", "off")], &[], &fakes);
+    assert!(ok);
+    let service = std::fs::read_to_string(home.join(SERVICE)).unwrap();
+    for line in [
+        "ExecStart=%h/.local/share/pij/bin/pij-rs daemon",
+        "KillMode=process",
+        "KillSignal=SIGINT",
+        "Restart=always",
+        "RestartSec=5",
+        "WantedBy=default.target",
+        "Environment=\"PIJ_IDLE_NUDGE=0\"",
+    ] {
+        assert!(service.lines().any(|s| s == line), "{line}: {service}");
+    }
+    assert!(service.contains("/global/bin:"));
+    assert_eq!(
+        std::fs::read_to_string(home.join("calls")).unwrap(),
+        "--user daemon-reload\n--user enable pij-rs-daemon.service\n--user start pij-rs-daemon.service\n"
+    );
+    std::fs::remove_dir_all(home).unwrap();
+    let (home, ok) = try_run_faked("rs-autostart-off", &[], &[(SERVICE, &service)], &fakes);
+    assert!(ok && !home.join(SERVICE).exists());
+    assert_eq!(
+        std::fs::read_to_string(home.join("calls")).unwrap(),
+        "--user disable --now pij-rs-daemon.service\n--user daemon-reload\n"
+    );
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn linux_bounce_never_races_a_supervised_restart_or_falls_back_on_bus_failure() {
+    for (manager, success) in [(SYSTEMCTL, true), ("exit 1", false)] {
+        let (home, ok) = try_run_faked(
+            "bounce-rs",
+            &[],
+            &[(SERVICE, "")],
+            &[("uname", "echo Linux"), ("systemctl", manager)],
+        );
+        assert_eq!(ok, success);
+        if success {
+            assert!(
+                std::fs::read_to_string(home.join("calls"))
+                    .unwrap()
+                    .contains("--user restart pij-rs-daemon.service")
+            );
+        }
+        assert!(!home.join("daemon.env").exists());
+        std::fs::remove_dir_all(home).unwrap();
     }
 }
 

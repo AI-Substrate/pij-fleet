@@ -89,6 +89,9 @@ peer sent it; only the sender's inline answer is worded for the reader.
 
 ## Setup on two machines
 
+For a fresh Linux peer, run `just proc PROC-fleet-0002` from the existing
+checkout for the install, key transfer, boot and two-way checks.
+
 On either machine, mint the pair's key:
 
 ```bash
@@ -108,7 +111,7 @@ PIJ_RS_BIND=100.101.102.103:7461 pij-rs daemon     # or: pij-rs daemon --bind â€
 
 Or write it into `peers.toml`, above the first `[[peer]]`, so every restart
 keeps it, a flagless one included (`just bounce-rs`, `pij-rs daemon bounce`,
-the `rs-autostart` LaunchAgent):
+the `rs-autostart` LaunchAgent or systemd user service):
 
 ```toml
 machine = "mac-studio"
@@ -156,6 +159,18 @@ pij list            # remote rows read pij-quiet-heron@laptop
 
 An unreachable peer never blocks `pij list`: its last-known rows stay, and the
 table ends with `unavailable: laptop (<reason>)`.
+
+## A plain program can be a seat
+
+No agent harness is needed. Run the program in its own tmux pane. From that
+pane, run `pij adopt --human` once, `pij send seat@alias "hello"` to send,
+and `pij inbox --wait --json` to receive. Read the JSON and wait again for
+the next batch. Only the adopted pane can pull its inbox. Reply to the
+sender's full `seat@alias`, not just the local part.
+
+Between two machines on one LAN, a message and its answer took about 0.4 s.
+One sequential caller sent 50 messages in 8 s with none lost. These are
+measurements from that run, not a latency or delivery guarantee.
 
 ## Tailscale and the bind rule
 

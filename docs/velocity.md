@@ -5,6 +5,7 @@ be faster than the last.
 
 | Date | Work | Start | End | Output |
 |------|------|-------|-----|--------|
+| 2026-12-28 | Linux daemon autostart | 18:40 | 18:47 | User service, supervised bounce, install PATH hint, two-platform fixture and pairing procedure. |
 | 2026-12-28 | pij-fyi-plugins scheduled facts | 11:07 | 11:16 | Project schedules, snapshots, approval and claim history; private HTTP restart and A/B/C test. |
 | 2026-12-22 | Shared-build lock wait | 14:13 | 14:16 | Isolated the Bash 3.2 owner probe; three contention cases and the new release copy-out regression went from red to green. |
 | 2026-12-22 | Claude 5.6 | 09:18 | 09:21 | Opus and Sonnet discovery, wake estimates and fleet rates with parity coverage. |
