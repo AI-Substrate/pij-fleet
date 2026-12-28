@@ -254,6 +254,15 @@
 					"needs": ["role:coder", "role:reviewer"],
 					"done_when": "A spawn whose `--id` names a role in its project's directory or a project is refused by name; a spawn without `--id` still gets a `pij-<adjective>-<animal>` id.",
 					"note": "The open part of req-26 (ruling C13). Memorable ids and `<project>:<role>` windows shipped (s04, plan 195); an explicit `--id` is still accepted as given (crates/daemon/src/http/mod.rs:1426-1438)."
+				},
+				{
+					"id": "s18",
+					"title": "pij-fyi-plugins: scheduled facts",
+					"state": "complete",
+					"delivers": ["../prds/001-pij-community.dd.json#requirements/req-32"],
+					"needs": ["role:coder", "role:reviewer"],
+					"done_when": "The private HTTP fixture proves turn and elapsed cadence, restart, approval, replacement and delivery history.",
+					"plan": "docs/plans/259-pij-fyi-plugins"
 				}
 			]
 		},

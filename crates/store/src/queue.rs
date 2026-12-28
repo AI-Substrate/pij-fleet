@@ -1768,6 +1768,13 @@ impl Queue for SqliteQueue {
         self.carrying_enqueue(job, via, at, attach, true).await
     }
 
+    async fn flushable_fyi_count(&self, recipient: &SeatId) -> Result<u64> {
+        require_current_schema(&self.pool).await?;
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM fyis WHERE recipient=?1 AND state='pending' AND plugin_project IS NULL",
+        ).bind(recipient.as_str()).fetch_one(&self.pool).await.map(|n| n as u64).map_err(adapter_error)
+    }
+
     async fn pending_fyi_count(&self, recipient: &SeatId) -> Result<u64> {
         require_current_schema(&self.pool).await?;
         let count: i64 = sqlx::query_scalar(

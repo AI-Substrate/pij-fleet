@@ -19,6 +19,7 @@ mod idle_nudges;
 pub mod migrate;
 pub mod orchestration;
 pub mod outputs;
+pub mod plugins;
 pub mod queue;
 pub mod registry;
 mod role_assertion;

@@ -6,6 +6,7 @@ wishlist entry tagged `stretch:`. See "Self-improvement loop" in `AGENTS.md`.
 
 | ID | Date | Severity | Difficulty | Resolution / encoding |
 |----|------|----------|------------|-----------------------|
+| D-259-1 | 2026-12-28 | medium | `pending_fyi_count` drives both warm flushes and next-turn carry. Excluding plugin reports there would leave a lone report stranded. | `flushable_fyi_count` excludes only wake contributions. The private HTTP test claims a lone plugin result and checks zero flush contributions. |
 | D-SHARED-SOURCE | 2026-12-22 | high | macOS Bash 3.2 empties `BASH_SOURCE` on `kill -0`, so only a contended build lost the path to `nice19.sh`. | Resolve the directory at startup. The copy-out regression releases a live owner's lock only after the waiter reports that owner. |
 | D-CLAUDE-56 | 2026-12-22 | low | The folded catalog golden checks a captured TS catalog, not current Claude aliases or prices. | Test live discovery directly and compare fleet rates against every cold-wake row. |
 | D-CODEX-SOCKET | 2026-12-19 | high | Codex refuses turn history before the first input and can load extra threads mid-turn. | `just codex-socket-contract` exercises the first turn and holds the model response until steer. Read status before history and target only the bound id. |
