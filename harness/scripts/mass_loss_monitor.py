@@ -3,16 +3,20 @@
 import json
 import sqlite3
 import uuid
+from dataclasses import replace
 
 from mass_loss_detector import Decision
 from mass_loss_outbox import Alert, Outbox
-from mass_loss_recovery import arm, prepare
+from mass_loss_recovery import arm, limit_reason, prepare
+
+RETURNING = "Leads are being brought back now. Please don't reopen them by hand until the next message."
 
 
 class Monitor:
     def __init__(self, db: sqlite3.Connection, *, arm_recovery=False):
         self.db = db
         self.arm_recovery = arm_recovery
+        self.cap_reset_ms = lambda: 0
         self.outbox = Outbox(db)
         prepare(db)
         db.execute("CREATE TABLE IF NOT EXISTS mass_loss_state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)")
@@ -172,12 +176,18 @@ class Monitor:
         old_unknown = state.get("unknown_since", {})
         unknown_since = {seat: old_unknown.get(seat, now_ms) for seat in set(unknown) - set(alive)}
         lead_cache = {lead["seat"]: lead for lead in state.get("leads", [])}
-        active_projects = {lead.project: lead.seat for lead in leads}
+        active_projects = {lead.project: lead.seat for lead in leads if not lead.extra}
         for seat, lead in list(lead_cache.items()):
-            if (seat in alive and lead["project"] in active_projects
+            if (seat in alive and not lead.get("extra") and lead["project"] in active_projects
                     and active_projects[lead["project"]] != seat):
                 del lead_cache[seat]
-        lead_cache.update({lead.seat: vars(lead) for lead in leads})
+        for lead in leads:
+            old = lead_cache.get(lead.seat)
+            # The same process briefly showing no model or conversation keeps what was recorded.
+            if (old and not (lead.session and lead.model) and old.get("session") and old.get("model")
+                    and (old.get("pid"), old.get("proc_start")) == (lead.pid, lead.proc_start)):
+                continue
+            lead_cache[lead.seat] = vars(lead)
 
         def in_hold(at):
             return any(start <= at < end for start, end in holds)
@@ -248,12 +258,15 @@ class Monitor:
         if alerts:
             state["restart_pending"] = False
             snapshots = state.setdefault("loss_snapshots", {})
-            for alert in alerts:
+            for index, alert in enumerate(alerts):
                 snapshots[alert.incident] = [lead_cache[seat] for seat in alert.seats if seat in lead_cache]
                 if self.arm_recovery:
                     # Every lead not yet counted as lost, so one that drops a moment later is not missed.
                     wanted = before | set(alert.seats)
-                    recover.append((alert.incident, [lead for seat, lead in lead_cache.items() if seat in wanted]))
+                    lost = [lead for seat, lead in lead_cache.items() if seat in wanted]
+                    recover.append((alert.incident, lost))
+                    if lost and limit_reason(self.db, now_ms, self.cap_reset_ms()) is None:
+                        alerts[index] = replace(alert, detail=RETURNING)
         pending = [item for item in pending if item["at"] > now_ms - 300_000]
         state.update({"baseline": sorted(baseline), "pending": pending})
         if complete:

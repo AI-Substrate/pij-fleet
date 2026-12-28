@@ -52,20 +52,51 @@ Only the daemon's own structured refusal, given before it creates a pane, closes
 an intent as refused. Any other failure leaves it open and the alert says so.
 
 It waits while Desk holds its recovery lock or restart hold, and gives up after
-30 minutes. There is at most one recovery per 30 minutes. If tmux is gone, only
-Desk's absent-only starter starts it. It never restarts tmux or the daemon.
+30 minutes. If tmux is gone, only Desk's absent-only starter starts it. It never
+restarts tmux or the daemon.
+
+There is at most one recovery per 30 minutes and **3 in any 24 hours**. Past the
+cap it only alerts, and says so. To allow more before 24 hours pass:
+
+```bash
+touch ~/.local/state/desk/mass-loss/recovery-cap-reset
+```
+
+This applies to the next loss; it does not replay one already refused.
+
+While leads are coming back, the loss alert adds "Leads are being brought back
+now. Please don't reopen them by hand until the next message." A copy reopened
+without a conversation ID on its command line (`copilot --continue`) can be
+invisible to the duplicate check.
 
 A lead counts as **back** only when a new process holds the saved harness,
 conversation and model, and it runs `pij report now 'back <incident>'`
 after receiving one message from `pij-fleet-watch`. After 15 minutes without
-that it is **stuck**; a later report sends one "late, now back" line.
+that it is **stuck**; a later report sends one "late, now back" line. A lead
+that registers late has its recovery intent closed when it reports.
+
+If a recovery step fails three times running, one "lead recovery is failing"
+alert is sent. Other incidents keep running.
+
+### Extra seats
+
+Seats that are not project leads can return with them. List one seat ID per line
+(`#` starts a comment) in `~/.local/state/desk/mass-loss/return-extras`, mode
+`600`. The file does not exist by default, so there are no extras.
+
+Extras follow every rule that leads do, and go after them. Only those saved
+before the loss are revived; one removed from the list is not. An extra whose
+parent is also returning is revived once, and the parent's message says not to
+revive it. An unknown ID is named in the plan and the alert. An unreadable or
+non-private file revives no extras and says so.
 
 ### See what it would do
 
 `--show-recovery-plan` prints who would be revived, with model, conversation and
 tmux window, treating every lead recorded now as lost. It names every designated
-project, as `would return` or `skipped: reason`. It launches and sends nothing.
-`--dry-run --revive-leads` logs the plan after a real detection.
+project, as `would return` or `skipped: reason`, and lists extras separately. It
+launches and sends nothing. `--dry-run --revive-leads` logs the plan after a real
+detection, and briefly takes Desk's recovery lock to read intents.
 
 ### Enable
 

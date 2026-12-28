@@ -29,7 +29,8 @@ class Alert:
             raise ValueError("invalid incident key")
         if self.stage not in ("detected", "outcome", "uncertain", "test", "recovery", "late"):
             raise ValueError("invalid alert stage")
-        if (self.stage in ("recovery", "late")) != bool(self.detail):
+        needs_detail = self.stage in ("recovery", "late")
+        if (needs_detail and not self.detail) or (self.detail and not needs_detail and self.stage != "detected"):
             raise ValueError("invalid alert detail")
         if self.stage == "test" and (
             self.incident != TEST_INCIDENT or self.seats or self.occurred_at_ms is None or self.after_restart
@@ -46,7 +47,7 @@ class Alert:
         if self.stage == "test":
             return TEST_TEXT
         prefix = "repeat " if repeat else ""
-        if self.detail:
+        if self.stage in ("recovery", "late"):
             # The "Fleet <incident> <stage>:" opening is what Outpost matches on retry.
             return f"Fleet {self.incident} {self.stage}: {prefix}{self.detail}"[:3900]
         detail = {
@@ -60,6 +61,10 @@ class Alert:
             f"; observed at {datetime.fromtimestamp(self.occurred_at_ms / 1000, timezone.utc).isoformat()}"
             if self.occurred_at_ms is not None else ""
         )
+        if self.detail:
+            # A detection's extra sentence goes before the seat list, which can be long.
+            return (f"{prefix}Fleet {self.incident} {self.stage}: {detail}{when}. {self.detail} "
+                    f"{len(self.seats)} seats: {', '.join(self.seats)}")
         return f"{prefix}Fleet {self.incident} {self.stage}: {detail}{when}; {len(self.seats)} seats: {', '.join(self.seats)}"
 
 

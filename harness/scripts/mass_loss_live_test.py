@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mass_loss_live import Live, load_desk
+from mass_loss_live import Live, load_desk, read_extras
 from mass_loss_recovery import Refused
 
 
@@ -18,7 +18,7 @@ class LiveTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, returncode, stdout, stderr)
 
         return Live((None, None), pij_db=None, pij_dir=None, tmux="/x/tmux", pij_rs="/x/pij-rs",
-                    healthy=lambda: True, runner=runner)
+                    healthy=lambda: True, runner=runner, extras_file=None)
 
     def test_revive_keeps_recorded_conversation_and_model(self):
         self.live().revive("pij-a", "work", "lead")
@@ -45,6 +45,17 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(self.commands[0][:2], ["/x/tmux", "-N"])
         with self.assertRaises(RuntimeError):
             self.live(1, stderr="server exited unexpectedly").tmux_running()
+
+    def test_extra_list_is_empty_without_a_file_and_must_be_private(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "return-extras"
+            self.assertEqual(read_extras(path), [])
+            path.write_text("# chosen by hand\npij-a  # note\n\npij-b\n")
+            path.chmod(0o600)
+            self.assertEqual(read_extras(path), ["pij-a", "pij-b"])
+            path.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "private"):
+                read_extras(path)
 
     def test_only_the_pinned_desk_bytes_run(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -18,12 +18,12 @@ class ObserverTests(unittest.TestCase):
         self.db = Path(self.tmp.name) / "pij.sqlite"
         with closing(sqlite3.connect(self.db)) as db, db:
             db.executescript("""
-                CREATE TABLE seats (id, harness, pane, pid, proc_start, harness_session, model, tombstoned_at);
+                CREATE TABLE seats (id, harness, pane, pid, proc_start, harness_session, model, tombstoned_at, parent);
                 CREATE TABLE projects (slug, prime_id);
                 CREATE TABLE spine_events (seq,seat,at,kind,payload);
                 INSERT INTO projects VALUES ('project','pij-test-seat');
             """)
-            db.execute("INSERT INTO seats VALUES ('pij-test-seat','copilot','%1',11,?,'session','model',NULL)",
+            db.execute("INSERT INTO seats VALUES ('pij-test-seat','copilot','%1',11,?,'session','model',NULL,NULL)",
                        (START,))
 
     def tearDown(self):
@@ -47,6 +47,22 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(observed.alive, frozenset({"pij-test-seat"}))
         self.assertTrue(observed.complete)
         self.assertEqual(observed.leads[0].seat, "pij-test-seat")
+
+    def test_prime_without_a_model_is_kept_so_recovery_can_name_it(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE seats SET model=NULL")
+        observed = observe(self.db, "/fake/tmux", 1000, self.runner)
+        self.assertEqual([(lead.seat, lead.model) for lead in observed.leads], [("pij-test-seat", None)])
+        self.assertIn("pij-test-seat", observed.unknown)
+
+    def test_listed_extra_is_saved_with_its_parent(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DELETE FROM projects")
+            db.execute("UPDATE seats SET parent='pij-test-parent'")
+        self.assertEqual(observe(self.db, "/fake/tmux", 1000, self.runner).leads, ())
+        saved, = observe(self.db, "/fake/tmux", 1000, self.runner,
+                         extras=frozenset({"pij-test-seat"})).leads
+        self.assertEqual((saved.extra, saved.parent), (True, "pij-test-parent"))
 
     def test_process_missing_with_pane_is_individual_absence(self):
         def runner(args, **kwargs):

@@ -37,6 +37,8 @@ class Lead:
     proc_start: int | None = None
     tmux_session: str | None = None
     window: str | None = None
+    parent: str | None = None
+    extra: bool = False
 
 
 @dataclass(frozen=True)

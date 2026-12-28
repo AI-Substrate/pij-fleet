@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -41,8 +42,22 @@ def load_desk(directory, pin=None):
     return modules["desk_recovery"], modules["desk_launch"]
 
 
+def read_extras(path):
+    """Seat ids listed to return with the leads. No file means none."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return []
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("extra list is not a private file (chmod 600)")
+        text = stream.read(65536).decode()
+    return [seat for seat in (line.split("#")[0].strip() for line in text.splitlines()) if seat]
+
+
 class Live:
-    def __init__(self, desk, *, pij_db, pij_dir, tmux, pij_rs, healthy,
+    def __init__(self, desk, *, pij_db, pij_dir, tmux, pij_rs, healthy, extras_file,
                  runner=subprocess.run, opener=urllib.request.urlopen):
         self.recovery, self.launch = desk
         self.pij_db = pij_db
@@ -50,6 +65,8 @@ class Live:
         self.tmux = tmux
         self.pij_rs = pij_rs
         self.healthy = healthy
+        self.extras_file = extras_file
+        self.cap_reset_file = extras_file and Path(extras_file).with_name("recovery-cap-reset")
         self.runner = runner
         self.opener = opener
 
@@ -67,6 +84,19 @@ class Live:
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute(sql, values)]
+
+    def cap_reset_ms(self):
+        """When a person last reset the daily cap, by touching the file."""
+        try:
+            return int(self.cap_reset_file.stat().st_mtime * 1000)
+        except FileNotFoundError:
+            return 0
+
+    def cap_reset_hint(self):
+        return f"touch {self.cap_reset_file}"
+
+    def extras(self):
+        return read_extras(self.extras_file)
 
     def designations(self):
         rows = self._query("SELECT slug,prime_id FROM projects WHERE prime_id IS NOT NULL ORDER BY slug")

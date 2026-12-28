@@ -57,7 +57,7 @@ def _under(pid, root, processes):
 
 
 def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, since_ms=None,
-            known_identities=None) -> Observation:
+            known_identities=None, extras=frozenset()) -> Observation:
     ps = runner(
         ["/bin/ps", "-axo", "pid=,ppid=,lstart="], capture_output=True,
         text=True, timeout=10, check=True, env={"LC_ALL": "C", "TZ": "UTC"},
@@ -97,6 +97,9 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, si
             "SELECT id,harness,pane,pid,proc_start,harness_session,model "
             "FROM seats WHERE tombstoned_at IS NULL"
         ).fetchall()
+        parents = dict(db.execute(
+            "SELECT id,parent FROM seats WHERE id IN (%s)" % ",".join("?" * len(extras)), tuple(extras)
+        ).fetchall()) if extras else {}
         projects = db.execute(
             "SELECT slug,prime_id FROM projects WHERE prime_id IS NOT NULL"
         ).fetchall()
@@ -138,12 +141,15 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, si
         if is_live:
             identities[seat] = (pid, started, pane, process[1])
             alive.add(seat)
-            if seat in projects_by_seat:
+            if seat in projects_by_seat or seat in extras:
                 if not all((harness, session, model)):
                     unknown.add(seat)
-                else:
-                    leads[seat] = Lead(seat, projects_by_seat[seat], harness, session, model,
-                                       pid, started, *places.get(pane, (None, None)))
+                if harness:
+                    # Kept without a model or conversation too, so recovery can name it as skipped.
+                    extra = seat not in projects_by_seat
+                    leads[seat] = Lead(seat, projects_by_seat.get(seat, "extra"), harness, session, model,
+                                       pid, started, *places.get(pane, (None, None)),
+                                       parent=parents.get(seat), extra=extra)
         elif pane is not None and (
             process is None or (prior_utc is not None and process[1] is not None and not present and root is None)
         ):

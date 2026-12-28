@@ -24,13 +24,27 @@ from pathlib import Path
 
 from mass_loss_control import handle_test, open_control, submit_test
 from mass_loss_io import write_heartbeat
-from mass_loss_live import Live, load_desk
+from mass_loss_live import Live, load_desk, read_extras
 from mass_loss_monitor import Monitor
 from mass_loss_observer import observe
 from mass_loss_outbox import Outbox
 from mass_loss_recovery import Recovery, plan_lines
 from mass_loss_runner import run_pass
 from mass_loss_transports import Outpost, Telegram
+
+
+def _extras_file():
+    state_dir = Path(os.environ.get("DESK_STATE", Path.home() / ".local/state/desk"))
+    return state_dir / "mass-loss" / "return-extras"
+
+
+def _listed_extras():
+    """For the pre-loss snapshot: a bad list must never stop detection."""
+    try:
+        return frozenset(read_extras(_extras_file()))
+    except Exception as error:
+        print(f"extra list unreadable: {error}", flush=True)
+        return frozenset()
 
 
 def _surfaces(pij_db, tmux):
@@ -44,7 +58,8 @@ def _surfaces(pij_db, tmux):
     if pij_rs is None or not os.path.isabs(pij_rs):
         raise ValueError("pij-rs executable unavailable")
     desk = load_desk(os.environ.get("PIJ_FLEET_DESK_DIR") or Path(__file__).resolve().parent / "desk-pin")
-    return Live(desk, pij_db=pij_db, pij_dir=pij_dir, tmux=tmux, pij_rs=pij_rs, healthy=_health)
+    return Live(desk, pij_db=pij_db, pij_dir=pij_dir, tmux=tmux, pij_rs=pij_rs, healthy=_health,
+                extras_file=_extras_file())
 
 
 def _recover_forever(db_path, surfaces, dry_run):
@@ -65,7 +80,7 @@ def _recover_forever(db_path, surfaces, dry_run):
 
 def _show_plan(pij_db, tmux):
     surfaces = _surfaces(pij_db, tmux)
-    sample = observe(pij_db, tmux, int(time.time() * 1000))
+    sample = observe(pij_db, tmux, int(time.time() * 1000), extras=_listed_extras())
     print("If every lead recorded running now were lost, in this order:")
     for line in plan_lines([vars(lead) for lead in sample.leads], surfaces, None, what_if=True):
         print(line)
@@ -197,6 +212,7 @@ def main():
         else:
             monitor.fault("recovery", False, int(time.time() * 1000), outcome=False)
             monitor.arm_recovery = True
+            monitor.cap_reset_ms = surfaces.cap_reset_ms
             threading.Thread(
                 target=_recover_forever, args=(db_path, surfaces, dry_run), daemon=True
             ).start()
@@ -213,7 +229,7 @@ def main():
         run_pass(
             monitor=monitor,
             observer=lambda: observe(pij_db, tmux, now_ms, since_ms=monitor.event_since(now_ms),
-                                     known_identities=monitor.identities()),
+                                     known_identities=monitor.identities(), extras=_listed_extras()),
             health=_health,
             hold=lambda now: _hold(state_dir, now),
             heartbeat=lambda boot, now, result: write_heartbeat(

@@ -18,9 +18,10 @@ def lead(seat, project, harness="copilot", **changes):
 
 
 class Blocked(Exception):
-    def __init__(self, code):
+    def __init__(self, code, **intent):
         super().__init__(code)
         self.code = code
+        self.__dict__.update(intent)
 
 
 class Lease:
@@ -37,7 +38,7 @@ class Lease:
 
     def check_intent(self, seat):
         if seat in self.fake.inflight or self.fake.intents.get(seat) == "open":
-            raise Blocked("inflight")
+            raise Blocked("inflight", session=self.fake.sessions.get(seat), token=seat)
 
     def start_if_absent(self):
         self.fake.started += 1
@@ -45,6 +46,8 @@ class Lease:
 
     def begin_intent(self, seat, session, owner):
         self.fake.intents[seat] = "open"
+        if seat in self.fake.begin_fails:
+            raise OSError("directory fsync")
         return seat
 
     def finish_intent(self, seat, token, outcome):
@@ -69,7 +72,19 @@ class Fake:
         self.inflight, self.intents, self.failures, self.vetoes = set(), {}, {}, {}
         self.revived, self.sent, self.reports = [], [], set()
         self.tmux, self.started = True, 0
-        self.projects = [(item["project"], item["seat"]) for item in leads]
+        self.projects = [(item["project"], item["seat"]) for item in leads if not item.get("extra")]
+        self.listed = [item["seat"] for item in leads if item.get("extra")]
+        self.begin_fails = set()
+        self.cap_reset, self.slow = 0, set()
+
+    def cap_reset_ms(self):
+        return self.cap_reset
+
+    def cap_reset_hint(self):
+        return "touch reset-file"
+
+    def extras(self):
+        return self.listed
 
     def designations(self):
         return self.projects
@@ -107,6 +122,10 @@ class Fake:
         self.revived.append(seat)
         if seat in self.failures:
             raise self.failures[seat]
+        if seat not in self.slow:
+            self.register(seat)
+
+    def register(self, seat):
         pid = 1000 + len(self.revived)
         self.rows[seat] = {**self.rows[seat], "pid": pid, "proc_start": pid, "tombstoned_at": None}
         self.live[pid] = (1, pid, "copilot")
@@ -273,13 +292,14 @@ class RecoveryTests(unittest.TestCase):
         crashed.rows["pij-crash"].update(tombstoned_at=None, pid=50, proc_start=50)
         crashed.live[50] = (1, 50, "copilot")
         crashed.intents["pij-crash"] = "open"
+        crashed.finish_fails.add("pij-crash")
         crashed.reports.add("pij-crash")
         with self.db:
             arm(self.db, "incident-2", crashed.now, leads[1:])
             body = {"leads": leads[1:], "results": {
                 "pij-crash": {"status": "attempting", "reason": "", "intent": "intent may be open"}}}
-            self.db.execute("UPDATE mass_loss_recovery SET state='launching',body=? WHERE incident='incident-2'",
-                            (json.dumps(body),))
+            self.db.execute("UPDATE mass_loss_recovery SET state='launching',started_ms=?,body=? "
+                            "WHERE incident='incident-2'", (crashed.now, json.dumps(body)))
         Recovery(self.db, self.outbox, crashed, dry_run=False).tick()
         self.assertIn("back 1: b pij-crash (inflight)", self.alerts()[-1])
 
@@ -312,7 +332,7 @@ class RecoveryTests(unittest.TestCase):
         fake.rows["pij-thin"] = {"tombstoned_at": None, "harness": "copilot", "harness_session": "s",
                                  "model": None, "pid": 1, "proc_start": 1}
         lines = plan_lines(leads, fake, None)
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(lines[4:], ["Extras:", "none"])
         self.assertIn("1. outpost, wedding pij-o ", lines[0])
         self.assertIn("closed pij-closed model=m -> skipped: retired on purpose (owner-close)", lines[1])
         self.assertIn("gone pij-gone model=unknown -> skipped: no registry record", lines[2])
@@ -322,6 +342,134 @@ class RecoveryTests(unittest.TestCase):
         recovery.tick()
         self.assertEqual(fake.revived, ["pij-o"])
         self.assertIn("back 1: outpost, wedding pij-o. skipped 3: closed pij-closed", self.alerts()[0])
+
+    def test_intent_saved_by_a_failing_begin_is_still_named_and_nothing_is_revived(self):
+        leads = [lead("pij-a", "a")]
+        fake = Fake(leads)
+        fake.begin_fails.add("pij-a")
+        self.begin(leads, fake=fake)
+        self.assertEqual(fake.revived, [])
+        self.assertIn("skipped 1: a pij-a (directory fsync; inflight)", self.alerts()[0])
+
+    def test_extras_return_after_leads_and_their_parent_is_told(self):
+        leads = [lead("pij-x", "extra", extra=True, parent="pij-a"),
+                 lead("pij-gone", "extra", extra=True, parent="pij-a"), lead("pij-a", "alpha")]
+        fake = Fake(leads)
+        fake.listed = ["pij-x", "pij-x", "pij-typo", "pij-a"]
+        lines = plan_lines(leads, fake, None)
+        self.assertEqual(lines[1], "Extras:")
+        self.assertIn("-> skipped: no longer in the extra list", lines[2])
+        self.assertIn("extra pij-x ", lines[3])
+        self.assertEqual(lines[4], "3. extra pij-typo model=unknown -> skipped: no registry record")
+        self.assertEqual(lines[5], "4. extra pij-a -> already counted as a lead above")
+        fake, recovery = self.begin(leads, fake=fake)
+        self.assertEqual(fake.revived, ["pij-a", "pij-x"])
+        messages = {seat: text for seat, _, text in fake.sent}
+        self.assertIn("already bringing back pij-x: do not revive", messages["pij-a"])
+        self.assertNotIn("already bringing back", messages["pij-x"])
+        fake.reports = {"pij-a", "pij-x"}
+        recovery.tick()
+        self.assertIn("back 2: alpha pij-a, extra pij-x", self.alerts()[0])
+        self.assertIn("extra pij-typo (no registry record)", self.alerts()[0])
+
+    def test_one_broken_incident_is_alerted_once_and_the_next_loss_still_runs(self):
+        fake, recovery = self.begin([lead("pij-a", "a")])
+        prove = recovery._prove
+
+        def broken(incident, started, body):
+            if incident == INCIDENT:
+                raise ValueError("bad record")
+            prove(incident, started, body)
+
+        recovery._prove = broken
+        fake.now += 1_800_000
+        with self.db:
+            arm(self.db, "incident-2", fake.now, [lead("pij-b", "b")])
+        fake.now += 120_000
+        fake.rows["pij-b"] = {**fake.rows["pij-a"], "harness_session": "session-pij-b",
+                              "pid": 10, "proc_start": 100, "tombstoned_at": 1}
+        for _ in range(5):
+            with self.assertRaises(ValueError):
+                recovery.tick()
+        self.assertEqual(fake.revived, ["pij-a", "pij-b"])
+        failing = [text for text in self.alerts() if "lead recovery is failing (ValueError: bad record)" in text]
+        self.assertEqual(len(failing), 1)
+
+    def test_a_name_outside_the_alert_grammar_cannot_stop_the_report(self):
+        fake, recovery = self.begin([lead("Old_Seat", "a")])
+        fake.reports.add("Old_Seat")
+        recovery.tick()
+        self.assertIn("back 1: a Old_Seat", self.alerts()[0])
+
+    def test_a_lead_that_registers_late_has_its_intent_closed(self):
+        leads = [lead("pij-a", "a")]
+        fake = Fake(leads)
+        fake.slow.add("pij-a")
+        fake, recovery = self.begin(leads, fake=fake)
+        self.assertEqual(fake.intents, {"pij-a": "open"})
+        fake.register("pij-a")
+        fake.reports.add("pij-a")
+        recovery.tick()
+        self.assertEqual(fake.intents, {"pij-a": "bound"})
+        self.assertTrue(self.alerts()[0].startswith("back 1: a pij-a"))
+        self.assertNotIn("inflight", self.alerts()[0])
+
+    def test_a_crash_while_merging_two_losses_keeps_both_sets_of_leads(self):
+        leads = [lead("pij-a", "a"), lead("pij-b", "b")]
+        fake = Fake(leads)
+        with self.db:
+            arm(self.db, INCIDENT, fake.now, leads[:1])
+            arm(self.db, "incident-2", fake.now, leads[1:])
+        fake.now += 120_000
+        recovery = Recovery(self.db, self.outbox, fake, dry_run=False)
+        save = recovery._save
+
+        def crash(incident, state, body, **more):
+            if state == "merged":
+                raise OSError("power")
+            save(incident, state, body, **more)
+
+        recovery._save = crash
+        with self.assertRaises(OSError):
+            recovery.tick()
+        Recovery(self.db, self.outbox, fake, dry_run=False).tick()
+        self.assertEqual(fake.revived, ["pij-a", "pij-b"])
+
+    def test_fourth_recovery_in_a_day_only_alerts_until_reset(self):
+        leads = [lead("pij-a", "a")]
+        for number in range(1, 6):
+            fake = Fake(leads)
+            fake.now = number * 3_600_000
+            if number == 5:
+                fake.cap_reset = fake.now
+            self.begin(leads, fake=fake, incident=f"incident-{number}")
+            self.assertEqual(fake.revived, [] if number == 4 else ["pij-a"], number)
+            if number == 4:
+                self.assertIn("daily cap of 3", self.alerts()[-1])
+                self.assertIn("touch reset-file", self.alerts()[-1])
+
+    def test_loss_alert_asks_not_to_reopen_only_while_leads_are_coming_back(self):
+        def detected(armed, started=0):
+            db = sqlite3.connect(":memory:")
+            self.addCleanup(db.close)
+            monitor = Monitor(db, arm_recovery=armed)
+            for number in range(started):
+                db.execute("INSERT INTO mass_loss_recovery VALUES (?,1,2000,'done','{}')", (str(number),))
+            ids = frozenset(f"pij-test-{n}" for n in range(20))
+            leads = (Lead("pij-test-0", "p", "copilot", "s", "m", 10, 100, "work", "w"),)
+            monitor.check(now_ms=1000, alive=ids, absent={}, deaths=(), leads=leads, complete=True)
+            deaths = tuple(Death(f"pij-test-{i}", 2000, "observed-dead") for i in range(10))
+            monitor.check(now_ms=3000, alive=ids - {d.seat for d in deaths}, absent={}, deaths=deaths,
+                          leads=(), complete=True)
+            sent = []
+            transport = type("T", (), {"send": lambda _, alert, repeat: sent.append(alert.text(repeat=repeat)) or "ok"})()
+            monitor.outbox.flush(3000, {"telegram": transport, "outpost": transport}, dry_run=False)
+            return sent[0]
+
+        wording = "Please don't reopen them by hand until the next message."
+        self.assertIn(wording, detected(True))
+        self.assertNotIn("reopen", detected(False))
+        self.assertNotIn("reopen", detected(True, started=3))
 
     def test_armed_monitor_keeps_the_pre_loss_leads_with_the_detected_alert(self):
         monitor = Monitor(self.db, arm_recovery=True)
