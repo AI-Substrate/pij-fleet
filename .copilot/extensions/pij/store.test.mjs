@@ -9,6 +9,7 @@ import { setImmediate as flush } from "node:timers/promises";
 import {
 	ACTIVITY_RETRY_MS,
 	AUTH_ERROR_ROUTE,
+	BROAD_KILL_MODE,
 	broadKillRefusal,
 	chooseRegistration,
 	createNativeReporter,
@@ -67,7 +68,7 @@ const tuple = {
 	pid: registration.pid,
 	proc_start: registration.proc_start,
 };
-test("broad-kill shell guard full refuse/allow matrix", () => {
+test("broad-kill precision refuse/allow matrix", () => {
 	const refuse = [
 		'pkill -f "fight/tests/test_smooth.gd" -u $USER',
 		"killall node",
@@ -79,8 +80,11 @@ test("broad-kill shell guard full refuse/allow matrix", () => {
 		"sudo -u bob pkill foo",
 		"env A=B pkill foo",
 		"kill 0",
+		'kill "0"',
 		"kill -1 123",
 		"kill -9 -1",
+		"kill -- -1234",
+		'kill -- "-1234"',
 		"kill $(pgrep foo)",
 		'kill "$(pgrep foo)"',
 		"pgrep foo | xargs kill",
@@ -90,13 +94,20 @@ test("broad-kill shell guard full refuse/allow matrix", () => {
 		"for p in $(ps aux | awk '{print $1}'); do kill $p; done",
 	];
 	for (const command of refuse) {
-		const result = broadKillRefusal("bash", { command });
+		const result = broadKillRefusal("bash", { command }, "enforce");
 		assert.equal(typeof result, "string", command);
 		assert.match(result, /pgrep -u "\$USER" -fl 'pattern'/);
-		assert.match(result, /kill <pid>/);
+		assert.match(result, /PID you recorded when YOU started it/);
 	}
 
 	const allow = [
+		"command -v pkill",
+		"kill -l",
+		"kill -l 9",
+		"kill -s TERM 123",
+		"kill --signal TERM 123",
+		"kill $!",
+		"kill $$",
 		"kill 123",
 		"kill -- 123 456",
 		"kill -TERM 123",
@@ -104,9 +115,11 @@ test("broad-kill shell guard full refuse/allow matrix", () => {
 		'kill "$PID"',
 		"kill $PID",
 		"kill 12345 2>/dev/null",
+		"kill 123 2> file",
 		'kill "$PID" 2>/dev/null',
 		"pgrep -u $USER -fl old-worker",
 		"ps aux | grep old-worker",
+		"ps aux | grep old-worker; kill 123",
 		'echo "pkill -f old-worker"',
 		"grep -n pkill README.md",
 		"git commit -m 'mention pkill in test'",
@@ -116,14 +129,39 @@ test("broad-kill shell guard full refuse/allow matrix", () => {
 		"for p in $(cat /tmp/my-owned-pids); do kill $p; done",
 	];
 	for (const command of allow) {
-		assert.equal(broadKillRefusal("bash", { command }), undefined, command);
+		assert.equal(broadKillRefusal("bash", { command }, "enforce"), undefined, command);
 	}
-	assert.equal(broadKillRefusal("read_file", { command: "pkill foo" }), undefined);
-	assert.equal(broadKillRefusal("bash", { command: "x".repeat(200 * 1024 + 1) }), undefined);
-	const budgetCommand = `echo ${"x".repeat(200 * 1024 - 5)}`;
+	assert.equal(broadKillRefusal("read_file", { command: "pkill foo" }, "enforce"), undefined);
+	assert.equal(
+		broadKillRefusal("bash", { command: "x".repeat(64 * 1024 + 1) }, "enforce"),
+		undefined,
+	);
+	const budgetCommand = `echo ${"x".repeat(64 * 1024 - 5)}`;
 	const started = performance.now();
-	assert.equal(broadKillRefusal("bash", { command: budgetCommand }), undefined);
+	assert.equal(broadKillRefusal("bash", { command: budgetCommand }, "enforce"), undefined);
 	assert.ok(performance.now() - started < 100);
+});
+
+test("broad-kill mode defaults to log and budget/malformed inputs fail open", () => {
+	assert.equal(BROAD_KILL_MODE, "log");
+	assert.equal(broadKillRefusal("bash", { command: "pkill foo" }, "off"), undefined);
+	assert.equal(broadKillRefusal("bash", { command: "pkill foo" }, "log"), undefined);
+	assert.equal(typeof broadKillRefusal("bash", { command: "pkill foo" }, "enforce"), "string");
+	assert.equal(broadKillRefusal("bash", null, "enforce"), undefined);
+	assert.equal(broadKillRefusal("bash", { command: 123 }, "enforce"), undefined);
+	assert.equal(broadKillRefusal("bash", { command: ["pkill", "foo"] }, "enforce"), undefined);
+
+	const slowInputs = [
+		"ps aux | grep old | xargs kill; ".repeat(4000),
+		"ps aux ".repeat(12000),
+		`cat <<EOF\n${"x\n".repeat(4000)}EOF\n`.repeat(20),
+		"echo $(".repeat(4000) + "x".repeat(8000),
+	];
+	for (const command of slowInputs) {
+		const started = performance.now();
+		broadKillRefusal("bash", { command }, "enforce");
+		assert.ok(performance.now() - started < 100, command.length.toString());
+	}
 });
 function observedTyping(overrides = {}, consumer = tuple) {
 	return {

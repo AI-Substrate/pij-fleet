@@ -168,7 +168,7 @@ async function startExtension() {
 								kind: "broad-kill-guard-error",
 								error: error instanceof Error ? error.name : typeof error,
 							});
-							return { permissionDecision: "allow" };
+							return undefined;
 						}
 					},
 					// Plan 158: a typed prompt carries this seat's held FYIs as context.

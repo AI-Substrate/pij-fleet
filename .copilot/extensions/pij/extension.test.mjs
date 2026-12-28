@@ -385,6 +385,7 @@ if (process.env.PIJ_NATIVE_EXTENSION_TEST === "1") {
 			PIJ_NATIVE_TEST_EXECUTABLE: kernelExecutable,
 			PIJ_NATIVE_TEST_CLOCK: controlledClock ? "1" : "0",
 			PIJ_NATIVE_TEST_READ_FAIL: startupReadFails ? "1" : "0",
+			PIJ_BROAD_KILL_MODE: "enforce",
 		};
 		for (const name of ["TMUX", "TMUX_PANE", "PIJ_SESSION_ID", "PIJ_SPAWN_ID", "PIJ_PARENT_ID"])
 			delete env[name];
