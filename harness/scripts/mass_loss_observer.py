@@ -20,18 +20,27 @@ class Observation:
     complete: bool
     unknown: frozenset[str] = frozenset()
     tmux_missing: bool = False
-    identities: dict[str, tuple[int, int, str | None]] = field(default_factory=dict)
+    identities: dict[str, tuple[int, int, str | None, int]] = field(default_factory=dict)
+
+
+def _local_start(utc_start):
+    return int(utc_start.astimezone().strftime("%Y%m%d%H%M%S"))
 
 
 def _processes(output: str):
     processes = {}
     for line in output.splitlines():
         fields = line.strip().split(maxsplit=2)
-        if len(fields) != 3:
+        if len(fields) < 2:
             raise ValueError("invalid process snapshot")
         pid, parent = int(fields[0]), int(fields[1])
-        started = datetime.datetime.strptime(fields[2], "%a %b %d %H:%M:%S %Y")
-        processes[pid] = (parent, int(started.strftime("%Y%m%d%H%M%S")))
+        try:
+            started = datetime.datetime.strptime(fields[2], "%a %b %d %H:%M:%S %Y").replace(
+                tzinfo=datetime.timezone.utc
+            )
+            processes[pid] = (parent, int(started.timestamp()), _local_start(started))
+        except (IndexError, ValueError, OverflowError, OSError):
+            processes[pid] = (parent, None, None)
     if not processes:
         raise ValueError("empty process snapshot")
     return processes
@@ -51,7 +60,7 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, si
             known_identities=None) -> Observation:
     ps = runner(
         ["/bin/ps", "-axo", "pid=,ppid=,lstart="], capture_output=True,
-        text=True, timeout=10, check=True, env={"LC_ALL": "C"},
+        text=True, timeout=10, check=True, env={"LC_ALL": "C", "TZ": "UTC"},
     )
     tmux_missing = False
     try:
@@ -106,18 +115,26 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, si
         if type(pid) is not int or type(started) is not int:
             unknown.add(seat)
             continue
-        identities[seat] = (pid, started, pane)
-        present = pid in processes and processes[pid][1] == started
+        prior = (known_identities or {}).get(seat)
+        prior_utc = (prior[3] if isinstance(prior, (list, tuple)) and len(prior) == 4
+                     and list(prior[:3]) == [pid, started, pane] and type(prior[3]) is int else None)
+        process = processes.get(pid)
+        present = process is not None and (
+            process[1] == prior_utc if prior_utc is not None else process[2] == started
+        )
         root = roots.get(pane) if pane else None
         is_live = present and (pane is None or (root is not None and _under(pid, root, processes)))
         if is_live:
+            identities[seat] = (pid, started, pane, process[1])
             alive.add(seat)
             if seat in projects_by_seat:
                 if not all((harness, session, model)):
                     unknown.add(seat)
                 else:
                     leads[seat] = Lead(seat, projects_by_seat[seat], harness, session, model)
-        elif pane is not None and not present:
+        elif pane is not None and (
+            process is None or (prior_utc is not None and process[1] is not None and not present and root is None)
+        ):
             absent[seat] = (pid, started, pane)
         else:
             unknown.add(seat)
@@ -126,18 +143,22 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, si
     for seat, identity in (known_identities or {}).items():
         if seat in listed or seat in retired:
             continue
-        if (not isinstance(identity, (list, tuple)) or len(identity) != 3
+        if (not isinstance(identity, (list, tuple)) or len(identity) not in (3, 4)
                 or type(identity[0]) is not int or type(identity[1]) is not int
                 or not isinstance(identity[2], str)):
             unknown.add(seat)
             continue
-        pid, started, pane = identity
-        present = pid in processes and processes[pid][1] == started
+        pid, started, pane = identity[:3]
+        prior_utc = identity[3] if len(identity) == 4 and type(identity[3]) is int else None
+        process = processes.get(pid)
+        present = process is not None and (
+            process[1] == prior_utc if prior_utc is not None else process[2] == started
+        )
         root = roots.get(pane)
         if present and root is not None and _under(pid, root, processes):
             alive.add(seat)
-            identities[seat] = (pid, started, pane)
-        elif not present:
+            identities[seat] = (pid, started, pane, process[1])
+        elif process is None or (prior_utc is not None and process[1] is not None and not present and root is None):
             absent[seat] = (pid, started, pane)
         else:
             unknown.add(seat)

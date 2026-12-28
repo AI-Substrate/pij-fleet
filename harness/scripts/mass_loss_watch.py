@@ -91,7 +91,10 @@ def _private_directory(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Slow attrition can go undetected: 10 seats lost over an hour does not meet the burst thresholds.",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="log decisions without sending")
     mode.add_argument("--alerts", action="store_true", help="enable direct alert delivery")

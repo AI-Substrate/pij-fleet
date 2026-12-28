@@ -130,6 +130,7 @@ class Monitor:
                 "at": now_ms, "baseline": sorted(alive) if complete else [], "prior_absent": {},
                 "pending": [], "holds": [[hold_start_ms if hold_start_ms is not None else now_ms, hold_until_ms]] if held else [], "held": held, "boot_id": boot_id,
                 "restart_pending": False, "unknown_since": {}, "loss_snapshots": {},
+                "held_down": {}, "hold_ended": None,
                 "leads": [vars(lead) for lead in leads],
                 "identities": {seat: list(identity) for seat, identity in (identities or {}).items()
                                if seat in alive} if complete else {},
@@ -176,11 +177,16 @@ class Monitor:
             return any(start <= at < end for start, end in holds)
 
         previous = state.get("prior_absent", {})
+        held_down = state.get("held_down", {})
+        for seat in alive:
+            held_down.pop(seat, None)
         current = {}
         facts = []
         for seat, identity in absent.items():
             identity = list(identity)
             previous_seat = previous.get(seat)
+            if held and seat in baseline:
+                held_down.setdefault(seat, {"at": now_ms, "confirmed": False})
             if (previous_seat and previous_seat["identity"] == identity
                     and now_ms - previous_seat["at"] >= 60_000):
                 facts.append((now_ms, seat, "observed-dead", "absence"))
@@ -191,7 +197,13 @@ class Monitor:
         for at, seat, reason, source in sorted(facts):
             if seat not in baseline:
                 continue
-            if reason == "observed-dead" and not in_hold(at):
+            if reason == "observed-dead" and (in_hold(at) or seat in held_down):
+                if seat not in alive:
+                    prior = held_down.setdefault(seat, {"at": at, "confirmed": False})
+                    prior["at"] = min(prior["at"], at)
+                    prior["confirmed"] = True
+                continue
+            if reason == "observed-dead":
                 expired_unknown = {name for name, since in unknown_since.items() if at - since >= 120_000}
                 recent = sum(1 for item in pending if at - 300_000 < item["at"] <= at)
                 pending.append({
@@ -202,7 +214,27 @@ class Monitor:
                 newly_dead.add(seat)
             elif reason != "observed-dead":
                 lead_cache.pop(seat, None)
+                held_down.pop(seat, None)
             baseline.remove(seat)
+        if held:
+            state["hold_ended"] = None
+        elif held_down:
+            if state.get("hold_ended") is None:
+                state["hold_ended"] = now_ms
+            if now_ms - state["hold_ended"] >= 300_000:
+                for seat, evidence in list(held_down.items()):
+                    if not evidence["confirmed"] or seat in unknown:
+                        continue
+                    pending.append({
+                        "seat": seat, "at": evidence["at"], "baseline": len(baseline),
+                        "after_restart": True, "source": "hold",
+                    })
+                    newly_dead.add(seat)
+                    baseline.discard(seat)
+                    del held_down[seat]
+        else:
+            state["hold_ended"] = None
+        state["held_down"] = held_down
         if complete:
             baseline.update(set(alive) - newly_dead)
         alerts, pending = self._batches(pending)

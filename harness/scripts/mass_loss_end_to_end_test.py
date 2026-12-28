@@ -1,4 +1,5 @@
 import json
+import datetime
 import sqlite3
 import tempfile
 import unittest
@@ -12,6 +13,9 @@ from mass_loss_observer import observe
 from mass_loss_runner import run_pass
 from mass_loss_transports import Outpost, Telegram
 from mass_loss_transports_test import Response
+
+START = int(datetime.datetime(2026, 12, 28, 1, tzinfo=datetime.timezone.utc)
+            .astimezone().strftime("%Y%m%d%H%M%S"))
 
 
 class EndToEndTests(unittest.TestCase):
@@ -30,7 +34,7 @@ class EndToEndTests(unittest.TestCase):
                 db.executemany(
                     "INSERT INTO seats VALUES (?,?,?,?,?,?,?,NULL)",
                     [(f"pij-test-{i}", "copilot", f"%{i}", 1000+i,
-                      20261228010000, "resume", "model") for i in range(100)],
+                      START, "resume", "model") for i in range(100)],
                 )
             header = root / "header"
             header.write_text("X-Fake: test")

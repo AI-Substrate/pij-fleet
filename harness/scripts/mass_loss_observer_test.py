@@ -1,4 +1,5 @@
 import sqlite3
+import datetime
 import tempfile
 import unittest
 from contextlib import closing
@@ -6,6 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from mass_loss_observer import observe
+
+START = int(datetime.datetime(2026, 12, 28, 1, tzinfo=datetime.timezone.utc)
+            .astimezone().strftime("%Y%m%d%H%M%S"))
 
 
 class ObserverTests(unittest.TestCase):
@@ -17,9 +21,10 @@ class ObserverTests(unittest.TestCase):
                 CREATE TABLE seats (id, harness, pane, pid, proc_start, harness_session, model, tombstoned_at);
                 CREATE TABLE projects (slug, prime_id);
                 CREATE TABLE spine_events (seq,seat,at,kind,payload);
-                INSERT INTO seats VALUES ('pij-test-seat','copilot','%1',11,20261228010000,'session','model',NULL);
                 INSERT INTO projects VALUES ('project','pij-test-seat');
             """)
+            db.execute("INSERT INTO seats VALUES ('pij-test-seat','copilot','%1',11,?,'session','model',NULL)",
+                       (START,))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -51,7 +56,7 @@ class ObserverTests(unittest.TestCase):
 
         observed = observe(self.db, "/fake/tmux", 1000, runner)
         self.assertTrue(observed.complete)
-        self.assertEqual(observed.absent["pij-test-seat"], (11, 20261228010000, "%1"))
+        self.assertEqual(observed.absent["pij-test-seat"], (11, START, "%1"))
 
     def test_process_and_pane_both_absent(self):
         def runner(args, **kwargs):
@@ -60,7 +65,7 @@ class ObserverTests(unittest.TestCase):
             return SimpleNamespace(stdout="")
 
         observed = observe(self.db, "/fake/tmux", 1000, runner)
-        self.assertEqual(observed.absent["pij-test-seat"], (11, 20261228010000, "%1"))
+        self.assertEqual(observed.absent["pij-test-seat"], (11, START, "%1"))
 
     def test_bound_paneless_seat_is_live_not_permanent_unknown(self):
         with closing(sqlite3.connect(self.db)) as db, db:

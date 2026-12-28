@@ -34,11 +34,11 @@ def run_pass(
             identities=sample.identities,
         )
         monitor.observer_probe(True, now_ms)
-        monitor.fault("tmux", sample.tmux_missing, now_ms, outcome=False)
+        monitor.fault("tmux", sample.tmux_missing and not held, now_ms, outcome=False)
         log(f"decision={decision.value}")
         if decision == Decision.UNCERTAIN:
             result = "degraded"
-        if sample.tmux_missing:
+        if sample.tmux_missing and not held:
             result = "error"
         if not held:
             daemon_down = not health()
