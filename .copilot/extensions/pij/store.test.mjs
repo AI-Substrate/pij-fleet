@@ -67,27 +67,63 @@ const tuple = {
 	pid: registration.pid,
 	proc_start: registration.proc_start,
 };
-test("broad-kill shell guard refuses broad and pattern-fed kills while allowing exact PIDs and text", () => {
-	const cases = [
-		{ command: 'pkill -f "fight/tests/test_smooth.gd" -u $USER', blocked: true },
-		{ command: "killall node", blocked: true },
-		{ command: "kill -1 123", blocked: true },
-		{ command: "kill $(pgrep -f old-worker)", blocked: true },
-		{ command: "pgrep -f old-worker | xargs kill", blocked: true },
-		{ command: "ps | grep old-worker | xargs kill", blocked: true },
-		{ command: "kill 123", blocked: false },
-		{ command: "kill -- 123 456", blocked: false },
-		{ command: "pgrep -f old-worker", blocked: false },
-		{ command: 'echo "pkill -f old-worker"', blocked: false },
-		{ command: "grep -n pkill README.md", blocked: false },
-		{ command: "cat <<'EOF'\npkill -f old-worker\nEOF", blocked: false },
-		{ command: 'git commit -m "mention pkill in test"', blocked: false },
+test("broad-kill shell guard full refuse/allow matrix", () => {
+	const refuse = [
+		'pkill -f "fight/tests/test_smooth.gd" -u $USER',
+		"killall node",
+		"xargs pkill foo",
+		'bash -c "pkill foo"',
+		"(pkill foo)",
+		"echo $(pkill foo)",
+		"echo `pkill foo`",
+		"sudo -u bob pkill foo",
+		"env A=B pkill foo",
+		"kill 0",
+		"kill -1 123",
+		"kill -9 -1",
+		"kill $(pgrep foo)",
+		'kill "$(pgrep foo)"',
+		"pgrep foo | xargs kill",
+		"ps aux | grep old-worker | xargs kill",
+		"ps aux | awk '{print $1}' | xargs kill",
+		"kill $(ps aux | awk '{print $1}')",
+		"for p in $(ps aux | awk '{print $1}'); do kill $p; done",
 	];
-	for (const { command, blocked } of cases) {
+	for (const command of refuse) {
 		const result = broadKillRefusal("bash", { command });
-		assert.equal(result.blocked, blocked, command);
+		assert.equal(typeof result, "string", command);
+		assert.match(result, /pgrep -u "\$USER" -fl 'pattern'/);
+		assert.match(result, /kill <pid>/);
 	}
-	assert.equal(broadKillRefusal("read_file", { command: "pkill -f old-worker" }).blocked, false);
+
+	const allow = [
+		"kill 123",
+		"kill -- 123 456",
+		"kill -TERM 123",
+		"kill -9 12345",
+		'kill "$PID"',
+		"kill $PID",
+		"kill 12345 2>/dev/null",
+		'kill "$PID" 2>/dev/null',
+		"pgrep -u $USER -fl old-worker",
+		"ps aux | grep old-worker",
+		'echo "pkill -f old-worker"',
+		"grep -n pkill README.md",
+		"git commit -m 'mention pkill in test'",
+		"cat <<'EOF'\npkill -f old-worker\nEOF",
+		"echo $(echo plain)",
+		"echo `echo plain`",
+		"for p in $(cat /tmp/my-owned-pids); do kill $p; done",
+	];
+	for (const command of allow) {
+		assert.equal(broadKillRefusal("bash", { command }), undefined, command);
+	}
+	assert.equal(broadKillRefusal("read_file", { command: "pkill foo" }), undefined);
+	assert.equal(broadKillRefusal("bash", { command: "x".repeat(200 * 1024 + 1) }), undefined);
+	const budgetCommand = `echo ${"x".repeat(200 * 1024 - 5)}`;
+	const started = performance.now();
+	assert.equal(broadKillRefusal("bash", { command: budgetCommand }), undefined);
+	assert.ok(performance.now() - started < 100);
 });
 function observedTyping(overrides = {}, consumer = tuple) {
 	return {

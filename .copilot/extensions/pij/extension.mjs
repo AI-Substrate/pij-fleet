@@ -158,10 +158,10 @@ async function startExtension() {
 							)
 								return undefined;
 							const result = broadKillRefusal(input?.toolName, input?.toolArgs);
-							if (!result.blocked) return { permissionDecision: "allow" };
+							if (result === undefined) return undefined;
 							return {
 								permissionDecision: "deny",
-								permissionDecisionReason: result.reason,
+								permissionDecisionReason: result,
 							};
 						} catch (error) {
 							report({

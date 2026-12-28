@@ -976,15 +976,12 @@ if (process.env.PIJ_NATIVE_EXTENSION_TEST === "1") {
 				.permissionDecision,
 			"deny",
 		);
-		assert.equal((await answer("bash", "kill 123")).result.permissionDecision, "allow");
-		assert.equal(
-			(await answer("bash", 'echo "pkill -f old-worker"')).result.permissionDecision,
-			"allow",
-		);
-		assert.equal(
-			(await answer("read_file", "pkill -f old-worker")).result.permissionDecision,
-			"allow",
-		);
+		const exact = await answer("bash", "kill 123");
+		assert.equal(exact.returned, false);
+		const quoted = await answer("bash", 'echo "pkill -f old-worker"');
+		assert.equal(quoted.returned, false);
+		const read = await answer("read_file", "pkill -f old-worker");
+		assert.equal(read.returned, false);
 	});
 
 	test("typed prompt claims held FYIs once and passes the daemon block through byte for byte", async (t) => {
