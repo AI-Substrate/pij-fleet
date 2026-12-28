@@ -38,11 +38,19 @@ After a detected mass loss, the watcher revives each lost project lead once. The
 list is the one it saved **before** the loss. Outpost's lead goes first, then
 projects by name, 2 seconds apart. It waits 2 minutes after detection.
 
+The saved list follows the designations: each complete snapshot drops any seat
+that is no longer a lead, running or not. A successor is revived only if it was
+in that list. A seat that is still the designated lead of another project counts
+as a lead.
+
 Each revive uses `pij-rs revive` with the recorded conversation and model, never
 `--fresh` or `--plain`. These are skipped and named in the alert:
 
 - a lead still running, or whose old PID cannot be ruled out;
 - a lead retired on purpose, or whose conversation, harness or model changed;
+- a seat no longer designated as a project lead or listed as an extra
+  (`replaced as lead by X`, or `no longer a lead`);
+- every seat, if the project designations cannot be read at launch time;
 - a designated project whose lead is not in the saved list, with the reason;
 - a Claude-harness lead (a cold resume is a full-price re-read);
 - a seat with an unresolved recovery intent from this boot (the alert carries
@@ -75,9 +83,7 @@ after receiving one message from `pij-fleet-watch`. After 15 minutes without
 that it is **stuck**; a later report sends one "late, now back" line. A lead
 that registers late has its recovery intent closed when it reports, but only if
 it is still the intent this recovery opened; otherwise it is left untouched and
-the alert says so.
-
-The recovery report lists stuck leads first, then skipped, then back. A report
+the alert says so. Closing its own intent is retried at most every 5 minutes. stuck leads first, then skipped, then back. A report
 too long for one message drops the reasons (they stay in the watcher log) before
 it drops any name.
 

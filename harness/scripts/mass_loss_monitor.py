@@ -131,6 +131,7 @@ class Monitor:
     def check(
         self, *, now_ms, alive, absent, deaths, leads, complete, hold_until_ms=None,
         hold_start_ms=None, boot_id=None, tmux_missing=False, unknown=frozenset(), identities=None,
+        designated=None,
     ):
         state = self._load()
         if state is None:
@@ -176,16 +177,21 @@ class Monitor:
         old_unknown = state.get("unknown_since", {})
         unknown_since = {seat: old_unknown.get(seat, now_ms) for seat in set(unknown) - set(alive)}
         lead_cache = {lead["seat"]: lead for lead in state.get("leads", [])}
-        active_projects = {lead.project: lead.seat for lead in leads if not lead.extra}
+        # The saved list follows the designations: it is only kept as it was when they were not read.
+        current = {lead.seat for lead in leads}
         for seat, lead in list(lead_cache.items()):
-            if (seat in alive and not lead.get("extra") and lead["project"] in active_projects
-                    and active_projects[lead["project"]] != seat):
+            if lead.get("extra"):
+                stale = seat in alive and seat not in current
+            else:
+                stale = complete and designated is not None and seat not in designated
+            if stale:
                 del lead_cache[seat]
         for lead in leads:
             old = lead_cache.get(lead.seat)
             # The same process briefly showing no model or conversation keeps what was recorded.
             if (old and not (lead.session and lead.model) and old.get("session") and old.get("model")
-                    and (old.get("pid"), old.get("proc_start")) == (lead.pid, lead.proc_start)):
+                    and (old.get("pid"), old.get("proc_start")) == (lead.pid, lead.proc_start)
+                    and old.get("extra", False) == lead.extra):
                 continue
             lead_cache[lead.seat] = vars(lead)
 

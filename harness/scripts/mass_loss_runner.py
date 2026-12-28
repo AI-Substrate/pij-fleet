@@ -25,6 +25,7 @@ def run_pass(
             absent=sample.absent,
             deaths=sample.deaths,
             leads=sample.leads,
+            designated=sample.designated,
             complete=sample.complete,
             hold_until_ms=hold_until,
             hold_start_ms=hold_start,

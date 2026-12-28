@@ -21,6 +21,7 @@ SPACING_S = 2
 BIND_S = 90
 FIRST_PROJECT = "outpost"
 ROOM = 3700
+RETRY_MS = 300_000
 NOT_OURS = ("another recovery intent is open for this seat, or the watcher has no record of its own; "
             "left untouched, check Desk's intents")
 
@@ -38,8 +39,9 @@ class Refused(Exception):
 
 
 def unfinished(results):
-    """Still worth watching: a stuck lead, or one that is back with its intent open."""
-    return any(r["status"] == "stuck" or (r["status"] == "back" and r.get("intent")) for r in results.values())
+    """Still worth watching: a stuck lead, or one that is back with our own intent open."""
+    return any(r["status"] == "stuck" or (r["status"] == "back" and r.get("intent") not in (None, NOT_OURS))
+               for r in results.values())
 
 
 def limit_reason(db, now_ms, reset_ms):
@@ -114,10 +116,19 @@ def verdict(lead, surfaces, lease, *, what_if=False):
     alive = row["tombstoned_at"] is None and running(surfaces.processes(), row["pid"], row["proc_start"])
     if alive and not what_if:
         return "running", "already running", row
+    # Designations may have moved since the list was saved; unreadable means launch nothing.
+    try:
+        designations = surfaces.designations()
+    except Exception as error:
+        return "skip", f"project designations unreadable ({type(error).__name__}), so nothing is launched", row
     if lead.get("extra"):
         listed, problem = listed_extras(surfaces)
         if lead["seat"] not in listed:
             return "skip", problem or "no longer in the extra list", row
+    elif (all(prime != lead["seat"] for _, prime in designations)
+          and lead["seat"] not in listed_extras(surfaces)[0]):
+        successor = dict(designations).get(lead["project"])
+        return "skip", f"replaced as lead by {successor}" if successor else "no longer a lead", row
     if lead["harness"] == "claude":
         return "skip", "Claude-harness lead: a cold resume is a full-price re-read, Vaughan's choice", row
     if row["tombstoned_at"] is not None and row["tombstone_reason"] != "observed-dead":
@@ -544,6 +555,7 @@ class Recovery:
         """A lead that proved itself after the bind wait: close its intent so it can be recovered again."""
         if not result.get("intent"):
             return
+        result["tried_ms"] = self.surfaces.now_ms()
         seat = lead["seat"]
         try:
             with self.surfaces.lock() as lease:
@@ -619,7 +631,10 @@ class Recovery:
             if not result or result["status"] not in ("stuck", "back"):
                 continue
             if result["status"] == "back":
-                if result.get("intent") and returned(lead, self.surfaces):
+                # Another attempt's intent is never ours to close; retry our own every 5 minutes.
+                if (result.get("intent") not in (None, NOT_OURS)
+                        and self.surfaces.now_ms() - result.get("tried_ms", 0) >= RETRY_MS
+                        and returned(lead, self.surfaces)):
                     self._reconcile(lead, result)
                     self._save(incident, "reported", body)
             elif self._reported(seat, incident, started) and returned(lead, self.surfaces):

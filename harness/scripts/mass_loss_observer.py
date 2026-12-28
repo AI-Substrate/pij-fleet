@@ -21,6 +21,8 @@ class Observation:
     unknown: frozenset[str] = frozenset()
     tmux_missing: bool = False
     identities: dict[str, tuple[int, int, str | None, int]] = field(default_factory=dict)
+    # Current primes (alive or not) and listed extras; None means they were not read.
+    designated: frozenset[str] | None = None
 
 
 def _local_start(utc_start):
@@ -181,4 +183,5 @@ def observe(database: Path, tmux: str, now_ms: int, runner=subprocess.run, *, si
         else:
             unknown.add(seat)
     return Observation(frozenset(alive), absent, tuple(events), tuple(leads.values()),
-                       True, frozenset(unknown), tmux_missing, identities)
+                       True, frozenset(unknown), tmux_missing, identities,
+                       frozenset(projects_by_seat) | frozenset(extras))

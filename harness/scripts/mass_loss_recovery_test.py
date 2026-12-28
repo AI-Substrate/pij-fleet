@@ -395,6 +395,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_one_broken_incident_is_alerted_once_and_the_next_loss_still_runs(self):
         fake, recovery = self.begin([lead("pij-a", "a")])
+        fake.projects.append(("b", "pij-b"))
         prove = recovery._prove
 
         def broken(incident, started, body):
@@ -514,6 +515,32 @@ class RecoveryTests(unittest.TestCase):
 
         late(2, vanishes_before_the_lock)
 
+    def test_a_returned_lead_does_not_take_the_lock_every_tick(self):
+        def locks_after_report(meddle, minutes):
+            leads = [lead("pij-a", "a")]
+            fake = Fake(leads)
+            fake.slow.add("pij-a")
+            fake, recovery = self.begin(leads, fake=fake, incident=f"incident-{meddle.__name__}")
+            fake.register("pij-a")
+            fake.reports.add("pij-a")
+            meddle(fake)
+            taken = []
+            fake.on_lock = lambda: taken.append(fake.now)
+            for _ in range(minutes * 6):
+                recovery.tick()
+                fake.now += 10_000
+            self.db.execute("DELETE FROM mass_loss_recovery")
+            return len(taken)
+
+        def not_ours(fake):
+            fake.tokens["pij-a"] = "a-newer-incident"
+
+        def cannot_close(fake):
+            fake.finish_fails.add("pij-a")
+
+        self.assertEqual(locks_after_report(not_ours, 20), 1)
+        self.assertEqual(locks_after_report(cannot_close, 20), 4)
+
     def test_a_long_report_names_every_stuck_lead(self):
         leads = [lead(f"pij-lead-{n:02}", f"project-{n:02}") for n in range(80)]
         fake = Fake(leads)
@@ -546,6 +573,59 @@ class RecoveryTests(unittest.TestCase):
             self.begin(leads, fake=fake, incident=f"incident-{number}")
         self.assertEqual(fake.revived, [])
         self.assertIn("daily cap of 3", self.alerts()[-1])
+
+    def lost_after(self, leads_then, designated):
+        """pij-test-0 was lead, then the designations moved while it ran, then ten seats died."""
+        monitor = Monitor(self.db, arm_recovery=True)
+        ids = frozenset(f"pij-test-{n}" for n in range(20))
+        former = Lead("pij-test-0", "p", "copilot", "s", "m", 10, 100, "work", "w")
+        monitor.check(now_ms=1000, alive=ids, absent={}, deaths=(), leads=(former,), complete=True,
+                      designated=frozenset({former.seat}))
+        monitor.check(now_ms=2000, alive=ids, absent={}, deaths=(), leads=leads_then, complete=True,
+                      designated=designated)
+        deaths = tuple(Death(f"pij-test-{i}", 3000, "observed-dead") for i in range(10))
+        monitor.check(now_ms=4000, alive=ids - {d.seat for d in deaths}, absent={}, deaths=deaths,
+                      leads=(), complete=True, designated=designated)
+        body = json.loads(self.db.execute("SELECT body FROM mass_loss_recovery").fetchone()[0])
+        return [item["seat"] for item in body["leads"]]
+
+    def test_a_demoted_seat_is_neither_kept_nor_revived(self):
+        self.assertEqual(self.lost_after((), frozenset()), [])
+
+    def test_a_lead_replaced_by_a_live_successor_leaves_the_list(self):
+        successor = Lead("pij-test-1", "p", "copilot", "s2", "m", 11, 100, "work", "w2")
+        self.assertEqual(self.lost_after((successor,), frozenset({successor.seat})), ["pij-test-1"])
+
+    def test_a_lead_replaced_by_an_offline_successor_leaves_the_list(self):
+        self.assertEqual(self.lost_after((), frozenset({"pij-offline"})), [])
+
+    def test_designations_unreadable_at_launch_time_launch_nothing_and_say_so(self):
+        leads = [lead("pij-a", "a"), lead("pij-x", "x", extra=True)]
+        fake = Fake(leads)
+        fake.listed = ["pij-x"]
+
+        def unreadable():
+            raise OSError("locked")
+
+        fake.designations = unreadable
+        self.begin(leads, fake=fake)
+        self.assertEqual(fake.revived, [])
+        state, body = self.job()
+        for seat in ("pij-a", "pij-x"):
+            self.assertEqual(body["results"][seat]["reason"],
+                             "project designations unreadable (OSError), so nothing is launched")
+        self.assertIn("designations unreadable", self.alerts()[0])
+
+    def test_a_seat_demoted_while_down_is_named_and_not_revived_unless_listed_extra(self):
+        leads = [lead("pij-former", "a"), lead("pij-kept", "b"), lead("pij-gone", "c")]
+        fake = Fake(leads)
+        fake.projects = [("a", "pij-successor")]
+        fake.listed = ["pij-kept"]
+        self.begin(leads, fake=fake)
+        self.assertEqual(fake.revived, ["pij-kept"])
+        state, body = self.job()
+        self.assertEqual(body["results"]["pij-former"]["reason"], "replaced as lead by pij-successor")
+        self.assertEqual(body["results"]["pij-gone"]["reason"], "no longer a lead")
 
     def test_armed_monitor_keeps_the_pre_loss_leads_with_the_detected_alert(self):
         monitor = Monitor(self.db, arm_recovery=True)
