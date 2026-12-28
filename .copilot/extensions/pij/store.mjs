@@ -2037,7 +2037,8 @@ export class NativeBridge {
 			completion.tailCursor = tail.cursor;
 			return;
 		}
-		completion.discardUncertain = true;
+		// A completed replay and a contiguous tail account for every event in this gap.
+		if (anchor < 0 || !completion.replayComplete) completion.discardUncertain = true;
 		const start = anchor < 0 ? 0 : anchor + 1;
 		for (let index = start; index < page.events.length; index++) {
 			const event = page.events[index];

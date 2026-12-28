@@ -425,6 +425,34 @@ test("unrelated warning on first history page cannot resend consumption on a lat
 	assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
 });
 
+for (const [label, event, expectedSends] of [
+	["unrelated event", { type: "session.model_change", id: "unrelated-event", data: {} }, 1],
+	[
+		"consumption",
+		{ type: "user.message", id: "late-consumption", data: { messageId: "old-native" } },
+		0,
+	],
+]) {
+	test(`resumed idle receiver handles ${label} arriving during the final tail check`, async (t) => {
+		const f = resumedDiscardFixture();
+		const tail = f.native.rpc.eventLog.tail;
+		let calls = 0;
+		f.native.rpc.eventLog.tail = async () => {
+			if (++calls === 2) f.history.push(event);
+			return tail();
+		};
+		t.after(() => f.bridge.stop());
+		f.bridge.run();
+		for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
+		assert.equal(f.state.sends, expectedSends);
+		assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
+		assert.equal(
+			f.reports.some((report) => report.kind === "discard-uncertain"),
+			false,
+		);
+	});
+}
+
 test("replay recognizes the exact injected pij text even when the native message ID differs", async (t) => {
 	const f = resumedDiscardFixture([
 		steeringWarning("someone-else"),
