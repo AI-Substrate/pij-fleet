@@ -13,14 +13,14 @@
 				"status": "draft",
 				"owner": "prime",
 				"updated": "2026-12-28",
-				"summary": "Install a fresh Linux peer, enable its user service and prove both directions of the first pairing without displaying a key."
+				"summary": "Pair a fresh or existing Linux peer, preserve other pairings and prove both directions without displaying a key."
 			}
 		},
 		{
 			"name": "who_when",
 			"value": {
 				"who": "The operator, with the existing machine's prime coordinating the restart.",
-				"when": "From the existing checkout, before connecting an unpaired Linux host over a private encrypted network. Use --key with the new machine's alias."
+				"when": "From the existing checkout, before adding a peer over Tailscale or an explicitly approved trusted LAN. Use --key with the peer's alias."
 			}
 		},
 		{
@@ -46,7 +46,7 @@
 					"title": "Agree on the network, operator firewall change and one restart window",
 					"kind": "decision",
 					"decide": "operator",
-					"done_when": "The operator approves pairing and the existing machine's restart now."
+					"done_when": "The operator approves the restart window and network. Plain LAN requires explicit acceptance that the key and messages travel unencrypted."
 				},
 				{
 					"id": "s0002",
@@ -96,7 +96,10 @@
 		{
 			"name": "side_effects",
 			"value": [
-				{ "path": "~/.pij-rs/peers.toml", "why": "First pairing on both machines." },
+				{
+					"path": "~/.pij-rs/peers.toml",
+					"why": "Create or extend on both machines; preserve existing files in private peers.toml.bak-* backups."
+				},
 				{ "path": "~/.config/systemd/user/pij-rs-daemon.service", "why": "Linux boot service." }
 			]
 		},
@@ -111,6 +114,11 @@
 					"date": "2026-12-28",
 					"by": "prime",
 					"change": "First draft."
+				},
+				{
+					"date": "2026-12-28",
+					"by": "prime",
+					"change": "Support a second pairing on either host and document the plain-LAN option."
 				}
 			]
 		}

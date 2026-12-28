@@ -16,7 +16,7 @@
 | status | draft |
 | owner | prime |
 | updated | 2026-12-28 |
-| summary | Install a fresh Linux peer, enable its user service and prove both directions of the first pairing without displaying a key. |
+| summary | Pair a fresh or existing Linux peer, preserve other pairings and prove both directions without displaying a key. |
 | superseded_by | — |
 
 <a id="who-when"></a>
@@ -26,7 +26,7 @@
 | Field | Value |
 | --- | --- |
 | who | The operator, with the existing machine's prime coordinating the restart. |
-| when | From the existing checkout, before connecting an unpaired Linux host over a private encrypted network. Use --key with the new machine's alias. |
+| when | From the existing checkout, before adding a peer over Tailscale or an explicitly approved trusted LAN. Use --key with the peer's alias. |
 
 <a id="inputs"></a>
 
@@ -48,7 +48,7 @@ _No entries._
 
 | id | title | kind | run | decide | follow | inputs | pre | requires | done | done_when | who | changes_access | proven_in_practice | note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| s0001 | Agree on the network, operator firewall change and one restart window | decision | — | operator | — | — | — | — | — | The operator approves pairing and the existing machine's restart now. | — | — | — | — |
+| s0001 | Agree on the network, operator firewall change and one restart window | decision | — | operator | — | — | — | — | — | The operator approves the restart window and network. Plain LAN requires explicit acceptance that the key and messages travel unencrypted. | — | — | — | — |
 | s0002 | Install, pair over SSH, enable boot and restart the existing daemon once | guide | — | — | ./setup.md | — | — | — | — | Both files are private, the operator allowed the peer and the Linux service is active and enabled with linger. | — | — | — | — |
 | s0003 | Check both private files, boot and authenticated reachability | run | check-pair | — | — | remote | — | — | check-pair | Both peers check successfully with matching aliases and fingerprints and the user service will start at boot. | — | — | — | — |
 | s0004 | Exchange messages and replies in both directions | guide | — | — | ./exchange.md | — | — | — | — | Each pane received its own answer and the other pane's new request. | — | — | — | — |
@@ -87,7 +87,7 @@ _No entries._
 
 | path | why |
 | --- | --- |
-| ~/.pij-rs/peers.toml | First pairing on both machines. |
+| ~/.pij-rs/peers.toml | Create or extend on both machines; preserve existing files in private peers.toml.bak-* backups. |
 | ~/.config/systemd/user/pij-rs-daemon.service | Linux boot service. |
 
 <a id="comments"></a>
@@ -103,3 +103,4 @@ _No entries._
 | date | by | change |
 | --- | --- | --- |
 | 2026-12-28 | prime | First draft. |
+| 2026-12-28 | prime | Support a second pairing on either host and document the plain-LAN option. |

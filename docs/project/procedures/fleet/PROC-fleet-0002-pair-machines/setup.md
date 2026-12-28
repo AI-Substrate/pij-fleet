@@ -1,14 +1,29 @@
-# First pairing
+# Add a machine pair
 
-Use two unpaired accounts with the default state directory, verified SSH and
-Tailscale IPv4 on both. The key travels over HTTP inside the encrypted tunnel.
-Do not expose it on a plain LAN. If either file exists, stop: preserve existing
-pairings and consult `docs/how/pij-federation.md` instead of replacing it.
-Substitute the angle-bracket placeholders, including the brackets.
+Use the default state directory, verified SSH and Python 3.11+ on both
+machines. Either or both may already have peers. Use their existing machine
+aliases and listener addresses. Substitute the angle-bracket placeholders,
+including the brackets. Coordinate a single writer and a restart window.
+
+Choose one network for the pair:
+
+- **Tailscale (default):** use both Tailscale IPv4 addresses. HTTP travels
+  inside the encrypted tunnel.
+- **Plain LAN (explicit opt-in):** reserve both private IPv4 addresses in
+  the router's DHCP settings first. **The key and messages cross the LAN
+  unencrypted.** SSH protects setup only. Anyone able to read that traffic
+  can impersonate a peer. Use only on a trusted LAN with operator approval.
+  Set `network=lan` below. The helper sets top-level `insecure_listen = true`
+  alongside `listen` on each host, never inside a `[[peer]]` table.
+
+There is only one remote listener per daemon. Do not switch a working
+listener to another network for one new peer. See `docs/how/pij-federation.md`.
 
 ## Fresh Linux host
 
-Meet the `README.md` prerequisites, plus `lsof`, a systemd user session and
+For an installed peer, skip the clone and install. Ensure both checkouts
+contain this procedure and adjust the remote checkout path below if needed.
+Otherwise meet the `README.md` prerequisites, plus `lsof`, a systemd user session and
 a writable npm global prefix. In an interactive SSH login as the daemon user:
 
 ```sh
@@ -25,54 +40,59 @@ Wait to start it until the peer file and firewall are ready.
 
 ## Both files, one key
 
-From the existing machine in Bash, with tracing off, set the verified SSH
-config alias, two distinct machine aliases (letters, digits and hyphens)
-and their Tailscale IPs. The subshell refuses existing files, creates
-owner-only files and sends the mirrored config on SSH stdin, never in argv.
+From the existing checkout in Bash, use a verified SSH config alias. Both
+preflights run before minting a key. The helper creates a missing file or
+backs up an existing `~/.pij-rs/peers.toml` as `peers.toml.bak-…` beside
+it and appends one `[[peer]]`. Both files are 0600. It refuses duplicate
+aliases, unsafe files and conflicting listeners. Only the backup path is
+printed; the key goes to each helper on stdin, never in argv.
 
 ```bash
 (
   set +x
   set -euo pipefail
-  set -C
-  umask 077
+  helper=docs/project/procedures/fleet/PROC-fleet-0002-pair-machines/add-peer.py
+  network=tailscale
   remote='<ssh-alias>'
   a='<existing-alias>'; b='<new-alias>'
   ip_a='<existing-ip>'; ip_b='<new-ip>'
-  mkdir -p ~/.pij-rs
-  test ! -e ~/.pij-rs/peers.toml
-  ssh -T "$remote" 'umask 077; mkdir -p ~/.pij-rs && test ! -e ~/.pij-rs/peers.toml'
-  key=$(pij-rs peers new-key)
-  write_peer() {
-    printf 'machine = "%s"\nlisten = "%s:7461"\n\n[[peer]]\nalias = "%s"\nurl = "http://%s:7461"\nkey = "%s"\n' "$1" "$2" "$3" "$4" "$key"
+  here() { python3 "$helper" "$1" "$network" "$a" "$ip_a" "$b" "$ip_b"; }
+  there() {
+    ssh -T "$remote" python3 "pij-fleet/$helper" "$1" "$network" "$b" "$ip_b" "$a" "$ip_a"
   }
-  write_peer "$a" "$ip_a" "$b" "$ip_b" > ~/.pij-rs/peers.toml
-  write_peer "$b" "$ip_b" "$a" "$ip_a" |
-    ssh -T "$remote" 'umask 077; set -C; cat > ~/.pij-rs/peers.toml'
+  here check
+  there check </dev/null
+  key=$(pij-rs peers new-key)
+  printf '%s\n' "$key" | here add
+  printf '%s\n' "$key" | there add
 )
 ```
 
-If interrupted, inspect **only** file ownership and permissions on both
-ends. Do not rerun over an existing file or generate an independent second
-key. Have the operator reconcile the partial pairing before starting either
-daemon.
+The two writes are not one transaction. If interrupted, do not restart or
+generate a second key. On each changed host restore its exact backup with
+`mv <backup-path> ~/.pij-rs/peers.toml` or move a freshly created file aside
+privately before retrying both ends. Never display either file.
 
 ## Firewall and startup
 
-The **operator** runs this UFW rule on Linux with administrative rights
+The **operator** runs only the matching UFW rule on Linux with administrative rights
 (or the equivalent for the host firewall). On the existing host allow the
 reverse direction with the two addresses swapped. Keep all other sources
-blocked. Ensure the tunnel policy allows these flows too.
+blocked. For Tailscale ensure the tunnel policy allows these flows too.
 
 ```sh
+# Tailscale
 ufw allow in on tailscale0 proto tcp from <existing-ip> to <new-ip> port 7461
+# OR plain LAN: one reserved source address, not a subnet
+ufw allow in on <lan-interface> proto tcp from <existing-ip> to <new-ip> port 7461
 ```
 
-On Linux in the clone, with the tunnel up:
+On Linux in the clone, with the chosen address up:
 
 ```sh
 just rs-autostart
 loginctl enable-linger "$(id -un)"    # if the recipe warns
+just bounce-rs                        # only if this daemon was already running
 systemctl --user status pij-rs-daemon.service
 pij-rs ping
 ```
