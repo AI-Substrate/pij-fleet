@@ -63,9 +63,15 @@ def run_pass(
         overdue = monitor.db.execute(
             "SELECT 1 FROM mass_loss_alerts GROUP BY incident,stage "
             "HAVING MIN(created_at_ms)<=? "
-            "AND SUM(CASE WHEN state IN ('accepted','handled') THEN 1 ELSE 0 END)=0 LIMIT 1",
+            "AND SUM(CASE WHEN state='accepted' OR (stage!='test' AND state='handled') "
+            "THEN 1 ELSE 0 END)=0 LIMIT 1",
             (now_ms - 7_200_000,),
         ).fetchone()
+        if not overdue:
+            overdue = monitor.db.execute(
+                "SELECT 1 FROM mass_loss_test_unconfirmed WHERE since_ms<=?",
+                (now_ms - 7_200_000,),
+            ).fetchone()
         if overdue:
             result = "error"
         elif pending and result == "ok":

@@ -52,6 +52,8 @@ class EndToEndTests(unittest.TestCase):
                 )
                 self.assertEqual(len(calls), 2)
                 self.assertTrue(all(body["text"] == TEST_TEXT for _, body in calls))
+                self.assertEqual(next(body["title"] for url, body in calls if "telegram" not in url),
+                                 "TEST fleet watcher")
                 self.assertEqual(json.loads((root / "mass-loss/heartbeat.json").read_text())
                                  ["test_alert"]["channels"],
                                  {"outpost": "accepted", "telegram": "accepted"})

@@ -110,7 +110,14 @@ def main():
     state_dir = Path(os.environ.get("DESK_STATE", Path.home() / ".local/state/desk"))
     directory = state_dir / "mass-loss"
     if args.test_alert:
-        print(submit_test(directory / "control.sock"))
+        try:
+            print(submit_test(directory / "control.sock"))
+        except ValueError as error:
+            sys.exit(f"test alert not sent: {error}")
+        except TimeoutError:
+            sys.exit("no answer from the watcher; the test may still be queued, so check the heartbeat")
+        except OSError:
+            sys.exit("test alert not sent: no running watcher to ask")
         return
     _private_directory(directory)
     lock = os.open(directory / "watcher.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)

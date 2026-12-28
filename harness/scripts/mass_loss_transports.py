@@ -119,7 +119,7 @@ class Outpost:
                 "http://127.0.0.1:8765/api/chat/agent-threads",
                 data=json.dumps({
                     "file": "/projects",
-                    "title": "Fleet loss",
+                    "title": "TEST fleet watcher" if alert.stage == "test" else "Fleet loss",
                     "text": alert.text(repeat=False),
                     "key": key + suffix,
                 }).encode(),

@@ -198,3 +198,37 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as result:
                 runpy.run_path(str(path))
         self.assertEqual(str(result.exception), "fleet watcher requires Python 3.10 or newer")
+
+    def test_test_command_refusals_do_not_claim_the_watcher_stopped(self):
+        from mass_loss_watch import main
+
+        cases = (
+            (ValueError("test alerts are refused in dry-run"), "test alerts are refused in dry-run"),
+            (ValueError("test alert rate limited"), "test alert rate limited"),
+            (OSError("missing"), "no running watcher to ask"),
+            (TimeoutError("timeout"), "may still be queued"),
+        )
+        for error, expected in cases:
+            with self.subTest(error=error), patch.object(sys, "argv", ["watcher", "--test-alert"]):
+                with patch("mass_loss_watch.submit_test", side_effect=error):
+                    with self.assertRaises(SystemExit) as result:
+                        main()
+                self.assertIn(expected, str(result.exception))
+                self.assertNotIn("watcher stopped", str(result.exception))
+
+    def test_failed_tests_stay_red_until_a_later_test_is_accepted(self):
+        class Offline:
+            def send(self, alert, *, repeat):
+                raise OSError("offline")
+
+        sample = Observation(self.ids, {}, (), self.leads, True)
+        self.channels = {"outpost": Offline(), "telegram": Offline()}
+        self.assertTrue(self.monitor.outbox.enqueue_test(1000))
+        self.assertEqual(self.run_sample(1000, sample), "degraded")
+        self.assertEqual(self.run_sample(7_201_000, sample), "error")
+        self.assertTrue(self.monitor.outbox.enqueue_test(7_202_000))
+        self.assertEqual(self.run_sample(7_202_000, sample), "error")
+        self.assertTrue(self.monitor.outbox.enqueue_test(10_802_000))
+        self.channels = {"outpost": FakeTransport(), "telegram": Offline()}
+        self.assertEqual(self.run_sample(10_802_000, sample), "degraded")
+        self.assertIsNone(self.db.execute("SELECT since_ms FROM mass_loss_test_unconfirmed").fetchone())

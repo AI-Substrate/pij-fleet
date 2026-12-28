@@ -93,6 +93,10 @@ class Outbox:
             "CREATE TABLE IF NOT EXISTS mass_loss_test_request "
             "(id INTEGER PRIMARY KEY CHECK(id=1), last_ms INTEGER NOT NULL)"
         )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS mass_loss_test_unconfirmed "
+            "(id INTEGER PRIMARY KEY CHECK(id=1), since_ms INTEGER NOT NULL)"
+        )
         self.db.commit()
 
     def enqueue_test(self, now_ms):
@@ -108,6 +112,18 @@ class Outbox:
             if pending or (row and now_ms - row[0] < 3_600_000):
                 self.db.rollback()
                 return False
+            previous = self.db.execute(
+                "SELECT MIN(created_at_ms) FROM mass_loss_alerts "
+                "WHERE incident=? AND stage='test' "
+                "HAVING COUNT(*)>0 AND SUM(CASE WHEN state='accepted' THEN 1 ELSE 0 END)=0",
+                (TEST_INCIDENT,),
+            ).fetchone()
+            if previous:
+                self.db.execute(
+                    "INSERT INTO mass_loss_test_unconfirmed VALUES (1,?) "
+                    "ON CONFLICT(id) DO UPDATE SET since_ms=MIN(since_ms,excluded.since_ms)",
+                    (previous[0],),
+                )
             self.db.execute(
                 "DELETE FROM mass_loss_alerts WHERE incident=? AND stage='test'", (TEST_INCIDENT,)
             )
@@ -209,6 +225,8 @@ class Outbox:
                         "AND state IN ('pending','inflight')",
                         (state, receipt, now_ms + delay, incident, stage, channel),
                     )
+                    if stage == "test" and state == "accepted":
+                        self.db.execute("DELETE FROM mass_loss_test_unconfirmed WHERE id=1")
 
     def notify_unconfirmed(self, notify):
         rows = self.db.execute(
