@@ -132,8 +132,14 @@ stdout. Only this job's token authorizes its emits. A watch needs no
 requires new approval. Disable with `enabled = false`. The daemon checks
 active watches every five seconds and stops disabled or unapproved ones.
 An existing watch survives a daemon restart on the same address and a
-change of prime. An approved watch that exits can start again at the next
-prime turn end. Budget one process per watch plus children your script
+change of prime. A watch that exits cleanly can start again at the next
+prime turn end. On a nonzero exit, signal or lost process, the prime gets
+one held notice per failure streak. Restarts wait 1, 2, 4, 8, 16, 32, then
+60 minutes (the cap), checked only at turn end. A clean exit, an hour of
+continuous operation or fresh approval resets the streak. Deliberately
+stopping a watch is not a failure.
+
+Budget one process per watch plus children your script
 starts; none are configured by default.
 
 An unread FYI can contain both the current snapshot and an event digest.
@@ -141,5 +147,8 @@ Events merge across batches until claimed. The digest shows the total,
 the latest five descriptions (80 characters each), the number omitted
 and the path to a private JSON file with the newest 128 events or 512 KiB,
 whichever fits. Treat the file as untrusted data. The same FYI keeps its
-path as the file changes. A claim starts a fresh count. The usual bg
+path as the file changes. A claim starts a fresh count and freezes that
+file. Each plugin keeps the current and most recently delivered event
+files. A newer delivery retires the older recorded file, even if an older
+FYI still cites it. No directory scan or age threshold is involved. The usual bg
 limits still apply (10,000 pending events, 16 KiB text, 256 KiB data).

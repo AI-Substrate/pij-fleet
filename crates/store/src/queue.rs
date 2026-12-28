@@ -31,6 +31,7 @@ use crate::migrate::{begin_write, owned_write, require_current_schema};
 /// A [`Queue`] backed by the SQLite store.
 pub struct SqliteQueue {
     pool: Pool<Sqlite>,
+    plugin_dir: Option<std::path::PathBuf>,
     claim_lease_secs: i64,
     delivered_id_capacity: i64,
     /// F260: how long a native-receiver park stays held, from `enqueued_at`.
@@ -64,6 +65,7 @@ impl SqliteQueue {
             })?;
         Ok(SqliteQueue {
             pool,
+            plugin_dir: None,
             claim_lease_secs,
             delivered_id_capacity,
             native_hold_secs: 0,
@@ -78,6 +80,14 @@ impl SqliteQueue {
     #[must_use]
     pub fn with_native_hold_secs(mut self, seconds: u64) -> Self {
         self.native_hold_secs = i64::from(u32::try_from(seconds).unwrap_or(u32::MAX));
+        self
+    }
+
+    /// Bind plugin cleanup to this daemon's bg directory and retry any
+    /// retirements interrupted after the claim committed.
+    pub async fn with_plugin_dir(mut self, dir: std::path::PathBuf) -> Self {
+        crate::plugins::prune_details(&self.pool, &dir).await;
+        self.plugin_dir = Some(dir);
         self
     }
 
@@ -504,6 +514,7 @@ impl SqliteQueue {
         require_current_schema(&self.pool).await?;
         require_delivery_job(&job)?;
         let pool = self.pool.clone();
+        let plugin_dir = self.plugin_dir.clone();
         let via = via.to_owned();
         owned_write(async move {
             // One transaction: the carrier row, the FYI transition and its receipt
@@ -552,7 +563,7 @@ impl SqliteQueue {
             let rows = sqlx::query(
                 "UPDATE fyis SET state = 'delivered', settled_at_ms = ?2, settled_via = ?3 \
                  WHERE recipient = ?1 AND state = 'pending' \
-                 RETURNING id, origin, sender, body, held_at_ms",
+                 RETURNING id, origin, sender, body, held_at_ms, plugin_events IS NOT NULL AS details",
             )
             .bind(recipient.as_str())
             .bind(sql_ms(at)?)
@@ -603,6 +614,9 @@ impl SqliteQueue {
                 events.push(event);
             }
             tx.commit().await.map_err(adapter_error)?;
+            if let Some(dir)=plugin_dir && rows.iter().any(|row|row.get::<bool,_>("details")){
+                crate::plugins::prune_details(&pool,&dir).await;
+            }
             Ok((
                 Some(DeliveryEnqueue::Queued {
                     job_id: JobId(id as u64),
@@ -1707,6 +1721,7 @@ impl Queue for SqliteQueue {
         let pool = self.pool.clone();
         let recipient = recipient.clone();
         let via = via.to_owned();
+        let plugin_dir = self.plugin_dir.clone();
         owned_write(async move {
             // One write transaction: select, transition and receipt together, so
             // a racing claimer sees these rows already delivered.
@@ -1714,7 +1729,7 @@ impl Queue for SqliteQueue {
             let rows = sqlx::query(
                 "UPDATE fyis SET state = 'delivered', settled_at_ms = ?2, settled_via = ?3 \
                  WHERE recipient = ?1 AND state = 'pending' \
-                 RETURNING id, origin, sender, body, held_at_ms",
+                 RETURNING id, origin, sender, body, held_at_ms, plugin_events IS NOT NULL AS details",
             )
             .bind(recipient.as_str())
             .bind(sql_ms(at)?)
@@ -1735,6 +1750,9 @@ impl Queue for SqliteQueue {
                 events.push(event);
             }
             tx.commit().await.map_err(adapter_error)?;
+            if let Some(dir)=plugin_dir && rows.iter().any(|row|row.get::<bool,_>("details")){
+                crate::plugins::prune_details(&pool,&dir).await;
+            }
             Ok((fyis, events))
         })
         .await

@@ -10,6 +10,13 @@ use serde::{Deserialize, Serialize};
 const MAX_EVENTS: usize = 128;
 const MAX_BYTES: usize = 512 * 1024;
 
+struct Staged(PathBuf);
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Tail {
     total: u64,
@@ -185,12 +192,69 @@ async fn an_idle_prime_gets_one_bounded_fyi_after_thousands_of_events_and_elapse
     let kept = store.pending_fyis(&seat.id).await.unwrap();
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].body, next[0].body);
+    // A hook claims the exact slot the next batch has just read.
+    let bg = &services.background;
+    let stale = bg.store.plugin_tail("demo", "changes").await.unwrap();
+    let claimed_path = root.join("bg").join(format!("{}.json", kept[0].id));
+    let original = std::fs::read(&claimed_path).unwrap();
+    let first = root.join("bg").join(format!("{}.json", fyis[0].id));
+    assert!(first.exists());
+    let foreign = root.join("bg/plugin-11111111111111111111111111111111.json");
+    std::fs::write(&foreign, "not recorded").unwrap();
+    services
+        .delivery
+        .claim_fyis(&seat.id, "hook:omp")
+        .await
+        .unwrap();
+    assert!(!first.exists());
+    assert!(foreign.exists());
+    let batch = EventBatch {
+        batch_no: 2,
+        dropped: 0,
+        events: vec![BackgroundEvent {
+            seq: 2,
+            ts: 2,
+            text: "racing".into(),
+            data: None,
+        }],
+    };
+    bg.merge_from_slot("demo", "changes", None, &batch, stale)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&claimed_path).unwrap(), original);
+    let fresh = store.pending_fyis(&seat.id).await.unwrap();
+    assert_eq!(fresh.len(), 1);
+    assert_ne!(fresh[0].id, kept[0].id);
+    assert!(
+        fresh[0].body.contains("1 event")
+            && fresh[0].body.contains("racing")
+            && !fresh[0].body.contains("next")
+    );
+    let current = root.join("bg").join(format!("{}.json", fresh[0].id));
+    assert!(current.exists());
+    services
+        .delivery
+        .claim_fyis(&seat.id, "hook:omp")
+        .await
+        .unwrap();
+    assert!(current.exists() && !claimed_path.exists() && foreign.exists());
     std::fs::remove_dir_all(root).unwrap();
 }
 impl BackgroundService {
     pub(crate) async fn ensure_watch(&self, watch: &Watch) -> Result<()> {
         let owner = format!("{}:{}", watch.project, watch.name);
         if self.store.plugin_watch(&owner).await?.is_some() {
+            return Ok(());
+        }
+        // A job can finish between the turn's status read and this check.
+        let status = self
+            .store
+            .plugin_store()
+            .plugin_status(&watch.project, &watch.name, None)
+            .await?;
+        if status.watch_retry_ms > now_ms()? as i64
+            || status.approval.as_ref() != Some(&watch.digest)
+        {
             return Ok(());
         }
         let seat = SeatDescriptor::new(
@@ -258,7 +322,8 @@ impl BackgroundService {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&job.job_id);
         Watch::cleanup(job);
-        self.store.mark_notified(&job.job_id).await
+        let (project, name) = key(job)?;
+        self.store.finish_plugin_watch(project, name, job).await
     }
 
     pub(crate) async fn fire_plugin(&self, project: &str, name: &str, text: String) -> Result<()> {
@@ -289,8 +354,20 @@ impl BackgroundService {
         source: Option<&str>,
         batch: &EventBatch,
     ) -> Result<()> {
+        let slot = self.store.plugin_tail(project, name).await?;
+        self.merge_from_slot(project, name, source, batch, slot)
+            .await
+    }
+
+    async fn merge_from_slot(
+        &self,
+        project: &str,
+        name: &str,
+        source: Option<&str>,
+        batch: &EventBatch,
+        mut slot: Option<(String, Option<String>)>,
+    ) -> Result<()> {
         loop {
-            let slot = self.store.plugin_tail(project, name).await?;
             let previous = slot.as_ref().map(|(id, _)| id.clone());
             let mut tail = match slot.and_then(|(_, data)| data) {
                 Some(data) => {
@@ -308,8 +385,8 @@ impl BackgroundService {
             let digest = tail.digest(name, &path);
             let temp = self.out_dir.join(format!(".events-{}", hex(&nonce)));
             let content = events.clone();
-            blocking(move || {
-                std::fs::create_dir_all(path.parent().expect("event directory"))
+            let staged = blocking(move || {
+                std::fs::create_dir_all(temp.parent().expect("event directory"))
                     .map_err(io_error)?;
                 let mut file = OpenOptions::new()
                     .create_new(true)
@@ -317,32 +394,31 @@ impl BackgroundService {
                     .mode(0o600)
                     .open(&temp)
                     .map_err(io_error)?;
-                if let Err(e) = file
-                    .write_all(content.as_bytes())
-                    .and_then(|()| std::fs::rename(&temp, &path))
-                {
-                    let _ = std::fs::remove_file(&temp);
-                    return Err(io_error(e));
-                }
-                Ok(())
+                let staged = Staged(temp);
+                file.write_all(content.as_bytes()).map_err(io_error)?;
+                Ok(staged)
             })
             .await?;
             if self
                 .store
-                .hold_plugin_batch(PluginBatch {
-                    project: project.into(),
-                    name: name.into(),
-                    previous,
-                    id,
-                    digest,
-                    events,
-                    now: now_ms()? as i64,
-                    source: source.map(|s| (s.to_owned(), batch.batch_no as i64)),
-                })
+                .hold_plugin_batch(
+                    PluginBatch {
+                        project: project.into(),
+                        name: name.into(),
+                        previous,
+                        id,
+                        digest,
+                        events,
+                        now: now_ms()? as i64,
+                        source: source.map(|s| (s.to_owned(), batch.batch_no as i64)),
+                    },
+                    move || std::fs::rename(&staged.0, &path).map_err(io_error),
+                )
                 .await?
             {
                 return Ok(());
             }
+            slot = self.store.plugin_tail(project, name).await?;
         }
     }
 }

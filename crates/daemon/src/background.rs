@@ -1422,10 +1422,11 @@ impl BackgroundService {
         job: &BackgroundJob,
         children: &mut HashMap<String, Child>,
     ) -> Result<()> {
-        let reaped = match children.get_mut(&job.job_id) {
-            Some(child) => child.try_wait().map_err(io_error)?.is_some(),
-            None => false,
+        let exit = match children.get_mut(&job.job_id) {
+            Some(child) => child.try_wait().map_err(io_error)?,
+            None => None,
         };
+        let reaped = exit.is_some();
         if reaped {
             children.remove(&job.job_id);
         }
@@ -1447,6 +1448,20 @@ impl BackgroundService {
             if job.kill_requested {
                 self.signal(job).await?;
             }
+            return Ok(());
+        }
+        // A watcher execs in place of bg's receipt-writing wrapper.
+        if job.job_id.starts_with("watch-")
+            && let Some(status) = exit
+        {
+            let state = if job.kill_requested {
+                BackgroundState::Killed
+            } else {
+                BackgroundState::Done
+            };
+            self.store
+                .finish(&job.job_id, state, status.code(), now_ms()?)
+                .await?;
             return Ok(());
         }
         let path = receipt_path(job);
