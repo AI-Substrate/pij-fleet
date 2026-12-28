@@ -1027,12 +1027,6 @@ export class FileJournal {
 			...(possibleRepeat ? { possibleRepeat } : {}),
 		});
 	}
-	async markPendingPossibleRepeat(message) {
-		const record = await this.load(message);
-		if (record?.state !== "pending" || !sameMessage(record.message, message))
-			throw new NativeError("Native retry intent changed; receiving held without reinjection");
-		await this.#replace({ state: "pending", message, possibleRepeat: true });
-	}
 	async #replace(record) {
 		const target = this.path(record.message);
 		const temporary = `${target}.${randomUUID()}.tmp`;
@@ -1133,7 +1127,7 @@ function queuePrefix(message) {
 	return `[pij from ${JSON.stringify(senderLabel(message))}; msg_id=${JSON.stringify(message.msg_id)}]\n`;
 }
 
-const POSSIBLE_REPEAT_NOTICE = "[possible repeat: this message may already have been delivered]\n";
+const POSSIBLE_REPEAT_NOTICE = "[possible repeat: check whether you already acted on this]\n";
 
 function sameMessage(left, right) {
 	return (
@@ -1172,6 +1166,7 @@ export class NativeCompletion {
 		this.messagePrefix = queuePrefix(message);
 		this.injectedText = `${this.messagePrefix}${possibleRepeat ? POSSIBLE_REPEAT_NOTICE : ""}${message.body}`;
 		this.markedPossibleRepeat = possibleRepeat;
+		this.recovery = replay;
 		this.tailCursor = cursor;
 		this.emptyReads = 0;
 		this.lastProbeAt = 0;
@@ -1213,14 +1208,13 @@ export class NativeCompletion {
 	}
 	observe(event, fresh = true, notify = true) {
 		if (this.terminal) return;
-		if (
-			!event.agentId &&
-			event.type === "user.message" &&
-			typeof event.data?.content === "string" &&
-			event.data.content.startsWith(this.messagePrefix) &&
-			event.data.content !== this.injectedText
-		)
-			this.possibleRepeat = true;
+		if (this.startupReplayPending) {
+			if (event.id === this.consumption?.eventId) {
+				this.startupReplayPending = false;
+				return;
+			}
+			if (!fresh) return;
+		}
 		// A fresh root run end before this message was consumed lets the strict
 		// discard check ask whether the host dropped it. A root abort, error or
 		// fused completion can end a run with no turn_end or idle after it, and a
@@ -1242,8 +1236,6 @@ export class NativeCompletion {
 				id: event.id,
 				agentId: event.agentId,
 				data: { messageId: event.data?.messageId },
-				matchesInjectedText:
-					event.type === "user.message" && event.data?.content === this.injectedText,
 			});
 			return;
 		}
@@ -1251,8 +1243,7 @@ export class NativeCompletion {
 		if (
 			event.type === "user.message" &&
 			(event.data?.messageId === this.nativeId ||
-				event.data?.content === this.injectedText ||
-				event.matchesInjectedText === true)
+				(this.recovery && event.data?.content === this.injectedText))
 		) {
 			if (this.consumption) return;
 			this.consumption = { eventId: event.id };
@@ -2000,7 +1991,45 @@ export class NativeBridge {
 			throw new NativeError(
 				"Native startup observation page is unavailable or malformed; receiving held",
 			);
-		for (const event of page.events) this.observeProgress(event);
+		this.startupEvidence = [];
+		for (const event of page.events) {
+			this.observeProgress(event);
+			if (event.type !== "user.message" || event.agentId || !nonempty(event.id)) continue;
+			this.startupEvidence.push({
+				id: event.id,
+				messageId: event.data?.messageId,
+				contentHash: typeof event.data?.content === "string" ? hash(event.data.content) : undefined,
+			});
+		}
+	}
+	async verifyReplayTail(completion) {
+		const tail = await this.nativeRpc("eventLog.tail", () => this.native.rpc.eventLog.tail());
+		if (typeof tail?.cursor !== "string")
+			throw new NativeError("Native recovery history tail is malformed; receiving held");
+		const page = await this.nativeRpc("eventLog.read", () =>
+			this.native.rpc.eventLog.read({ direction: "backward", max: 128, includeEphemeral: false }),
+		);
+		throwIfStopped(this.receiverController.signal);
+		if (
+			!Array.isArray(page?.events) ||
+			page.events.length > 128 ||
+			typeof page.cursor !== "string" ||
+			typeof page.hasMore !== "boolean" ||
+			page.cursorStatus !== "ok"
+		)
+			throw new NativeError("Native recovery history endpoint is unavailable; receiving held");
+		for (const event of page.events) completion.observe(event, false, false);
+		if (completion.consumption) return false;
+		if (page.events.length === 0) return !completion.lastEventId && !page.hasMore;
+		const lastId = page.events.at(-1)?.id;
+		if (!nonempty(lastId)) return false;
+		if (lastId === completion.lastEventId) return true;
+		const anchor = page.events.findIndex((event) => event.id === completion.lastEventId);
+		if (anchor < 0) return false;
+		completion.lastEventId = lastId;
+		completion.cursor = tail.cursor;
+		completion.tailCursor = tail.cursor;
+		return false;
 	}
 	async probeReceiver(completion) {
 		const signal = this.receiverController.signal;
@@ -2040,12 +2069,17 @@ export class NativeBridge {
 		// A completed replay and a contiguous tail account for every event in this gap.
 		if (anchor < 0 || !completion.replayComplete) completion.discardUncertain = true;
 		const start = anchor < 0 ? 0 : anchor + 1;
+		const consumedBefore = Boolean(completion.consumption);
 		for (let index = start; index < page.events.length; index++) {
 			const event = page.events[index];
 			this.observeProgress(event);
 			// A recovered historical boundary is never authority to re-inject an
 			// accepted message whose consumption may have fallen in the gap.
 			completion.observe(event, false, false);
+		}
+		if (completion.recovery && !consumedBefore && completion.consumption) {
+			completion.notify?.();
+			return;
 		}
 		// A window that shows a consumed run's possible end is settled by asking,
 		// not by holding on the missing anchor: run state, not ancestry, decides.
@@ -2184,6 +2218,8 @@ export class NativeBridge {
 		const signal = this.receiverController.signal;
 		const label = "Native discard recovery";
 		try {
+			const initialEventId = completion.lastEventId;
+			const initialObservedSeq = this.observedSeq;
 			const pending = await this.readQueueSnapshot(label);
 			const prefix = queuePrefix(message);
 			const ownedQueued =
@@ -2234,6 +2270,39 @@ export class NativeBridge {
 			// Empty queue + idle is not proof of non-consumption if the forward
 			// cursor is silently stale. Check the independent authority before rearm.
 			if (!completion.consumption) await this.probeReceiver(completion);
+			if (completion.recovery && !completion.consumption) {
+				if (
+					!(await this.verifyReplayTail(completion)) ||
+					completion.lastEventId !== initialEventId
+				) {
+					report("waiting");
+					return false;
+				}
+				const after = await this.readQueueSnapshot(label);
+				if (
+					after.items.length > 0 ||
+					after.steeringMessages.length > 0 ||
+					after.inFlightSteeringCount > 0 ||
+					after.withdrawableTurnMessageId ||
+					(await this.readProcessing(label)) ||
+					!(await this.verifyReplayTail(completion))
+				) {
+					report("waiting");
+					return false;
+				}
+				const final = await this.readQueueSnapshot(label);
+				if (
+					final.items.length > 0 ||
+					final.steeringMessages.length > 0 ||
+					final.inFlightSteeringCount > 0 ||
+					final.withdrawableTurnMessageId ||
+					(await this.readProcessing(label)) ||
+					this.observedSeq !== initialObservedSeq
+				) {
+					report("waiting");
+					return false;
+				}
+			}
 			if (!completion.consumption && completion.discardUncertain) {
 				report("uncertain");
 				return this.waitOutUncertainDiscard(completion);
@@ -2291,6 +2360,8 @@ export class NativeBridge {
 				throw new NativeError(
 					"Native incremental history baseline anchor is malformed; receiving held",
 				);
+			if (this.completion?.recovery && page.events[0])
+				this.completion.observe(page.events[0], false);
 			if (nonempty(page.events[0]?.id)) completion.lastEventId = page.events[0].id;
 		}
 		return completion;
@@ -2372,7 +2443,23 @@ export class NativeBridge {
 				claim.job_id,
 				record.possibleRepeat === true,
 			);
+			const expectedHash = hash(this.completion.injectedText);
 			this.completion.bind(record.nativeId);
+			for (const evidence of this.startupEvidence ?? []) {
+				if (
+					!this.completion.consumption &&
+					(evidence.messageId === record.nativeId ||
+						(evidence.contentHash !== undefined && evidence.contentHash === expectedHash))
+				) {
+					const alreadyConsumed = Boolean(this.completion.consumption);
+					this.completion.observe(
+						{ type: "user.message", id: evidence.id, data: { messageId: record.nativeId } },
+						false,
+					);
+					if (!alreadyConsumed && this.completion.consumption)
+						this.completion.startupReplayPending = true;
+				}
+			}
 		}
 		while (await this.waitForObservation(this.completion, false, message)) {
 			throwIfStopped(signal);
@@ -2381,8 +2468,7 @@ export class NativeBridge {
 			const completion = await this.newCompletion(message, false, claim.job_id);
 			if (!(await this.canRetryDiscarded(this.completion, message))) continue;
 			if (this.completion.consumption) break;
-			let possibleRepeat =
-				record.possibleRepeat === true || this.completion.possibleRepeat === true;
+			const possibleRepeat = this.completion.recovery || record.possibleRepeat === true;
 			if (possibleRepeat) completion.markPossibleRepeat();
 			const rearmed = await this.journal.rearm(message, record.nativeId, { possibleRepeat });
 			this.emit("discard-recovery-check", {
@@ -2394,11 +2480,15 @@ export class NativeBridge {
 					"Native discard retry intent is already owned or ambiguous; receiving held without reinjection",
 				);
 			throwIfStopped(signal);
-			if (!possibleRepeat && this.completion.possibleRepeat && !this.completion.consumption) {
-				await this.journal.markPendingPossibleRepeat(message);
-				possibleRepeat = true;
-				completion.markPossibleRepeat();
-				throwIfStopped(signal);
+			if (this.completion.recovery) {
+				let retry = INITIAL_RETRY_MS;
+				while (
+					!this.completion.consumption &&
+					!(await this.canRetryDiscarded(this.completion, message))
+				) {
+					await this.completion.wait(this.delay(retry, signal), false, signal);
+					retry = Math.min(retry * 2, MAX_RETRY_MS);
+				}
 			}
 			if (this.completion.consumption) {
 				await this.journal.accept(message, record.nativeId, {

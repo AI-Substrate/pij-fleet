@@ -141,9 +141,6 @@ function fixture(overrides = {}) {
 			});
 			return true;
 		},
-		async markPendingPossibleRepeat(message) {
-			records.set(message.msg_id, { state: "pending", message, possibleRepeat: true });
-		},
 	};
 	// Copilot's run state. A test that delivers events from a run still in flight
 	// sets `processing` and ends the run with `endRun()`; by default the session is
@@ -374,6 +371,7 @@ for (const [label, events] of [
 		f.bridge.run();
 		for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
 		assert.equal(f.state.sends, 1);
+		assert.match(f.prompts[0], /possible repeat: check whether you already acted on this/i);
 		assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
 		assert.equal(f.reports.filter((event) => event.kind === "native-requeued").length, 1);
 		const diagnostic = f.reports.find(
@@ -554,12 +552,12 @@ for (const [label, event] of [
 		f.bridge.run();
 		for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
 		assert.equal(f.state.sends, 1);
-		assert.doesNotMatch(f.prompts[0], /possible repeat/i);
+		assert.match(f.prompts[0], /possible repeat/i);
 		assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
 	});
 }
 
-test("early exact-text consumption survives binding without retaining the event content", () => {
+test("ordinary pre-bind delivery does not use exact-text correlation", () => {
 	const completion = new NativeCompletion(claim.message, "0");
 	completion.observe({
 		type: "user.message",
@@ -571,8 +569,187 @@ test("early exact-text consumption survives binding without retaining the event 
 	});
 	assert.equal(JSON.stringify(completion.pending).includes(claim.message.body), false);
 	completion.bind("accepted-native");
-	assert.deepEqual(completion.consumption, { eventId: "early-consumption" });
+	assert.equal(completion.consumption, undefined);
 });
+
+test("ordinary live delivery does not use exact-text correlation", () => {
+	const completion = new NativeCompletion(claim.message, "0");
+	completion.bind("accepted-native");
+	completion.observe({
+		type: "user.message",
+		id: "other-consumption",
+		data: {
+			messageId: "different-native",
+			content: `[pij from ${JSON.stringify(claim.message.from)}; msg_id=${JSON.stringify(claim.message.msg_id)}]\n${claim.message.body}`,
+		},
+	});
+	assert.equal(completion.consumption, undefined);
+});
+
+for (const stale of [false, true]) {
+	test(`resume detects durable consumption with ${stale ? "stale" : "current"} forward reads`, async (t) => {
+		const f = resumedDiscardFixture([
+			{ type: "user.message", id: "proof", data: { messageId: "old-native" } },
+		]);
+		const read = f.native.rpc.eventLog.read;
+		f.native.rpc.eventLog.read = async (input) => {
+			if (!stale || input.direction === "backward" || f.state.sends) return read(input);
+			const events = input.cursor === undefined || input.cursor === "0" ? [f.history[0]] : [];
+			return { events, cursor: "1", hasMore: false, cursorStatus: "ok" };
+		};
+		t.after(() => f.bridge.stop());
+		f.bridge.run();
+		for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
+		assert.equal(f.state.sends, 0);
+		assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
+	});
+}
+
+test("resume checks a backward window even when the sampled tail is unchanged", async (t) => {
+	const f = resumedDiscardFixture([
+		{ type: "user.message", id: "proof", data: { messageId: "old-native" } },
+	]);
+	const read = f.native.rpc.eventLog.read;
+	let backwards = 0;
+	f.native.rpc.eventLog.read = async (input) => {
+		if (input.direction === "backward") {
+			backwards++;
+			if (backwards === 1)
+				return { events: [f.history[0]], cursor: "1", hasMore: false, cursorStatus: "ok" };
+			return read(input);
+		}
+		return {
+			events: input.cursor === undefined || input.cursor === "0" ? [f.history[0]] : [],
+			cursor: "1",
+			hasMore: false,
+			cursorStatus: "ok",
+		};
+	};
+	t.after(() => f.bridge.stop());
+	f.bridge.run();
+	for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
+	assert.ok(backwards >= 2);
+	assert.equal(f.state.sends, 0);
+	assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
+});
+
+test("resume does not resend when a stale forward endpoint is outside the backward window", async (t) => {
+	const f = resumedDiscardFixture(
+		Array.from({ length: 130 }, (_, i) => ({
+			type: "assistant.message",
+			id: `outside-window-${i}`,
+			data: {},
+		})),
+	);
+	const read = f.native.rpc.eventLog.read;
+	f.native.rpc.eventLog.read = async (input) => {
+		if (input.direction === "backward") return read(input);
+		return {
+			events: input.cursor === undefined || input.cursor === "0" ? [f.history[0]] : [],
+			cursor: "1",
+			hasMore: false,
+			cursorStatus: "ok",
+		};
+	};
+	t.after(() => f.bridge.stop());
+	f.bridge.run();
+	for (let i = 0; i < 50; i++) await flush();
+	assert.equal(f.state.sends, 0);
+	assert.equal(f.trace.includes("ack"), false);
+});
+
+for (const match of ["native ID", "exact text"]) {
+	test(`resume honors startup consumption by ${match} even if subsequent history lags`, async (t) => {
+		const content = `[pij from ${JSON.stringify(claim.message.from)}; msg_id=${JSON.stringify(claim.message.msg_id)}]\n${claim.message.body}`;
+		const f = resumedDiscardFixture([
+			{
+				type: "user.message",
+				id: "startup-proof",
+				data: {
+					messageId: match === "native ID" ? "old-native" : "different-native",
+					content,
+				},
+			},
+		]);
+		const read = f.native.rpc.eventLog.read;
+		let backwards = 0;
+		f.native.rpc.eventLog.read = async (input) => {
+			if (input.direction === "backward" && ++backwards === 1) return read(input);
+			return {
+				events: input.direction === "backward" || !input.cursor ? [f.history[0]] : [],
+				cursor: "1",
+				hasMore: false,
+				cursorStatus: "ok",
+			};
+		};
+		t.after(() => f.bridge.stop());
+		f.bridge.run();
+		for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
+		assert.equal(f.state.sends, 0);
+		assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
+	});
+}
+
+test("startup consumption does not attribute earlier replayed run ends after a live event", () => {
+	const completion = new NativeCompletion(claim.message, "0", true);
+	completion.bind("old-native");
+	completion.observe({ type: "user.message", id: "proof", data: { messageId: "old-native" } });
+	completion.startupReplayPending = true;
+	completion.observe({ type: "assistant.message", id: "live", data: {} }, true);
+	completion.observe({ type: "assistant.turn_end", id: "earlier-end", data: {} }, false);
+	assert.equal(completion.trigger, undefined);
+	completion.observe(
+		{ type: "user.message", id: "proof", data: { messageId: "old-native" } },
+		false,
+	);
+	completion.observe({ type: "assistant.turn_end", id: "later-end", data: {} }, false);
+	assert.equal(completion.trigger?.eventId, "later-end");
+});
+
+test("resume reconciles durable consumption arriving during journal rearm without a callback", async (t) => {
+	const f = resumedDiscardFixture();
+	const rearm = f.journal.rearm;
+	f.journal.rearm = async (...args) => {
+		const result = await rearm(...args);
+		f.history.push({ type: "user.message", id: "rearm-proof", data: { messageId: "old-native" } });
+		return result;
+	};
+	t.after(() => f.bridge.stop());
+	f.bridge.run();
+	for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
+	assert.equal(f.state.sends, 0);
+	assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
+});
+
+for (const movement of ["processing", "queue"]) {
+	test(`resume rechecks ${movement} when history changes in the final check`, async (t) => {
+		const f = resumedDiscardFixture();
+		const tail = f.native.rpc.eventLog.tail;
+		let calls = 0;
+		let changed = false;
+		f.native.rpc.eventLog.tail = async () => {
+			if (++calls === 4) {
+				changed = true;
+				f.history.push({ type: "assistant.turn_start", id: "new-turn", data: {} });
+				if (movement === "processing") f.state.processing = true;
+				else f.state.items = [{ id: "old-native", displayText: "restored" }];
+			}
+			return tail();
+		};
+		t.after(() => f.bridge.stop());
+		f.bridge.run();
+		for (let i = 0; i < 50 && !changed; i++) await flush();
+		for (let i = 0; i < 10; i++) await flush();
+		assert.equal(changed, true);
+		assert.equal(f.state.sends, 0);
+		assert.equal(f.trace.includes("ack"), false);
+		f.state.processing = false;
+		f.state.items = [];
+		for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
+		assert.equal(f.state.sends, 1);
+		assert.match(f.prompts[0], /possible repeat/i);
+	});
+}
 
 for (const blocked of ["processing", "queued", "inflight"]) {
 	test(`resumed recovery waits for ${blocked} without a fresh turn boundary`, async (t) => {
@@ -594,6 +771,59 @@ for (const blocked of ["processing", "queued", "inflight"]) {
 		assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
 	});
 }
+
+for (const movement of ["processing", "queue"]) {
+	test(`resume rechecks ${movement} after the last history endpoint check`, async (t) => {
+		const f = resumedDiscardFixture();
+		const verify = f.bridge.verifyReplayTail.bind(f.bridge);
+		let checks = 0;
+		let changed = false;
+		f.bridge.verifyReplayTail = async (...args) => {
+			const result = await verify(...args);
+			if (++checks === 6) {
+				changed = true;
+				if (movement === "processing") f.state.processing = true;
+				else f.state.items = [{ id: "restored", displayText: "pending prompt" }];
+			}
+			return result;
+		};
+		t.after(() => f.bridge.stop());
+		f.bridge.run();
+		for (let i = 0; i < 50 && !changed; i++) await flush();
+		for (let i = 0; i < 10; i++) await flush();
+		assert.equal(changed, true);
+		assert.equal(f.state.sends, 0);
+		assert.equal(f.trace.includes("ack"), false);
+		f.state.processing = false;
+		f.state.items = [];
+		for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
+		assert.equal(f.state.sends, 1);
+		assert.match(f.prompts[0], /possible repeat/i);
+	});
+}
+
+test("resume restarts the final check when a live event arrives without a history callback", async (t) => {
+	const f = resumedDiscardFixture();
+	const verify = f.bridge.verifyReplayTail.bind(f.bridge);
+	let checks = 0;
+	let changed = false;
+	f.bridge.verifyReplayTail = async (...args) => {
+		const result = await verify(...args);
+		if (++checks === 6) {
+			changed = true;
+			f.event({ type: "session.model_change", id: "late-live-event", data: {} });
+		}
+		return result;
+	};
+	t.after(() => f.bridge.stop());
+	f.bridge.run();
+	for (let i = 0; i < 50 && !changed; i++) await flush();
+	assert.equal(changed, true);
+	assert.equal(f.state.sends, 0);
+	for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
+	assert.equal(f.state.sends, 1);
+	assert.match(f.prompts[0], /possible repeat/i);
+});
 
 test("second resume after a recovered message is accepted but not consumed retries once", async (t) => {
 	const first = resumedDiscardFixture();
@@ -630,7 +860,7 @@ test("second resume recognizes the exact marked possible-repeat text", async (t)
 			id: "marked-consumption",
 			data: {
 				messageId: "different-native",
-				content: `[pij from ${JSON.stringify(claim.message.from)}; msg_id=${JSON.stringify(claim.message.msg_id)}]\n[possible repeat: this message may already have been delivered]\n${claim.message.body}`,
+				content: `[pij from ${JSON.stringify(claim.message.from)}; msg_id=${JSON.stringify(claim.message.msg_id)}]\n[possible repeat: check whether you already acted on this]\n${claim.message.body}`,
 			},
 		},
 	]);
@@ -6243,7 +6473,8 @@ test("incremental history: accepted recovery spans pages without skipping consum
 	);
 	const run = f.bridge.run();
 	await f.accepted.promise;
-	await flush();
+	for (let i = 0; i < 10 && !f.reports.some(({ kind }) => kind === "native-completed"); i++)
+		await flush();
 	assert.equal(f.trace.includes("send"), false);
 	assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
 	assert.equal(f.trace.filter((entry) => entry === "claim").length, 2);
