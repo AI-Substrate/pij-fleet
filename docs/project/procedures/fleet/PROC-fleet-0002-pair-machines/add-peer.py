@@ -51,9 +51,11 @@ def add_peer():
     if alias in aliases or len(set(aliases)) != len(aliases):
         sys.exit("Duplicate peer alias; nothing written")
     listen = f"{local}:7461"
-    if config.get("listen", listen) != listen or config.get(
-        "insecure_listen", network == "lan"
-    ) != (network == "lan"):
+    wildcard = config.get("listen") == "0.0.0.0:7461" and config.get("insecure_listen") is True
+    if not wildcard and (
+        config.get("listen", listen) != listen
+        or config.get("insecure_listen", network == "lan") != (network == "lan")
+    ):
         sys.exit(
             "Existing listener conflicts with the selected network; do not break other pairings"
         )

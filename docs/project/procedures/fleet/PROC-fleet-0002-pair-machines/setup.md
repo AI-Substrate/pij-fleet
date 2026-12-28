@@ -2,7 +2,7 @@
 
 Use the default state directory, verified SSH and Python 3.11+ on both
 machines. Either or both may already have peers. Use their existing machine
-aliases and listener addresses. Substitute the angle-bracket placeholders,
+aliases and the actual addresses each peer can reach. Substitute the angle-bracket placeholders,
 including the brackets. Coordinate a single writer and a restart window.
 
 Choose one network for the pair:
@@ -16,8 +16,11 @@ Choose one network for the pair:
   Set `network=lan` below. The helper sets top-level `insecure_listen = true`
   alongside `listen` on each host, never inside a `[[peer]]` table.
 
-There is only one remote listener per daemon. Do not switch a working
-listener to another network for one new peer. See `docs/how/pij-federation.md`.
+An existing `listen = "0.0.0.0:7461"` with `insecure_listen = true` already
+covers either network. The helper preserves both settings. Supply the host's
+actual Tailscale or LAN address, never `0.0.0.0`, for its peer URL and
+firewall rule. A different specific listener conflicts: do not switch it
+and break existing peers. See `docs/how/pij-federation.md`.
 
 ## Fresh Linux host
 
