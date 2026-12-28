@@ -48,6 +48,7 @@ jobs:
       - run: node_modules/.bin/tsx harness/scripts/lockfile-allowlist.ts
       - run: npm run typecheck
       - run: npm run lint
+      - run: just mass-loss-test
       # Project docs sensor. ddocs is not published to an allowed registry yet,
       # so the runner has no ddocs: the step reports UNAVAILABLE as a warning
       # annotation on every run instead of passing silently. When ddocs is on
