@@ -79,7 +79,7 @@ test("broad-kill shell guard refuses broad and pattern-fed kills while allowing 
 		{ command: "kill -- 123 456", blocked: false },
 		{ command: "pgrep -f old-worker", blocked: false },
 		{ command: 'echo "pkill -f old-worker"', blocked: false },
-		{ command: 'grep -n pkill README.md', blocked: false },
+		{ command: "grep -n pkill README.md", blocked: false },
 		{ command: "cat <<'EOF'\npkill -f old-worker\nEOF", blocked: false },
 		{ command: 'git commit -m "mention pkill in test"', blocked: false },
 	];

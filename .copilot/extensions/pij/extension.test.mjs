@@ -967,8 +967,7 @@ if (process.env.PIJ_NATIVE_EXTENSION_TEST === "1") {
 			);
 			return f.waitFor(
 				"pretool-result",
-				(event) =>
-					f.events.filter((e) => e.kind === "pretool-result").indexOf(event) === seen,
+				(event) => f.events.filter((e) => e.kind === "pretool-result").indexOf(event) === seen,
 			);
 		};
 
@@ -982,7 +981,10 @@ if (process.env.PIJ_NATIVE_EXTENSION_TEST === "1") {
 			(await answer("bash", 'echo "pkill -f old-worker"')).result.permissionDecision,
 			"allow",
 		);
-		assert.equal((await answer("read_file", "pkill -f old-worker")).result.permissionDecision, "allow");
+		assert.equal(
+			(await answer("read_file", "pkill -f old-worker")).result.permissionDecision,
+			"allow",
+		);
 	});
 
 	test("typed prompt claims held FYIs once and passes the daemon block through byte for byte", async (t) => {

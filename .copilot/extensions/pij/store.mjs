@@ -65,7 +65,7 @@ const SHELL_TOOL_NAMES = new Set([
 function stripHeredocBodies(command) {
 	const lines = String(command).split(/\r?\n/);
 	const kept = [];
-	let active = undefined;
+	let active;
 	for (const line of lines) {
 		if (active) {
 			if (line.trim() === active) active = undefined;
@@ -82,7 +82,7 @@ function shellSegments(command) {
 	const text = stripHeredocBodies(command);
 	const segments = [];
 	let segment = "";
-	let quote = undefined;
+	let quote;
 	let escaped = false;
 	for (let i = 0; i < text.length; i++) {
 		const char = text[i];
@@ -171,19 +171,18 @@ export function broadKillRefusal(toolName, toolArgs) {
 			};
 		if (executable === "kill") {
 			const args = words.slice(1);
-			if (args.includes("-1") || args.includes("--1") || /^\-(?:[0-9]+|[A-Z]+)$/.test(args[0] ?? ""))
+			if (args.includes("-1") || args.includes("--1") || /^-(?:[0-9]+|[A-Z]+)$/.test(args[0] ?? ""))
 				return {
 					blocked: true,
-					reason: "Signal-based kill is blocked in shared Pij seats. List with pgrep, then stop only an exact PID you started: kill <pid>.",
+					reason:
+						"Signal-based kill is blocked in shared Pij seats. List with pgrep, then stop only an exact PID you started: kill <pid>.",
 				};
 			const explicitArgs = args.filter((arg) => arg !== "--");
-			if (
-				explicitArgs.length > 0 &&
-				!explicitArgs.every((arg) => /^\d+$/.test(arg))
-			)
+			if (explicitArgs.length > 0 && !explicitArgs.every((arg) => /^\d+$/.test(arg)))
 				return {
 					blocked: true,
-					reason: "Pattern-fed or non-explicit kill is blocked in shared Pij seats. List with pgrep, then stop only an exact PID you started: kill <pid>.",
+					reason:
+						"Pattern-fed or non-explicit kill is blocked in shared Pij seats. List with pgrep, then stop only an exact PID you started: kill <pid>.",
 				};
 		}
 		if (executable === "xargs" && words.slice(1).some((word) => word === "kill")) {
@@ -191,7 +190,8 @@ export function broadKillRefusal(toolName, toolArgs) {
 			if (/\b(?:pgrep|ps)\b/.test(prior) && (prior.includes("pgrep") || /\bgrep\b/.test(prior)))
 				return {
 					blocked: true,
-					reason: "A pattern search feeding kill is blocked. List with pgrep, then stop only an exact PID you started: kill <pid>.",
+					reason:
+						"A pattern search feeding kill is blocked. List with pgrep, then stop only an exact PID you started: kill <pid>.",
 				};
 		}
 	}

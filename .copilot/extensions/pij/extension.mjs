@@ -6,8 +6,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { joinSession } from "@microsoft/copilot-sdk/extension";
 import {
-	chooseRegistration,
 	broadKillRefusal,
+	chooseRegistration,
 	createNativeReporter,
 	DaemonClient,
 	extensionBuildIdentity,
