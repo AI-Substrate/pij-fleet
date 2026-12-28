@@ -141,6 +141,14 @@ function fixture(overrides = {}) {
 			});
 			return true;
 		},
+		async rollbackRearm(message, nativeId, { possibleRepeat = false } = {}) {
+			records.set(message.msg_id, {
+				state: "accepted",
+				message,
+				nativeId,
+				...(possibleRepeat ? { possibleRepeat } : {}),
+			});
+		},
 	};
 	// Copilot's run state. A test that delivers events from a run still in flight
 	// sets `processing` and ends the run with `endRun()`; by default the session is
@@ -706,7 +714,7 @@ test("startup consumption does not attribute earlier replayed run ends after a l
 	assert.equal(completion.trigger?.eventId, "later-end");
 });
 
-test("resume reconciles durable consumption arriving during journal rearm without a callback", async (t) => {
+test("resume marks a repeat if durable consumption arrives during journal rearm", async (t) => {
 	const f = resumedDiscardFixture();
 	const rearm = f.journal.rearm;
 	f.journal.rearm = async (...args) => {
@@ -717,9 +725,74 @@ test("resume reconciles durable consumption arriving during journal rearm withou
 	t.after(() => f.bridge.stop());
 	f.bridge.run();
 	for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
-	assert.equal(f.state.sends, 0);
+	assert.equal(f.state.sends, 1);
+	assert.match(f.prompts[0], /possible repeat/i);
 	assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
 });
+
+for (const movement of ["processing", "unrelated durable events"]) {
+	test(`resume submits immediately after reservation despite ${movement}`, async (t) => {
+		const f = resumedDiscardFixture();
+		t.after(() => f.bridge.stop());
+		const rearm = f.journal.rearm;
+		let reserved = false;
+		let eventCount = 0;
+		f.journal.rearm = async (...args) => {
+			const owned = await rearm(...args);
+			reserved = owned;
+			if (owned && movement === "processing") f.state.processing = true;
+			return owned;
+		};
+		const pending = f.native.rpc.queue.pendingItems;
+		f.native.rpc.queue.pendingItems = async () => {
+			if (reserved && movement === "unrelated durable events")
+				f.history.push({ id: `evt-${++eventCount}`, type: "session.model_change", data: {} });
+			return pending();
+		};
+		f.bridge.run();
+		for (let i = 0; i < 100 && !f.trace.includes("ack"); i++) await flush();
+		assert.equal(reserved, true);
+		assert.equal(f.state.sends, 1);
+		assert.match(f.prompts[0], /possible repeat: check whether you already acted on this/i);
+		assert.equal(f.records.get(claim.message.msg_id).state, "accepted");
+		assert.equal(f.trace.filter((entry) => entry === "ack").length, 1);
+	});
+}
+
+for (const failure of ["rejected", "missing native ID"]) {
+	test(`${failure} recovery submission restores a retryable acceptance`, async (t) => {
+		const f = resumedDiscardFixture();
+		f.native.send = async () => {
+			f.state.sends++;
+			if (failure === "rejected") throw new Error("submission refused");
+			return undefined;
+		};
+		t.after(() => f.bridge.stop());
+		f.bridge.run();
+		for (
+			let i = 0;
+			i < 50 && !f.reports.some((event) => event.kind === "native-requeue-failed");
+			i++
+		)
+			await flush();
+		assert.equal(f.state.sends, 1);
+		assert.equal(f.trace.includes("ack"), false);
+		const restored = f.records.get(claim.message.msg_id);
+		assert.equal(restored.state, "accepted");
+		assert.equal(restored.nativeId, "old-native");
+		assert.ok(f.reports.some((event) => event.kind === "native-requeue-failed"));
+		f.bridge.stop();
+
+		const resumed = resumedDiscardFixture();
+		resumed.records.set(claim.message.msg_id, restored);
+		t.after(() => resumed.bridge.stop());
+		resumed.bridge.run();
+		for (let i = 0; i < 50 && !resumed.trace.includes("ack"); i++) await flush();
+		assert.equal(resumed.state.sends, 1);
+		assert.match(resumed.prompts[0], /possible repeat/i);
+		assert.equal(resumed.trace.filter((entry) => entry === "ack").length, 1);
+	});
+}
 
 for (const movement of ["processing", "queue"]) {
 	test(`resume rechecks ${movement} when history changes in the final check`, async (t) => {
@@ -780,7 +853,7 @@ for (const movement of ["processing", "queue"]) {
 		let changed = false;
 		f.bridge.verifyReplayTail = async (...args) => {
 			const result = await verify(...args);
-			if (++checks === 6) {
+			if (++checks === 4) {
 				changed = true;
 				if (movement === "processing") f.state.processing = true;
 				else f.state.items = [{ id: "restored", displayText: "pending prompt" }];
@@ -807,19 +880,30 @@ test("resume restarts the final check when a live event arrives without a histor
 	const verify = f.bridge.verifyReplayTail.bind(f.bridge);
 	let checks = 0;
 	let changed = false;
+	let retried = false;
+	const release = deferred();
 	f.bridge.verifyReplayTail = async (...args) => {
 		const result = await verify(...args);
-		if (++checks === 6) {
+		if (++checks === 4) {
 			changed = true;
 			f.event({ type: "session.model_change", id: "late-live-event", data: {} });
 		}
+		if (checks === 5) {
+			retried = true;
+			await release.promise;
+		}
 		return result;
 	};
-	t.after(() => f.bridge.stop());
+	t.after(() => {
+		release.resolve();
+		f.bridge.stop();
+	});
 	f.bridge.run();
-	for (let i = 0; i < 50 && !changed; i++) await flush();
+	for (let i = 0; i < 50 && !retried; i++) await flush();
 	assert.equal(changed, true);
+	assert.equal(retried, true);
 	assert.equal(f.state.sends, 0);
+	release.resolve();
 	for (let i = 0; i < 50 && !f.trace.includes("ack"); i++) await flush();
 	assert.equal(f.state.sends, 1);
 	assert.match(f.prompts[0], /possible repeat/i);
@@ -1383,6 +1467,24 @@ test("native discard recovery: possible-repeat marker persists through journal r
 	await journal.accept(claim.message, "recovered-native", { possibleRepeat: true });
 	assert.equal(
 		(await new FileJournal(home, registration).load(claim.message)).possibleRepeat,
+		true,
+	);
+});
+
+test("native discard recovery: failed submission releases retry intent for a later attempt", async (t) => {
+	const home = await mkdtemp(join(tmpdir(), "pij-native-retry-failure-"));
+	t.after(() => rm(home, { recursive: true, force: true }));
+	const journal = new FileJournal(home, registration);
+	await journal.begin(claim.message);
+	await journal.accept(claim.message, "discarded-native");
+	assert.equal(
+		await journal.rearm(claim.message, "discarded-native", { possibleRepeat: true }),
+		true,
+	);
+	await journal.rollbackRearm(claim.message, "discarded-native");
+	assert.equal((await journal.load(claim.message)).state, "accepted");
+	assert.equal(
+		await journal.rearm(claim.message, "discarded-native", { possibleRepeat: true }),
 		true,
 	);
 });

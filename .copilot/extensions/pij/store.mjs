@@ -1027,6 +1027,14 @@ export class FileJournal {
 			...(possibleRepeat ? { possibleRepeat } : {}),
 		});
 	}
+	async rollbackRearm(message, nativeId, { possibleRepeat = false } = {}) {
+		const record = await this.load(message);
+		if (record?.state !== "pending" || !sameMessage(record.message, message))
+			throw new NativeError("Native retry intent changed; receiving held without reinjection");
+		await this.accept(message, nativeId, { possibleRepeat });
+		await unlink(`${this.path(message)}.${hash(nativeId)}.retry`);
+		await syncDirectory(this.directoryFor(message));
+	}
 	async #replace(record) {
 		const target = this.path(record.message);
 		const temporary = `${target}.${randomUUID()}.tmp`;
@@ -2366,17 +2374,23 @@ export class NativeBridge {
 		}
 		return completion;
 	}
-	async enqueue(message, completion) {
+	async enqueue(message, completion, onSendFailure) {
 		const signal = this.receiverController.signal;
 		throwIfStopped(signal);
 		const prompt = completion.injectedText;
 		this.completion = completion;
-		const nativeId = await this.nativeRpc("native.send", () =>
-			this.native.send({ prompt, mode: "immediate" }),
-		);
-		throwIfStopped(signal);
-		if (!nonempty(nativeId))
-			throw new NativeError("Native send returned no message ID; acceptance ambiguous");
+		let nativeId;
+		try {
+			nativeId = await this.nativeRpc("native.send", () =>
+				this.native.send({ prompt, mode: "immediate" }),
+			);
+			throwIfStopped(signal);
+			if (!nonempty(nativeId))
+				throw new NativeError("Native send returned no message ID; acceptance ambiguous");
+		} catch (error) {
+			if (onSendFailure) await onSendFailure();
+			throw error;
+		}
 		completion.bind(nativeId);
 		await this.journal.accept(message, nativeId, {
 			possibleRepeat: completion.markedPossibleRepeat,
@@ -2480,16 +2494,6 @@ export class NativeBridge {
 					"Native discard retry intent is already owned or ambiguous; receiving held without reinjection",
 				);
 			throwIfStopped(signal);
-			if (this.completion.recovery) {
-				let retry = INITIAL_RETRY_MS;
-				while (
-					!this.completion.consumption &&
-					!(await this.canRetryDiscarded(this.completion, message))
-				) {
-					await this.completion.wait(this.delay(retry, signal), false, signal);
-					retry = Math.min(retry * 2, MAX_RETRY_MS);
-				}
-			}
 			if (this.completion.consumption) {
 				await this.journal.accept(message, record.nativeId, {
 					possibleRepeat: record.possibleRepeat === true,
@@ -2497,7 +2501,25 @@ export class NativeBridge {
 				break;
 			}
 			const discarded = this.completion;
-			record = await this.enqueue(message, completion);
+			let rolledBack = false;
+			try {
+				record = await this.enqueue(message, completion, async () => {
+					await this.journal.rollbackRearm(message, record.nativeId, {
+						possibleRepeat: record.possibleRepeat === true,
+					});
+					this.completion = discarded;
+					rolledBack = true;
+					this.emit("native-requeue-failed", { jobId: claim.job_id });
+				});
+			} catch (error) {
+				if (rolledBack && !signal.aborted)
+					throw new NativeError(
+						"Native recovery submission failed before acceptance; retrying",
+						true,
+						"native recovery submission failed; retrying",
+					);
+				throw error;
+			}
 			this.emit("native-requeued", {
 				msgId: message.msg_id,
 				nativeMessageId: record.nativeId,
