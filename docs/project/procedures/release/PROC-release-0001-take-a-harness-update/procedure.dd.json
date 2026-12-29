@@ -7,20 +7,20 @@
 			"name": "meta",
 			"value": {
 				"id": "PROC-release-0001",
-				"title": "Take a Copilot or OMP update",
+				"title": "Take a Copilot, Codex or OMP update",
 				"area": "release",
 				"kind": "mixed",
 				"owner": "prime",
 				"status": "current",
-				"updated": "2026-11-26",
-				"summary": "Take a Copilot CLI or OMP update the governed way: update and run the contract check, decide when seats exit and resume onto it, audit with `just doctor`."
+				"updated": "2026-12-19",
+				"summary": "Update and run the contract check, decide when seats exit and resume onto the new version, audit with `just doctor`. For Codex, install the desired version first: the procedure tests it without replacing it."
 			}
 		},
 		{
 			"name": "who_when",
 			"value": {
 				"who": "The prime, or a seat the operator asks.",
-				"when": "When a new Copilot CLI or OMP version is out, or `just doctor` warns `copilot-sdk`. Run it with `--key <harness>-<version>`."
+				"when": "When a new Copilot CLI, Codex or OMP version is out, or `just doctor` warns `copilot-sdk`. Run it with `--key <harness>-<version>`."
 			}
 		},
 		{
@@ -28,7 +28,7 @@
 			"value": [
 				{
 					"name": "harness",
-					"description": "copilot or omp",
+					"description": "copilot, codex or omp",
 					"required": "yes"
 				}
 			]
@@ -44,7 +44,7 @@
 					"id": "s0001",
 					"title": "Update and check the harness",
 					"kind": "run",
-					"done_when": "The update ran and its contract check passed (Copilot: update-copilot says the fleet may reload; OMP: omp-doctor passes).",
+					"done_when": "The update ran and its contract check passed (Copilot: update-copilot says the fleet may reload; OMP: omp-doctor passes; Codex: just codex-socket-contract proves experimental --remote, --listen and turn/start on a private daemon).",
 					"run": "update",
 					"inputs": ["harness"]
 				},

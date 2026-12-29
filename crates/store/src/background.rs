@@ -50,7 +50,7 @@ pub struct EventBatch {
 /// SQLite persistence for background jobs; the daemon owns authorization and IO.
 #[derive(Clone)]
 pub struct SqliteBackground {
-    pool: StorePool,
+    pub(crate) pool: StorePool,
 }
 
 impl SqliteBackground {

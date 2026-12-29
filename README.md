@@ -55,10 +55,16 @@ store under `~/.pij-rs`.
 git clone https://github.com/AI-Substrate/pij-fleet.git
 cd pij-fleet
 just install        # npm deps, build + link pij-rs, OMP + extension links, skill, CLI
-just bounce-rs      # build and (re)start the daemon
-just rs-autostart   # optional, macOS: start the daemon at login
+just rs-autostart   # start now and at login (macOS launchd or Linux systemd)
+just bounce-rs      # later: rebuild and restart the daemon
 just doctor         # read-only health check
 ```
+
+On Linux install `lsof` and use a session with a systemd user manager. For
+boot without login, follow the `loginctl enable-linger` hint. `just bounce-rs`
+restarts the managed daemon with the unit's environment; rerun `just rs-autostart`
+to refresh it first. `just rs-autostart-off` stops and removes the service.
+Without systemd use `just bounce-rs` instead of `just rs-autostart`.
 
 `just install` is idempotent; re-run it whenever things drift. If
 `registry.npmjs.org` is unreachable from your network, export

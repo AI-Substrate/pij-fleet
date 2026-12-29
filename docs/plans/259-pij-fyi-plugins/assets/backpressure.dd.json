@@ -1,0 +1,11 @@
+{
+  "dd":{"schema":"builder/backpressure"},
+  "sections":[
+    {"name":"meta","value":{"title":"pij-fyi-plugins proof","plan":"../plan.dd.json#meta","certainty":"Partial"}},
+    {"name":"rows","value":[
+      {"id":"bp-0001","criterion":"AC1","phase":"ph-0001","mode":"EXTEND","tier":"computational","proof":"fyi_http private daemon: restart between turns, approval, A delivered/B pending/C replaces B, time and handover. Plugin unit tests: config, timeout, nested trees.","state":"unchecked","probe":"just rust-check"},
+      {"id":"bp-0002","criterion":"AC2","phase":"ph-0001","mode":"EXTEND","tier":"computational","proof":"0 launches/s idle, no timer or poll. Per completed turn: indexed prime lookup; per matching project two config reads and one upsert per enabled plugin, plus PRAGMA user_version per store operation. Per due run a status recheck, at most one counted git.fyi-repo-health and an in-process walk, or one script.fyi-plugin. No per-pane launches. Baseline 01:07:46–01:08:11 UTC: ping 5628 to 5629 (sh.background-job +1), spawn-rate 128.2/s machine-wide. During tests 01:15:08–01:15:28 UTC: ping 5633 to 5634 (sh.background-job +1), 722/s machine-wide. Neither sample deployed this change: no shared restart. Measure again after deployment.","state":"unchecked","probe":"just spawn-rate --seconds 20"}
+    ]},
+    {"name":"sensors","value":[{"id":"sn-0001","name":"done gate","command":"harness checks","dimension":"correctness"}]}
+  ]
+}

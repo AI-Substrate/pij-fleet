@@ -5,6 +5,11 @@ be faster than the last.
 
 | Date | Work | Start | End | Output |
 |------|------|-------|-----|--------|
+| 2026-12-28 | Linux daemon autostart | 18:40 | 18:47 | User service, supervised bounce, install PATH hint, two-platform fixture and pairing procedure. |
+| 2026-12-28 | pij-fyi-plugins scheduled facts | 11:07 | 11:16 | Project schedules, snapshots, approval and claim history; private HTTP restart and A/B/C test. |
+| 2026-12-22 | Shared-build lock wait | 14:13 | 14:16 | Isolated the Bash 3.2 owner probe; three contention cases and the new release copy-out regression went from red to green. |
+| 2026-12-22 | Claude 5.6 | 09:18 | 09:21 | Opus and Sonnet discovery, wake estimates and fleet rates with parity coverage. |
+| 2026-12-19 | Codex socket delivery | 10:34 | 10:59 | Private app-server launch, durable socket receipt and fallback, release canary; live validation in progress. |
 | 2026-10-13 | Plan 169 HydraFusion support (pij-gleaming-sheep) | 09:47 | 10:50 | spawn tier/effort fix, R3 live canary (single x4, cascade x2, critique unobserved), cascade inbox-stall fix + fusion activity |
 | 2026-10-27 | Plan 180 spawn storm (pij-interesting-capybara, prime pij-broad-rykard) | 23:39 | 02:20 (+1 d) | tmux control mode, one-process Copilot status line, per-site launch counter in ping, /bin/ps + /bin/date; 4 windows; machine 740.6 -> 16.5 new processes/s, Defender 156.6% -> 8.6% |
 | 2026-10-29 | Plan 185 daemon CPU and memory (pij-daemon-burn, prime pij-far-jackal) | 08:30 | 17:00 (+1 d, incl. a disk-full stall) | read-only profiles, D1-D6, F1-F6, tap trim + ledgered orphan sweep, private-daemon replay; CPU 62% -> 1.4% of a core, RSS 5.6 GB climbing -> 15 MB flat, spine growth 10/s -> 0 |

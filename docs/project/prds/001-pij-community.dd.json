@@ -431,6 +431,26 @@
 					"note": "Plan 210 phase 2 (the coverage sensor).",
 					"source": "ruling C29",
 					"delivered_by": "#160"
+				},
+				{
+					"id": "req-32",
+					"title": "pij-fyi-plugins: facts for the next prime turn",
+					"statement": "A project gives its designated prime periodic facts without waking it. The built-in repo-health report counts linked checkouts and sizes separately from main every 20 turns or 30 active minutes, whichever comes first. Machine settings and per-key repo overrides set cadence and custom scripts require local approval of the command and script. Plugins compare against the last message claimed by this prime, not the last run.",
+					"actor": "prime",
+					"priority": "must",
+					"state": "shipped",
+					"done_when": "A restart preserves cadence, idle time alone runs nothing, an unread result is replaced without contributing to a warm flush and changed code cannot run without fresh approval.",
+					"note": "Plan 259, fyi_http::fyi_plugins_follow_real_turns_across_restart_and_compare_to_delivery_not_runs."
+				},
+				{
+					"id": "req-33",
+					"title": "pij-fyi-plugins: bounded events",
+					"statement": "A local hook can fire a named plugin. An approved watch can emit through pij bg; its single instance survives daemon and prime changes and stops on disable or loss of approval. Events merge with the current snapshot in a single unread FYI, never waking the prime.",
+					"actor": "prime",
+					"priority": "must",
+					"state": "shipped",
+					"done_when": "Thousands of events leave one unread digest with count, recent examples, bounded details and explicit drops; the next claim resets the count.",
+					"note": "Plan 260, CLI watch restart and daemon burst tests."
 				}
 			]
 		},

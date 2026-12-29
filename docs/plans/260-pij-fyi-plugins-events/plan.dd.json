@@ -1,0 +1,15 @@
+{
+  "dd":{"schema":"builder/plan"},
+  "sections":[
+    {"name":"meta","value":{"title":"pij-fyi-plugins: event sources","slug":"pij-fyi-plugins-events","ordinal":260,"status":"in-progress","summary":"One unread project digest for named events and bg watches.","backpressure":"assets/backpressure.dd.json#rows"}},
+    {"name":"summary","value":"Use bg emission, restart recovery and batch cutting. Atomically settle batches with their project FYI."},
+    {"name":"goals","value":["Keep recent facts bounded while the prime is idle."]},
+    {"name":"non_goals","value":["No timer for scheduled reports, new delivery channel or automatic script approval."]},
+    {"name":"acceptance_criteria","value":[
+      {"id":"ac-0001","claim":"A watch survives restart and prime handover once. Named fires and thousands of events merge into one bounded held fact.","state":"unchecked","pressure":"assets/backpressure.dd.json#rows/bp-0001"},
+      {"id":"ac-0002","claim":"No new timer and no processes by default.","state":"unchecked","pressure":"assets/backpressure.dd.json#rows/bp-0002"}
+    ]},
+    {"name":"phases","value":[{"id":"ph-0001","title":"Project event sources","brief":"Watch identity, approvals, claim-aware merging, CLI and proof.","state":"unchecked"}]},
+    {"name":"tasks","value":[]},{"name":"done_when","value":{}}
+  ]
+}

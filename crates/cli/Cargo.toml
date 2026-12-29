@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 clap = { workspace = true }
 # `user`: geteuid, so peers.toml must belong to the daemon's own user (plan 164).
-nix = { workspace = true, features = ["user"] }
+nix = { workspace = true, features = ["signal", "user"] }
 # `pij-rs cache-proxy` (plan 228): the sidecar ships in the same artifact.
 pij-cache-proxy = { workspace = true }
 pij-core = { workspace = true }
@@ -27,7 +27,7 @@ serde_json = { workspace = true }
 # `local-offset` (libc localtime_r, ADR 0001) renders `pij directory` times in
 # local time with their zone (plan 203, F22).
 time = { workspace = true, features = ["parsing", "local-offset"] }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["process"] }
 uuid = { workspace = true }
 
 [dev-dependencies]

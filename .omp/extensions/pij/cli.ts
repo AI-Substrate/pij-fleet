@@ -60,7 +60,7 @@ const LIST_USAGE = `pij list [--here] [--harness <h>] [--folder <path>] [--paren
 const INBOX_USAGE = `pij inbox register [--json]
   Register a verified external Claude/Copilot/Codex host through rs; existing panes are read back.
   pij inbox [check] [--wait [ms]] [--json]
-  Human or paneless pull seats only for --wait; omit ms to wait for mail, or set a finite timeout.
+  --wait is for paneless pull or a human seat in its own pane; omit ms to wait for mail, or set a finite timeout.
   JSON is the complete v2 envelope; received claims are acknowledged only after output.`;
 
 const BG_USAGE = `pij bg create --title <text> --command <shell> [--cwd <dir>] [--timeout <dur>] [--json]

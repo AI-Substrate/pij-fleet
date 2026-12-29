@@ -158,7 +158,9 @@ internal = [
 # `toml` parses the pairing file, <state-dir>/peers.toml (plan 164); sha2 also
 # fingerprints its keys and getrandom mints them. `nix` (fs) is `pij send-file`'s
 # statvfs for the disk floor and O_NOFOLLOW on each file it creates.
-external = ["async-trait", "axum", "getrandom", "globset", "hostname", "hyper-util", "nix", "reqwest", "serde", "serde_json", "sha2", "sqlx@dev", "time", "tokio", "tokio-stream", "toml"]
+# Codex app-server: tokio-tungstenite handles WebSocket upgrade and framing
+# over an existing UnixStream; futures-util provides its sink and stream methods.
+external = ["async-trait", "axum", "futures-util", "getrandom", "globset", "hostname", "hyper-util", "nix", "reqwest", "serde", "serde_json", "sha2", "sqlx@dev", "time", "tokio", "tokio-stream", "tokio-tungstenite", "toml"]
 why = "Composition root #1: wires Arc<dyn Port> from config, serves HTTP, runs tick loops and job workers; cryptographic packet digests and standard fence matching support governance boundaries."
 
 [crates.pij-cli]

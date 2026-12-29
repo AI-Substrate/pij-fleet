@@ -50,14 +50,14 @@ const DELIVERED_FLAGS: [&str; 3] = ["pm", "project", "repo"];
 const RESERVED_KINDS: [&str; 1] = ["release"];
 
 #[derive(Debug, Default)]
-struct Arguments {
-    positions: Vec<String>,
-    flags: std::collections::BTreeMap<String, String>,
+pub(super) struct Arguments {
+    pub(super) positions: Vec<String>,
+    pub(super) flags: std::collections::BTreeMap<String, String>,
     open: bool,
 }
 
 impl Arguments {
-    fn parse(tokens: &[String], allowed: &[&str], usage: &str) -> Result<Self, Refusal> {
+    pub(super) fn parse(tokens: &[String], allowed: &[&str], usage: &str) -> Result<Self, Refusal> {
         let mut call = Self::default();
         let mut tokens = tokens.iter();
         while let Some(token) = tokens.next() {
@@ -97,7 +97,7 @@ impl Arguments {
         Ok(call)
     }
 
-    fn get(&self, name: &str) -> Option<String> {
+    pub(super) fn get(&self, name: &str) -> Option<String> {
         self.flags
             .get(name)
             .filter(|value| !value.trim().is_empty())
@@ -1016,7 +1016,7 @@ fn store_refusal(error: pij_core::error::PijError) -> Refusal {
     Refusal::new("E-RS-STORE", error.to_string())
 }
 
-fn refused(command: &str, refusal: &Refusal) -> Response {
+pub(super) fn refused(command: &str, refusal: &Refusal) -> Response {
     let status = match refusal.code {
         "E-RS-ARG" | "E-RS-UNPORTED" | E_DELIVERS | E_FIXES => StatusCode::BAD_REQUEST,
         "E-RS-OWNERSHIP" => StatusCode::FORBIDDEN,

@@ -1,0 +1,29 @@
+# PROC-fleet-0002's own recipes. The procedure runner runs this file directly (`just --justfile <this file>
+# --working-directory <repo root>`); the root justfile never imports it. Each recipe gets PROC_ROOT, PROC_DIR,
+# PROC_KEY, PROC_STEP, PROC_IN_<NAME> for each input, and PROC_RUNNER (the runner itself:
+# node --experimental-strip-types "$PROC_RUNNER" check).
+
+check-pair:
+    #!/usr/bin/env bash
+    set -eu
+    [[ $PROC_IN_REMOTE =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || exit 2
+    if [[ $(uname -s) = Darwin ]]; then
+      test "$(stat -f %Lp ~/.pij-rs/peers.toml)" = 600
+    else
+      test "$(stat -c %a ~/.pij-rs/peers.toml)" = 600
+    fi
+    here=$(pij-rs --json peers check)
+    there=$(ssh -o BatchMode=yes "$PROC_IN_REMOTE" 'set -e
+      test "$(stat -c %a ~/.pij-rs/peers.toml)" = 600
+      systemctl --user is-enabled --quiet pij-rs-daemon.service
+      systemctl --user is-active --quiet pij-rs-daemon.service
+      test "$(loginctl show-user "$(id -un)" -p Linger --value)" = yes
+      ~/.local/share/pij/bin/pij-rs --json peers check')
+    node -e '
+      const [a,b] = process.argv.slice(1).map(s => JSON.parse(s).data);
+      const left = a.peers.find(p => p.alias === b.machine);
+      const right = b.peers.find(p => p.alias === a.machine);
+      if (left?.status !== "ok" || right?.status !== "ok" || !left.fingerprint || left.fingerprint !== right.fingerprint)
+        throw Error("Check aliases and fingerprints with pij-rs peers check on each host");
+      console.log(a.machine, b.machine, left.fingerprint, "ok");
+    ' "$here" "$there"

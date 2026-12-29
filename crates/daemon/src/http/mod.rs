@@ -22,6 +22,7 @@ mod identity;
 mod lifecycle;
 pub mod memory_turn;
 mod output;
+pub(crate) mod plugins;
 mod pod;
 mod report;
 mod requests;
@@ -264,6 +265,8 @@ enum Endpoint {
     Claims,
     /// `pij delivered <pr>`, run once by the merger (plan 196, ruling C23).
     Delivered,
+    /// Machine-local FYI plugin configuration, approval and execution.
+    FyiPlugins,
     /// `pij requests` and `pij requests withdraw` (plan 212, F59).
     Requests,
     /// The `pij` block that ends a seat's reply, handed over by its harness at
@@ -280,7 +283,7 @@ enum Endpoint {
 }
 
 impl Endpoint {
-    const ALL: [Self; 66] = [
+    const ALL: [Self; 67] = [
         Self::Health,
         Self::Register,
         Self::Spawn,
@@ -341,6 +344,7 @@ impl Endpoint {
         Self::Claim,
         Self::Claims,
         Self::Delivered,
+        Self::FyiPlugins,
         Self::Requests,
         Self::TurnEnd,
         Self::SeatAuthError,
@@ -406,6 +410,7 @@ impl Endpoint {
             Self::Claim => "/v1/claim",
             Self::Claims => "/v1/claims",
             Self::Delivered => "/v1/delivered",
+            Self::FyiPlugins => "/v1/fyi-plugins",
             Self::Requests => "/v1/requests",
             Self::TurnEnd => "/v1/turn-end",
             Self::SeatAuthError => "/v1/seat/auth-error",
@@ -469,6 +474,7 @@ impl Endpoint {
             | Self::Claim
             | Self::Claims
             | Self::Delivered
+            | Self::FyiPlugins
             | Self::Requests
             | Self::TurnEnd
             | Self::SeatAuthError
@@ -732,6 +738,7 @@ fn router_with_optional_federation(
                     | Endpoint::Claim
                     | Endpoint::Claims
                     | Endpoint::Delivered
+                    | Endpoint::FyiPlugins
                     | Endpoint::Requests
                     | Endpoint::TurnEnd
                     | Endpoint::SeatAuthError
@@ -815,6 +822,7 @@ fn router_with_optional_federation(
             Endpoint::Output | Endpoint::Outputs => {
                 router.route(endpoint.path(), post(output::handle))
             }
+            Endpoint::FyiPlugins => router.route(endpoint.path(), post(plugins::handle)),
             Endpoint::Claim | Endpoint::Claims | Endpoint::Delivered => {
                 router.route(endpoint.path(), post(claims::handle))
             }
@@ -1830,10 +1838,28 @@ async fn launch_owned(
             );
         }
     };
-    let command = match observed_launch_command(&plan, wrapper_executable, &status_path, &log_path)
-    {
-        Ok(command) => command,
-        Err(error) => return internal(command_name, error),
+    let mut command =
+        match observed_launch_command(&plan, wrapper_executable, &status_path, &log_path) {
+            Ok(command) => command,
+            Err(error) => return internal(command_name, error),
+        };
+    let codex_socket = if plan.harness == Harness::Codex {
+        let path = state
+            .services
+            .codex_sockets
+            .join(format!("{spawn_id}.sock"));
+        let Some(path) = path.to_str().filter(|s| s.len() < 104) else {
+            return internal(
+                command_name,
+                "Codex socket requires a shorter UTF-8 state directory",
+            );
+        };
+        command
+            .args
+            .splice(1..1, ["--codex-socket".into(), path.into()]);
+        Some(path.to_owned())
+    } else {
+        None
     };
     let name = request
         .name
@@ -1877,6 +1903,7 @@ async fn launch_owned(
     descriptor.parent = request.parent;
     descriptor.cross_session_inbound_accept = Some(plan.cross_session_inbound_accept);
     descriptor.spawn_id = Some(spawn_id);
+    descriptor.codex_socket = codex_socket;
     descriptor.model = plan.model;
     descriptor.provider = plan.provider;
     descriptor.effort = plan.effort;
@@ -2957,7 +2984,8 @@ pub(crate) async fn note_turn_wait(state: &AppState, to: &SeatId, receipt: &mut 
         Harness::Claude => {
             "this Claude seat has no inbound socket, so pij can only type at turn end"
         }
-        Harness::Codex => "Codex has no way for pij to reach a running turn",
+        Harness::Codex if seat.codex_socket.is_some() => return,
+        Harness::Codex => "this Codex seat has no app-server socket",
     };
     let note = format!(
         "{} is mid-turn and {why}: this message may wait for that turn to end.",

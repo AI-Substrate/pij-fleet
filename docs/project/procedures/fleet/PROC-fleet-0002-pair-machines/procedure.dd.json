@@ -1,0 +1,127 @@
+{
+	"dd": {
+		"schema": "pij/procedure"
+	},
+	"sections": [
+		{
+			"name": "meta",
+			"value": {
+				"id": "PROC-fleet-0002",
+				"title": "Set up and pair a Linux machine",
+				"area": "fleet",
+				"kind": "mixed",
+				"status": "draft",
+				"owner": "prime",
+				"updated": "2026-12-28",
+				"summary": "Pair a fresh or existing Linux peer, preserve other pairings and prove both directions without displaying a key."
+			}
+		},
+		{
+			"name": "who_when",
+			"value": {
+				"who": "The operator, with the existing machine's prime coordinating the restart.",
+				"when": "From the existing checkout, before adding a peer over Tailscale or an explicitly approved trusted LAN. Use --key with the peer's alias."
+			}
+		},
+		{
+			"name": "inputs",
+			"value": [
+				{
+					"name": "remote",
+					"description": "Verified SSH config host alias for the new Linux account",
+					"required": "yes",
+					"fallback": "Ask the operator for the SSH alias and confirm its host key before continuing."
+				}
+			]
+		},
+		{
+			"name": "preconditions",
+			"value": []
+		},
+		{
+			"name": "steps",
+			"value": [
+				{
+					"id": "s0001",
+					"title": "Agree on the network, operator firewall change and one restart window",
+					"kind": "decision",
+					"decide": "operator",
+					"done_when": "The operator approves the restart window and network. Plain LAN requires explicit acceptance that the key and messages travel unencrypted."
+				},
+				{
+					"id": "s0002",
+					"title": "Install, pair over SSH, enable boot and restart the existing daemon once",
+					"kind": "guide",
+					"follow": "./setup.md",
+					"done_when": "Both files are private, the operator allowed the peer and the Linux service is active and enabled with linger."
+				},
+				{
+					"id": "s0003",
+					"title": "Check both private files, boot and authenticated reachability",
+					"kind": "run",
+					"inputs": ["remote"],
+					"run": "check-pair",
+					"done": "check-pair",
+					"done_when": "Both peers check successfully with matching aliases and fingerprints and the user service will start at boot."
+				},
+				{
+					"id": "s0004",
+					"title": "Exchange messages and replies in both directions",
+					"kind": "guide",
+					"follow": "./exchange.md",
+					"done_when": "Each pane received its own answer and the other pane's new request."
+				}
+			]
+		},
+		{
+			"name": "done_when",
+			"value": "The new daemon starts without login and both machines exchanged authenticated messages and replies."
+		},
+		{
+			"name": "known_limits",
+			"value": []
+		},
+		{
+			"name": "mistakes",
+			"value": []
+		},
+		{
+			"name": "uses",
+			"value": [
+				{ "path": "justfile", "why": "Installation, autostart, doctor and bounce." },
+				{ "path": "docs/how/pij-federation.md", "why": "Peer file and listener rules." },
+				{ "path": "README.md", "why": "Prerequisites." }
+			]
+		},
+		{
+			"name": "side_effects",
+			"value": [
+				{
+					"path": "~/.pij-rs/peers.toml",
+					"why": "Create or extend on both machines; preserve existing files in private peers.toml.bak-* backups."
+				},
+				{ "path": "~/.config/systemd/user/pij-rs-daemon.service", "why": "Linux boot service." }
+			]
+		},
+		{
+			"name": "comments",
+			"value": []
+		},
+		{
+			"name": "changelog",
+			"value": [
+				{
+					"date": "2026-12-28",
+					"by": "prime",
+					"change": "First draft."
+				},
+				{
+					"date": "2026-12-28",
+					"by": "prime",
+					"change": "Support a second pairing on either host and document the plain-LAN option."
+				}
+			]
+		}
+	],
+	"references": []
+}

@@ -12,6 +12,22 @@ pij-rs doctor codex     # read-only: each piece, missing or stale, with its fix
 `just doctor` runs the doctor row. A Codex home that does not exist (Codex never
 ran) is left alone.
 
+## Delivery
+
+`pij list` and `pij whoami` show the configured path: socket for spawned seats,
+tmux for hand-started ones. The socket does not depend on footer text. If
+connection fails or Codex refuses a request, the daemon logs why and uses
+the existing tmux composer checks. A lost reply never triggers retyping.
+`<state>/codex/<spawn-id>.sock` is a symlink. On macOS Codex 0.179 chooses
+and checks `/private/tmp/codex-daemon-<euid>/` (0700) and creates its real
+listener there (0600). The socket has no separate authentication: C33 trusts
+the user account. For a bypass-mode seat, a same-user process that connects
+can drive the thread just as it could by typing into the pane.
+When the app-server stops (including `pij close --stop`), the remote TUI
+exits and the pane closes. Revive the seat to reconnect.
+After updating Codex run `just codex-socket-contract` before moving seats.
+It uses private tmux, a private daemon and a loopback model stub.
+
 ## The status line
 
 Codex 0.177's stable `tui.status_line` key takes only its built-in items, so
