@@ -1271,6 +1271,7 @@ function validRecord(record, message) {
 		nonempty(record.message.from) &&
 		nonempty(record.message.to) &&
 		typeof record.message.body === "string" &&
+		(record.possibleRepeat === undefined || typeof record.possibleRepeat === "boolean") &&
 		(record.state === "pending" || (record.state === "accepted" && nonempty(record.nativeId)))
 	);
 }
@@ -1344,7 +1345,7 @@ export class FileJournal {
 		await syncDirectory(this.directoryFor(message));
 		return true;
 	}
-	async rearm(message, nativeId) {
+	async rearm(message, nativeId, { possibleRepeat = false } = {}) {
 		const record = await this.load(message);
 		if (
 			record?.state !== "accepted" ||
@@ -1374,12 +1375,29 @@ export class FileJournal {
 			!sameMessage(current.message, message)
 		)
 			return false;
-		await this.#replace({ state: "pending", message });
+		await this.#replace({
+			state: "pending",
+			message,
+			...(possibleRepeat ? { possibleRepeat } : {}),
+		});
 		return true;
 	}
-	async accept(message, nativeId) {
+	async accept(message, nativeId, { possibleRepeat = false } = {}) {
 		if (!nonempty(nativeId)) throw new NativeError("Native acceptance did not supply a message ID");
-		await this.#replace({ state: "accepted", message, nativeId });
+		await this.#replace({
+			state: "accepted",
+			message,
+			nativeId,
+			...(possibleRepeat ? { possibleRepeat } : {}),
+		});
+	}
+	async rollbackRearm(message, nativeId, { possibleRepeat = false } = {}) {
+		const record = await this.load(message);
+		if (record?.state !== "pending" || !sameMessage(record.message, message))
+			throw new NativeError("Native retry intent changed; receiving held without reinjection");
+		await this.accept(message, nativeId, { possibleRepeat });
+		await unlink(`${this.path(message)}.${hash(nativeId)}.retry`);
+		await syncDirectory(this.directoryFor(message));
 	}
 	async #replace(record) {
 		const target = this.path(record.message);
@@ -1481,6 +1499,8 @@ function queuePrefix(message) {
 	return `[pij from ${JSON.stringify(senderLabel(message))}; msg_id=${JSON.stringify(message.msg_id)}]\n`;
 }
 
+const POSSIBLE_REPEAT_NOTICE = "[possible repeat: check whether you already acted on this]\n";
+
 function sameMessage(left, right) {
 	return (
 		left?.msg_id === right.msg_id &&
@@ -1510,11 +1530,15 @@ function sameMessage(left, right) {
  * queued prompt is waited out too: over-waiting is safe, early completion is not.
  */
 export class NativeCompletion {
-	constructor(message, cursor, replay = false, jobId) {
+	constructor(message, cursor, replay = false, jobId, possibleRepeat = false) {
 		this.msgId = message.msg_id;
 		this.fromMachine = message.from_machine;
 		this.jobId = jobId;
 		this.from = message.from;
+		this.messagePrefix = queuePrefix(message);
+		this.injectedText = `${this.messagePrefix}${possibleRepeat ? POSSIBLE_REPEAT_NOTICE : ""}${message.body}`;
+		this.markedPossibleRepeat = possibleRepeat;
+		this.recovery = replay;
 		this.tailCursor = cursor;
 		this.emptyReads = 0;
 		this.lastProbeAt = 0;
@@ -1556,6 +1580,13 @@ export class NativeCompletion {
 	}
 	observe(event, fresh = true, notify = true) {
 		if (this.terminal) return;
+		if (this.startupReplayPending) {
+			if (event.id === this.consumption?.eventId) {
+				this.startupReplayPending = false;
+				return;
+			}
+			if (!fresh) return;
+		}
 		// A fresh root run end before this message was consumed lets the strict
 		// discard check ask whether the host dropped it. A root abort, error or
 		// fused completion can end a run with no turn_end or idle after it, and a
@@ -1581,9 +1612,14 @@ export class NativeCompletion {
 			return;
 		}
 		if (event.agentId || !nonempty(event.id)) return;
-		if (event.type === "user.message" && event.data?.messageId === this.nativeId) {
+		if (
+			event.type === "user.message" &&
+			(event.data?.messageId === this.nativeId ||
+				(this.recovery && event.data?.content === this.injectedText))
+		) {
 			if (this.consumption) return;
 			this.consumption = { eventId: event.id };
+			this.injectedText = undefined;
 			if (notify) this.notify();
 			return;
 		}
@@ -1595,6 +1631,11 @@ export class NativeCompletion {
 			this.trigger ??= { type: event.type, eventId: event.id };
 			if (notify) this.notify();
 		}
+	}
+	markPossibleRepeat() {
+		if (this.markedPossibleRepeat) return;
+		this.injectedText = `${this.messagePrefix}${POSSIBLE_REPEAT_NOTICE}${this.injectedText.slice(this.messagePrefix.length)}`;
+		this.markedPossibleRepeat = true;
 	}
 	/**
 	 * Whether a run-state question is due: after consumption, on a trigger, or
@@ -2289,7 +2330,10 @@ export class NativeBridge {
 				}
 				completion.cursor = page.cursor;
 				completion.hasMore = page.hasMore;
-				if (!page.hasMore) completion.replay = false;
+				if (!page.hasMore) {
+					if (completion.replay) completion.replayComplete = true;
+					completion.replay = false;
+				}
 				completion.emptyReads = page.events.length ? 0 : (completion.emptyReads ?? 0) + 1;
 				if (
 					!page.hasMore &&
@@ -2319,7 +2363,45 @@ export class NativeBridge {
 			throw new NativeError(
 				"Native startup observation page is unavailable or malformed; receiving held",
 			);
-		for (const event of page.events) this.observeProgress(event);
+		this.startupEvidence = [];
+		for (const event of page.events) {
+			this.observeProgress(event);
+			if (event.type !== "user.message" || event.agentId || !nonempty(event.id)) continue;
+			this.startupEvidence.push({
+				id: event.id,
+				messageId: event.data?.messageId,
+				contentHash: typeof event.data?.content === "string" ? hash(event.data.content) : undefined,
+			});
+		}
+	}
+	async verifyReplayTail(completion) {
+		const tail = await this.nativeRpc("eventLog.tail", () => this.native.rpc.eventLog.tail());
+		if (typeof tail?.cursor !== "string")
+			throw new NativeError("Native recovery history tail is malformed; receiving held");
+		const page = await this.nativeRpc("eventLog.read", () =>
+			this.native.rpc.eventLog.read({ direction: "backward", max: 128, includeEphemeral: false }),
+		);
+		throwIfStopped(this.receiverController.signal);
+		if (
+			!Array.isArray(page?.events) ||
+			page.events.length > 128 ||
+			typeof page.cursor !== "string" ||
+			typeof page.hasMore !== "boolean" ||
+			page.cursorStatus !== "ok"
+		)
+			throw new NativeError("Native recovery history endpoint is unavailable; receiving held");
+		for (const event of page.events) completion.observe(event, false, false);
+		if (completion.consumption) return false;
+		if (page.events.length === 0) return !completion.lastEventId && !page.hasMore;
+		const lastId = page.events.at(-1)?.id;
+		if (!nonempty(lastId)) return false;
+		if (lastId === completion.lastEventId) return true;
+		const anchor = page.events.findIndex((event) => event.id === completion.lastEventId);
+		if (anchor < 0) return false;
+		completion.lastEventId = lastId;
+		completion.cursor = tail.cursor;
+		completion.tailCursor = tail.cursor;
+		return false;
 	}
 	async probeReceiver(completion) {
 		const signal = this.receiverController.signal;
@@ -2356,14 +2438,20 @@ export class NativeBridge {
 			completion.tailCursor = tail.cursor;
 			return;
 		}
-		completion.discardUncertain = true;
+		// A completed replay and a contiguous tail account for every event in this gap.
+		if (anchor < 0 || !completion.replayComplete) completion.discardUncertain = true;
 		const start = anchor < 0 ? 0 : anchor + 1;
+		const consumedBefore = Boolean(completion.consumption);
 		for (let index = start; index < page.events.length; index++) {
 			const event = page.events[index];
 			this.observeProgress(event);
 			// A recovered historical boundary is never authority to re-inject an
 			// accepted message whose consumption may have fallen in the gap.
 			completion.observe(event, false, false);
+		}
+		if (completion.recovery && !consumedBefore && completion.consumption) {
+			completion.notify?.();
+			return;
 		}
 		// A window that shows a consumed run's possible end is settled by asking,
 		// not by holding on the missing anchor: run state, not ancestry, decides.
@@ -2428,7 +2516,11 @@ export class NativeBridge {
 			if (terminal ? completion.terminal : completion.consumption) return;
 			if (terminal && completion.needsAsk(this.now())) continue;
 			if (completion.hasMore) continue;
-			if (message && completion.boundary && (await this.canRetryDiscarded(completion, message)))
+			if (
+				message &&
+				(completion.boundary || completion.replayComplete) &&
+				(await this.canRetryDiscarded(completion, message))
+			)
 				return true;
 			await completion.wait(this.delay(retry, signal), terminal, signal);
 			retry = Math.min(retry * 2, MAX_RETRY_MS);
@@ -2498,17 +2590,50 @@ export class NativeBridge {
 		const signal = this.receiverController.signal;
 		const label = "Native discard recovery";
 		try {
+			const initialEventId = completion.lastEventId;
+			const initialObservedSeq = this.observedSeq;
 			const pending = await this.readQueueSnapshot(label);
 			const prefix = queuePrefix(message);
-			if (
+			const ownedQueued =
 				pending.items.some(
 					(item) => item.id === completion.nativeId || item.displayText.startsWith(prefix),
-				) ||
-				pending.steeringMessages.some((item) => item.startsWith(prefix)) ||
-				pending.inFlightSteeringCount > 0
-			)
+				) || pending.steeringMessages.some((item) => item.startsWith(prefix));
+			const diagnostic = {
+				jobId: completion.jobId ?? null,
+				boundaryObserved: Boolean(completion.boundary),
+				replayComplete: completion.replayComplete === true,
+				processing: null,
+				ownedQueued,
+				inflightCount: pending.inFlightSteeringCount ?? null,
+				historyUncertain: Boolean(completion.discardUncertain),
+				rearmOutcome: "not-attempted",
+			};
+			const report = (outcome) => {
+				diagnostic.rearmOutcome = outcome;
+				diagnostic.historyUncertain = Boolean(completion.discardUncertain);
+				completion.discardDiagnostic = diagnostic;
+				const signature = JSON.stringify(diagnostic);
+				if (completion.lastDiscardDiagnostic !== signature) {
+					completion.lastDiscardDiagnostic = signature;
+					this.emit("discard-recovery-check", diagnostic);
+				}
+			};
+			if (
+				ownedQueued ||
+				pending.inFlightSteeringCount > 0 ||
+				(completion.replayComplete &&
+					(pending.items.length > 0 ||
+						pending.steeringMessages.length > 0 ||
+						pending.withdrawableTurnMessageId))
+			) {
+				report("waiting");
 				return false;
-			if (await this.readProcessing(label)) return false;
+			}
+			diagnostic.processing = await this.readProcessing(label);
+			if (diagnostic.processing) {
+				report("waiting");
+				return false;
+			}
 			// A fresh cursor read after both snapshots catches consumption whose
 			// live callback was omitted. Drain pages before concluding absence.
 			do {
@@ -2517,8 +2642,44 @@ export class NativeBridge {
 			// Empty queue + idle is not proof of non-consumption if the forward
 			// cursor is silently stale. Check the independent authority before rearm.
 			if (!completion.consumption) await this.probeReceiver(completion);
-			if (!completion.consumption && completion.discardUncertain)
+			if (completion.recovery && !completion.consumption) {
+				if (
+					!(await this.verifyReplayTail(completion)) ||
+					completion.lastEventId !== initialEventId
+				) {
+					report("waiting");
+					return false;
+				}
+				const after = await this.readQueueSnapshot(label);
+				if (
+					after.items.length > 0 ||
+					after.steeringMessages.length > 0 ||
+					after.inFlightSteeringCount > 0 ||
+					after.withdrawableTurnMessageId ||
+					(await this.readProcessing(label)) ||
+					!(await this.verifyReplayTail(completion))
+				) {
+					report("waiting");
+					return false;
+				}
+				const final = await this.readQueueSnapshot(label);
+				if (
+					final.items.length > 0 ||
+					final.steeringMessages.length > 0 ||
+					final.inFlightSteeringCount > 0 ||
+					final.withdrawableTurnMessageId ||
+					(await this.readProcessing(label)) ||
+					this.observedSeq !== initialObservedSeq
+				) {
+					report("waiting");
+					return false;
+				}
+			}
+			if (!completion.consumption && completion.discardUncertain) {
+				report("uncertain");
 				return this.waitOutUncertainDiscard(completion);
+			}
+			report(completion.consumption ? "consumed" : "eligible");
 			return !completion.consumption;
 		} catch (error) {
 			if (signal.aborted || error instanceof NativeError) throw error;
@@ -2552,12 +2713,12 @@ export class NativeBridge {
 		}
 		return false;
 	}
-	async newCompletion(message, replay = false, jobId) {
+	async newCompletion(message, replay = false, jobId, possibleRepeat = false) {
 		const tail = await this.nativeRpc("eventLog.tail", () => this.native.rpc.eventLog.tail());
 		throwIfStopped(this.receiverController.signal);
 		if (typeof tail?.cursor !== "string")
 			throw new NativeError("Native incremental history baseline is malformed; receiving held");
-		const completion = new NativeCompletion(message, tail.cursor, replay, jobId);
+		const completion = new NativeCompletion(message, tail.cursor, replay, jobId, possibleRepeat);
 		if (!replay) {
 			// The SDK tail cursor also counts ephemeral events, which includeEphemeral:false
 			// reads never return. Anchor the baseline to the newest durable event so the
@@ -2571,30 +2732,45 @@ export class NativeBridge {
 				throw new NativeError(
 					"Native incremental history baseline anchor is malformed; receiving held",
 				);
+			if (this.completion?.recovery && page.events[0])
+				this.completion.observe(page.events[0], false);
 			if (nonempty(page.events[0]?.id)) completion.lastEventId = page.events[0].id;
 		}
 		return completion;
 	}
-	async enqueue(message, completion) {
+	async enqueue(message, completion, onSendFailure) {
 		const signal = this.receiverController.signal;
 		throwIfStopped(signal);
-		const prompt = `[pij from ${JSON.stringify(senderLabel(message))}; msg_id=${JSON.stringify(message.msg_id)}]\n${message.body}`;
+		const prompt = completion.injectedText;
 		this.completion = completion;
-		const nativeId = await this.nativeRpc("native.send", () =>
-			this.native.send({ prompt, mode: "immediate" }),
-		);
-		throwIfStopped(signal);
-		if (!nonempty(nativeId))
-			throw new NativeError("Native send returned no message ID; acceptance ambiguous");
+		let nativeId;
+		try {
+			nativeId = await this.nativeRpc("native.send", () =>
+				this.native.send({ prompt, mode: "immediate" }),
+			);
+			throwIfStopped(signal);
+			if (!nonempty(nativeId))
+				throw new NativeError("Native send returned no message ID; acceptance ambiguous");
+		} catch (error) {
+			if (onSendFailure) await onSendFailure();
+			throw error;
+		}
 		completion.bind(nativeId);
-		await this.journal.accept(message, nativeId);
+		await this.journal.accept(message, nativeId, {
+			possibleRepeat: completion.markedPossibleRepeat,
+		});
 		throwIfStopped(signal);
 		this.emit("native-accepted", {
 			msgId: message.msg_id,
 			nativeMessageId: nativeId,
 			grade: "native-accepted-not-model-complete",
 		});
-		return { state: "accepted", message, nativeId };
+		return {
+			state: "accepted",
+			message,
+			nativeId,
+			...(completion.markedPossibleRepeat ? { possibleRepeat: true } : {}),
+		};
 	}
 	async #prepareNewSend() {
 		const signal = this.receiverController.signal;
@@ -2639,8 +2815,29 @@ export class NativeBridge {
 			this.completion.fromMachine !== message.from_machine ||
 			this.completion.nativeId !== record.nativeId
 		) {
-			this.completion = await this.newCompletion(message, true, claim.job_id);
+			this.completion = await this.newCompletion(
+				message,
+				true,
+				claim.job_id,
+				record.possibleRepeat === true,
+			);
+			const expectedHash = hash(this.completion.injectedText);
 			this.completion.bind(record.nativeId);
+			for (const evidence of this.startupEvidence ?? []) {
+				if (
+					!this.completion.consumption &&
+					(evidence.messageId === record.nativeId ||
+						(evidence.contentHash !== undefined && evidence.contentHash === expectedHash))
+				) {
+					const alreadyConsumed = Boolean(this.completion.consumption);
+					this.completion.observe(
+						{ type: "user.message", id: evidence.id, data: { messageId: record.nativeId } },
+						false,
+					);
+					if (!alreadyConsumed && this.completion.consumption)
+						this.completion.startupReplayPending = true;
+				}
+			}
 		}
 		while (await this.waitForObservation(this.completion, false, message)) {
 			throwIfStopped(signal);
@@ -2649,22 +2846,50 @@ export class NativeBridge {
 			const completion = await this.newCompletion(message, false, claim.job_id);
 			if (!(await this.canRetryDiscarded(this.completion, message))) continue;
 			if (this.completion.consumption) break;
-			if (!(await this.journal.rearm(message, record.nativeId)))
+			const possibleRepeat = this.completion.recovery || record.possibleRepeat === true;
+			if (possibleRepeat) completion.markPossibleRepeat();
+			const rearmed = await this.journal.rearm(message, record.nativeId, { possibleRepeat });
+			this.emit("discard-recovery-check", {
+				...this.completion.discardDiagnostic,
+				rearmOutcome: rearmed ? "rearmed" : "not-owned",
+			});
+			if (!rearmed)
 				throw new NativeError(
 					"Native discard retry intent is already owned or ambiguous; receiving held without reinjection",
 				);
 			throwIfStopped(signal);
 			if (this.completion.consumption) {
-				await this.journal.accept(message, record.nativeId);
+				await this.journal.accept(message, record.nativeId, {
+					possibleRepeat: record.possibleRepeat === true,
+				});
 				break;
 			}
 			const discarded = this.completion;
-			record = await this.enqueue(message, completion);
+			let rolledBack = false;
+			try {
+				record = await this.enqueue(message, completion, async () => {
+					await this.journal.rollbackRearm(message, record.nativeId, {
+						possibleRepeat: record.possibleRepeat === true,
+					});
+					this.completion = discarded;
+					rolledBack = true;
+					this.emit("native-requeue-failed", { jobId: claim.job_id });
+				});
+			} catch (error) {
+				if (rolledBack && !signal.aborted)
+					throw new NativeError(
+						"Native recovery submission failed before acceptance; retrying",
+						true,
+						"native recovery submission failed; retrying",
+					);
+				throw error;
+			}
 			this.emit("native-requeued", {
 				msgId: message.msg_id,
 				nativeMessageId: record.nativeId,
 				discardedNativeId: discarded.nativeId,
 				boundaryId: discarded.boundary,
+				...(possibleRepeat ? { possibleRepeat: true } : {}),
 			});
 		}
 		throwIfStopped(signal);
