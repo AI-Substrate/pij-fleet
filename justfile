@@ -124,6 +124,10 @@ format:
 test *ARGS:
     harness/scripts/nice19.sh npm run test -- "$@"
 
+# Fake-only mass-loss detection, alert and recovery-coordination contracts.
+mass-loss-test:
+    harness/scripts/nice19.sh python3 -W error::ResourceWarning -m unittest discover -s harness/scripts -p 'mass_loss_*_test.py'
+
 # Test experimental Codex socket delivery against the installed CLI, not a live account.
 codex-socket-contract:
     #!/usr/bin/env bash
