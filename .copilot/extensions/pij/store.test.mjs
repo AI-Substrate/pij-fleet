@@ -884,8 +884,9 @@ for (const movement of ["processing", "unrelated durable events"]) {
 }
 
 for (const failure of ["rejected", "missing native ID", "deadline"]) {
-	test(`${failure} after recovery committed does not send again on resume`, async (t) => {
+	test(`${failure} recovery replays before resending and lets the next message through`, async (t) => {
 		const f = resumedDiscardFixture();
+		const late = deferred();
 		let expire;
 		f.bridge.setTimer = (fn) => {
 			expire = fn;
@@ -897,47 +898,49 @@ for (const failure of ["rejected", "missing native ID", "deadline"]) {
 			if (failure === "rejected") throw new Error("submission refused");
 			if (failure === "deadline") {
 				expire();
-				return "late-native";
+				return late.promise;
 			}
 			return undefined;
 		};
 		t.after(() => f.bridge.stop());
-		f.bridge.run();
-		const rejected = failure === "rejected";
-		const outcome = rejected ? "native-requeue-failed" : "receive-held";
-		for (let i = 0; i < 50 && !f.reports.some((event) => event.kind === outcome); i++)
+		const run = f.bridge.run();
+		for (
+			let i = 0;
+			i < 50 && !f.reports.some((event) => event.kind === "native-requeue-failed");
+			i++
+		)
 			await flush();
+		if (failure === "deadline") {
+			assert.ok(f.reports.some((event) => event.kind === "receive-held"));
+			await run;
+			late.resolve("late-native");
+			await flush();
+			assert.equal(f.trace.filter((entry) => entry === "claim").length, 1);
+		}
 		assert.equal(f.state.sends, 1);
 		assert.equal(f.trace.includes("ack"), false);
 		assert.match(f.prompts[0], /possible repeat/i);
-		assert.ok(f.reports.some((event) => event.kind === outcome));
 		const restored = f.records.get(claim.message.msg_id);
-		assert.equal(restored.state, rejected ? "accepted" : "pending");
-		if (rejected) assert.equal(restored.nativeId, "old-native");
+		assert.equal(restored.state, "accepted");
+		assert.equal(restored.nativeId, "old-native");
+		assert.equal(restored.possibleRepeat, true);
 		f.bridge.stop();
 
-		const resumed = resumedDiscardFixture([
-			{
-				type: "user.message",
-				id: "committed",
-				data: { messageId: "new-native", content: f.prompts[0] },
-			},
-		]);
-		resumed.records.set(claim.message.msg_id, restored);
-		t.after(() => resumed.bridge.stop());
-		resumed.bridge.run();
-		for (let i = 0; i < 50 && !resumed.trace.includes("ack"); i++) await flush();
-		assert.equal(resumed.state.sends, 0);
-		assert.equal(resumed.trace.filter((entry) => entry === "ack").length, rejected ? 1 : 0);
-		if (!rejected) assert.ok(resumed.reports.some((event) => event.kind === "receive-held"));
-		else {
-			const absent = resumedDiscardFixture();
-			absent.records.set(claim.message.msg_id, restored);
-			t.after(() => absent.bridge.stop());
-			absent.bridge.run();
-			for (let i = 0; i < 50 && !absent.trace.includes("ack"); i++) await flush();
-			assert.deepEqual(absent.prompts, f.prompts);
-			assert.equal(absent.trace.filter((entry) => entry === "ack").length, 1);
+		for (const committed of [true, false]) {
+			const resumed = resumedDiscardFixture();
+			if (committed)
+				resumed.history.push({
+					type: "user.message",
+					id: "committed",
+					data: { messageId: "late-native", content: f.prompts[0] },
+				});
+			resumed.records.set(claim.message.msg_id, restored);
+			const { second, sends } = await deliverTwoClaims(t, resumed);
+			assert.deepEqual(sends.slice(0, -1), committed ? [] : f.prompts);
+			assert.equal(
+				sends.at(-1),
+				`[pij from "${second.message.from}"; msg_id="${second.message.msg_id}"]\n${second.message.body}`,
+			);
 		}
 	});
 }
@@ -1125,18 +1128,18 @@ test("second resume with a pending marked retry holds without sending or acknowl
 	assert.ok(f.reports.some((event) => event.kind === "receive-held"));
 });
 
-test("resumed receiver recovers several accepted messages one at a time", async (t) => {
-	const f = resumedDiscardFixture();
+async function deliverTwoClaims(t, f, secondAccepted = false) {
 	const second = {
 		...claim,
 		job_id: 138,
 		message: { ...claim.message, msg_id: "message-138" },
 	};
-	f.records.set(second.message.msg_id, {
-		state: "accepted",
-		message: second.message,
-		nativeId: "other-old-native",
-	});
+	if (secondAccepted)
+		f.records.set(second.message.msg_id, {
+			state: "accepted",
+			message: second.message,
+			nativeId: "other-old-native",
+		});
 	const claims = [claim, second];
 	const acknowledgements = [];
 	const sends = [];
@@ -1166,6 +1169,11 @@ test("resumed receiver recovers several accepted messages one at a time", async 
 	f.bridge.run();
 	for (let i = 0; i < 100 && acknowledgements.length < 2; i++) await flush();
 	assert.deepEqual(acknowledgements, [claim.job_id, second.job_id]);
+	return { second, sends };
+}
+
+test("resumed receiver recovers several accepted messages one at a time", async (t) => {
+	const { sends } = await deliverTwoClaims(t, resumedDiscardFixture(), true);
 	assert.equal(sends.length, 2);
 	assert.match(sends[0], /msg_id="message-137"/);
 	assert.match(sends[1], /msg_id="message-138"/);

@@ -414,11 +414,13 @@ intent against the old native ID. A resume retry carries a `[possible repeat: â€
 notice because consumption can still race submission. Acceptance alone never
 earns an ACK.
 
-If the SDK rejects a retry, the receiver restores the old acceptance with the
-attempted prompt's repeat marker. Replay can then recognize a committed copy
-before retrying again. A deadline or a response without a native ID leaves the
-intent pending, as can a crash during submission. Pending intents hold receiving
-even on resume, without automatic reinjection or ACK.
+If a retry is rejected, returns no native ID or reaches its deadline, the
+receiver restores the old acceptance with the attempted prompt's repeat marker.
+A deadline stops that receiver: the send can still commit late, so there is no
+retry before fresh replay on resume. Replay acknowledges a matching committed
+copy without resending. If it finds none and the checks above pass, it resends
+the marked prompt. Either way, consumption lets the next message through.
+A crash during submission can still leave a pending intent that holds receiving.
 
 The extension claims with native-session/host-incarnation evidence and checks the
 daemon's echoed proof before injecting. Missing support cannot silently downgrade
@@ -456,7 +458,8 @@ failure holds receiving but leaves the explicitly registered outgoing tool usabl
 
 Every awaited receiver SDK call (`eventLog.tail/read`, `queue.pendingItems`,
 `metadata.isProcessing`, `native.send`) has a 15-second deadline. A miss logs
-`receive-held` with the call name; ambiguous sends retain their durable intent.
+`receive-held` with the call name. An ambiguous first send keeps its pending
+intent; a recovery send restores the prior acceptance as described above.
 After three empty reads, a tail probe (at least one second apart) detects session
 movement independently of callbacks, including while the inbox is idle. Recovery
 reads a bounded chronological backward window, then continues only from a forward
