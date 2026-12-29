@@ -296,6 +296,12 @@ impl BackgroundService {
             &job.command,
         )
         .await?
+            && self
+                .store
+                .plugin_store()
+                .renamed_project(project)
+                .await?
+                .is_none()
         {
             self.store.request_kill(&job.job_id).await?;
         }

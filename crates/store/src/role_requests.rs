@@ -548,6 +548,21 @@ impl SqliteOrchestration {
             .fetch_all(&mut *tx)
             .await
             .map_err(adapter_error)?;
+            if rows.is_empty() {
+                let renamed: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM project_renames WHERE old_slug=?1)",
+                )
+                .bind(&project)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(adapter_error)?;
+                if renamed {
+                    return Err(PijError::GovernanceRefused {
+                        code: "E-RS-PROJECT-RENAMED".into(),
+                        record: project,
+                    });
+                }
+            }
             let requests: Vec<RoleRequest> =
                 rows.iter().map(role_request).collect::<Result<_>>()?;
             let mut events = Vec::with_capacity(requests.len());
@@ -1253,7 +1268,7 @@ impl SqliteOrchestration {
         at: u64,
         notice: Option<&str>,
     ) -> Result<CloseOutcome> {
-        self.close_role_request_audited(id, from, by, why, at, notice, None, None)
+        self.close_role_request_audited(id, from, by, why, at, notice, None, None, None)
             .await
             .map(|(_, outcome)| outcome)
     }
@@ -1272,6 +1287,7 @@ impl SqliteOrchestration {
         at: u64,
         notice: Option<&str>,
         bound: Option<&str>,
+        expected_project: Option<&str>,
         audit: Option<Event>,
     ) -> Result<(Vec<Event>, CloseOutcome)> {
         require_current_schema(&self.pool).await?;
@@ -1279,6 +1295,7 @@ impl SqliteOrchestration {
         let (owned_id, by, why) = (id.to_string(), by.to_string(), why.to_string());
         let notice = notice.map(str::to_string);
         let bound = bound.map(str::to_string);
+        let expected_project = expected_project.map(str::to_string);
         let from = from.as_str();
         let at = sql_i64(at, "closed_at")?;
         let (moved, events) = owned_write(async move {
@@ -1290,7 +1307,7 @@ impl SqliteOrchestration {
                  closed_by, close_why, notice, close_bound) \
                  SELECT id, project, role, instance, requester, body, in_reply_to, fyi, reply, \
                  limit_ms, created_at, holder, delivered_at, ?2, ?3, ?4, ?6, ?7 FROM role_requests \
-                 WHERE id = ?1 AND state = ?5",
+                 WHERE id = ?1 AND state = ?5 AND (?8 IS NULL OR project = ?8)",
             )
             .bind(&id)
             .bind(at)
@@ -1299,11 +1316,27 @@ impl SqliteOrchestration {
             .bind(from)
             .bind(&notice)
             .bind(&bound)
+            .bind(&expected_project)
             .execute(&mut *tx)
             .await
             .map_err(adapter_error)?
             .rows_affected()
                 == 1;
+            if !moved && let Some(project) = &expected_project {
+                let renamed: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM project_renames WHERE old_slug=?1)",
+                )
+                .bind(project)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(adapter_error)?;
+                if renamed {
+                    return Err(PijError::GovernanceRefused {
+                        code: "E-RS-PROJECT-RENAMED".into(),
+                        record: project.clone(),
+                    });
+                }
+            }
             let mut events = Vec::new();
             if moved {
                 sqlx::query("DELETE FROM role_requests WHERE id = ?1 AND state = ?2")

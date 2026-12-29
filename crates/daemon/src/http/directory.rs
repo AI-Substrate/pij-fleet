@@ -1346,21 +1346,44 @@ async fn record_pointers(
         &written.commit,
         &written.root.worktree,
     );
-    state
+    let result = state
         .services
         .governance
         .store()
         .record_community_pointers(&pointers)
-        .await
-        .map_err(|error| {
-            Refusal::new(
+        .await;
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if let Some(current) = state
+                .services
+                .governance
+                .store()
+                .renamed_project(project)
+                .await
+                .map_err(|error| Refusal::new("E-RS-STORE", error.to_string()))?
+            {
+                return Err(Refusal::new(
+                    "E-RS-PROJECT-RENAMED",
+                    format!(
+                        "committed {} after project {project:?} was renamed to {current:?}",
+                        written.commit
+                    ),
+                )
+                .with_next(format!(
+                    "pij directory rebuild --project {}",
+                    pij_core::directory::shell_word(&current)
+                )));
+            }
+            Err(Refusal::new(
                 "E-RS-STORE",
                 format!(
                     "committed {} but could not record the pointer: {error}",
                     written.commit
                 ),
-            )
-        })
+            ))
+        }
+    }
 }
 
 /// What a write did to the routing table, after telling the prime of any
@@ -2791,27 +2814,7 @@ async fn memory(
         .directory
         .memory_add(&project, repo, &role_id, fields, actor)
         .await?;
-    let pointers = pointer::for_write(
-        &project,
-        &written.paths,
-        &written.commit,
-        &written.root.worktree,
-    );
-    state
-        .services
-        .governance
-        .store()
-        .record_community_pointers(&pointers)
-        .await
-        .map_err(|error| {
-            Refusal::new(
-                "E-RS-STORE",
-                format!(
-                    "committed {} but could not record the pointer: {error}",
-                    written.commit
-                ),
-            )
-        })?;
+    record_pointers(state, &project, &written).await?;
     // F194: the note is the author seat's, so a close of that seat can tell
     // its memory turn is already done. One spine event; a failed publish only
     // means that close asks for the turn again.
@@ -2879,12 +2882,32 @@ pub(crate) async fn project_and_repo_routed(
         .as_deref()
         .filter(|cwd| Path::new(cwd).is_absolute());
     let project = match named {
-        Some(slug) => projects
-            .into_iter()
-            .find(|project| project.slug == slug)
-            .ok_or_else(|| {
-                Refusal::new("E-RS-NOT-FOUND", format!("project {slug:?} does not exist"))
-            })?,
+        Some(slug) => match projects.into_iter().find(|project| project.slug == slug) {
+            Some(project) => project,
+            None => {
+                if let Some(current) = state
+                    .services
+                    .governance
+                    .store()
+                    .renamed_project(&slug)
+                    .await
+                    .map_err(|error| Refusal::new("E-RS-STORE", error.to_string()))?
+                {
+                    return Err(Refusal::new(
+                        "E-RS-PROJECT-RENAMED",
+                        format!("project {slug:?} was renamed"),
+                    )
+                    .with_next(format!(
+                        "pij project show {}",
+                        pij_core::directory::shell_word(&current)
+                    )));
+                }
+                return Err(Refusal::new(
+                    "E-RS-NOT-FOUND",
+                    format!("project {slug:?} does not exist"),
+                ));
+            }
+        },
         None => {
             let cwd = cwd.ok_or_else(|| {
                 Refusal::new(

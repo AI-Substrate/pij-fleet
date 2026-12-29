@@ -121,6 +121,16 @@ impl CommunityWriter {
         build: impl FnOnce(&GovernanceRoot) -> Result<Vec<NewFile>, Refusal>,
         message: &str,
     ) -> Result<Written, Refusal> {
+        self.write_with_pre_commit(repo, build, message, || Ok(()))
+    }
+
+    pub(crate) fn write_with_pre_commit(
+        &self,
+        repo: &Path,
+        build: impl FnOnce(&GovernanceRoot) -> Result<Vec<NewFile>, Refusal>,
+        message: &str,
+        pre_commit: impl FnOnce() -> Result<(), Refusal>,
+    ) -> Result<Written, Refusal> {
         let root = root::resolve(repo)?;
         let lock = {
             let mut worktrees = self
@@ -131,7 +141,7 @@ impl CommunityWriter {
         };
         let _serial = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let files = build(&root)?;
-        self.write_serialised(root, files, message)
+        self.write_serialised(root, files, message, pre_commit)
     }
 
     fn write_serialised(
@@ -139,6 +149,7 @@ impl CommunityWriter {
         root: GovernanceRoot,
         mut files: Vec<NewFile>,
         message: &str,
+        pre_commit: impl FnOnce() -> Result<(), Refusal>,
     ) -> Result<Written, Refusal> {
         let top = root.worktree.clone();
         for (path, bytes) in &self.schemas {
@@ -253,6 +264,7 @@ impl CommunityWriter {
             "--".to_string(),
         ];
         commit.extend(names.iter().cloned());
+        pre_commit()?;
         self.git_write(&top, &commit)?;
         undo.committed = true;
         let head = run(&top, &["rev-parse", "HEAD"], Locks::Read)?;

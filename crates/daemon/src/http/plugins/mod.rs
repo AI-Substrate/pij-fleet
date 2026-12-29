@@ -188,10 +188,31 @@ async fn command(state: &AppState, request: GovernanceRequest) -> Result<Value, 
         "pij fyi-plugins [list|run NAME|approve NAME|fire NAME [--text TEXT]] [--project SLUG]",
     )?;
     let (project, _) = project_and_repo(state, &request.caller, call.get("project")).await?;
+    let result = run_command(state, &call, &project).await;
+    if result.is_err()
+        && let Ok(Some(current)) = state.services.watchdogs().renamed_project(&project).await
+    {
+        return Err(Refusal::new(
+            "E-RS-PROJECT-RENAMED",
+            format!("project {project:?} was renamed"),
+        )
+        .with_next(format!(
+            "Retry against {}",
+            pij_core::directory::shell_word(&current)
+        )));
+    }
+    result
+}
+
+async fn run_command(
+    state: &AppState,
+    call: &claims::Arguments,
+    project: &str,
+) -> Result<Value, Refusal> {
     let services = &state.services;
     let store = services.watchdogs();
     let repo = store
-        .project(&project)
+        .project(project)
         .await
         .map_err(error)?
         .and_then(|p| p.repo)
@@ -211,7 +232,7 @@ async fn command(state: &AppState, request: GovernanceRequest) -> Result<Value, 
             let mut rows = Vec::new();
             for (name, p) in config.plugin {
                 let status = store
-                    .plugin_status(&project, &name, None)
+                    .plugin_status(project, &name, None)
                     .await
                     .map_err(error)?;
                 let left = p
@@ -266,28 +287,28 @@ async fn command(state: &AppState, request: GovernanceRequest) -> Result<Value, 
                 // because a scheduled snapshot is in flight.
                 services
                     .background
-                    .fire_plugin(&project, name, text.clone())
+                    .fire_plugin(project, name, text.clone())
                     .await
                     .map_err(error)?;
                 return Ok(json!({"text":format!("held {name} for the project prime")}));
             }
             let _guard = services
                 .plugins
-                .lock(&project, name)
+                .lock(project, name)
                 .try_lock_owned()
                 .map_err(|_| error("plugin busy"))?;
             if *action == "approve" {
                 let script = watch::scripts(&repo, p).await?;
                 store
-                    .approve_plugin(&project, name, &script.digest, now)
+                    .approve_plugin(project, name, &script.digest, now)
                     .await
                     .map_err(error)?;
                 if p.enabled == Some(true) && p.watch.is_some() {
                     let status = store
-                        .plugin_status(&project, name, None)
+                        .plugin_status(project, name, None)
                         .await
                         .map_err(error)?;
-                    watch::start(services, &project, &repo, name, p, &status).await?;
+                    watch::start(services, project, &repo, name, p, &status).await?;
                 }
                 return Ok(json!({"text":format!("approved {name} {}",script.digest)}));
             }
@@ -295,7 +316,7 @@ async fn command(state: &AppState, request: GovernanceRequest) -> Result<Value, 
                 return Err(error("plugin disabled"));
             }
             let status = store
-                .plugin_status(&project, name, None)
+                .plugin_status(project, name, None)
                 .await
                 .map_err(error)?;
             if *action == "fire" {
@@ -305,7 +326,7 @@ async fn command(state: &AppState, request: GovernanceRequest) -> Result<Value, 
                 }
                 services
                     .background
-                    .fire_plugin(&project, name, text)
+                    .fire_plugin(project, name, text)
                     .await
                     .map_err(error)?;
                 return Ok(json!({"text":format!("held {name} for the project prime")}));

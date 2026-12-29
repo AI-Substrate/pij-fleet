@@ -128,8 +128,9 @@ impl SqliteBackground {
         );
         owned_write(async move {
             let mut tx=begin_write(&pool).await?;
-            let changed=sqlx::query("UPDATE background_jobs SET notified=1 WHERE job_id=? AND notified=0")
-                .bind(&job.job_id).execute(&mut *tx).await.map_err(adapter_error)?.rows_affected();
+            // A rename after the sweep's read leaves settlement to the next sweep.
+            let changed=sqlx::query("UPDATE background_jobs SET notified=1 WHERE job_id=? AND owner=? AND notified=0")
+                .bind(&job.job_id).bind(job.owner.as_str()).execute(&mut *tx).await.map_err(adapter_error)?.rows_affected();
             if changed==0 || job.kill_requested{return tx.commit().await.map_err(adapter_error)}
             let now=job.finished_at.unwrap_or(job.started_at) as i64;
             let previous:Option<i64>=sqlx::query_scalar("SELECT watch_delay_ms FROM fyi_plugins WHERE project=? AND name=? AND approval=?")

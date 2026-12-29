@@ -144,9 +144,14 @@ async fn close_audited(
         .to_string(),
     };
     let store = state.services.governance.store().clone();
-    let (id, by, why) = (request.id.clone(), actor.to_string(), why.to_string());
+    let (id, by, why, project) = (
+        request.id.clone(),
+        actor.to_string(),
+        why.to_string(),
+        request.project.clone(),
+    );
     let bound = caller.by.as_str();
-    state
+    let result = state
         .services
         .event_bus
         .publish_committed_batch(async move {
@@ -159,12 +164,37 @@ async fn close_audited(
                     at,
                     notice,
                     Some(bound),
+                    Some(&project),
                     Some(audit),
                 )
                 .await
         })
-        .await
-        .map_err(store_refusal)
+        .await;
+    match result {
+        Err(pij_core::error::PijError::GovernanceRefused { code, record })
+            if code == "E-RS-PROJECT-RENAMED" =>
+        {
+            let current = state
+                .services
+                .governance
+                .store()
+                .renamed_project(&record)
+                .await
+                .map_err(store_refusal)?;
+            Err(Refusal::new(
+                "E-RS-PROJECT-RENAMED",
+                format!("project {record:?} was renamed"),
+            )
+            .with_next(format!(
+                "Retry against {}",
+                current
+                    .as_deref()
+                    .map(pij_core::directory::shell_word)
+                    .unwrap_or_default()
+            )))
+        }
+        other => other.map_err(store_refusal),
+    }
 }
 
 /// Positions, and `--name value` (or `--name=value`) pairs.

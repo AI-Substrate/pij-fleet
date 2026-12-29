@@ -132,6 +132,20 @@ pub const ROLE_SEND_PROJECT_ROUTE: &str = "name one with `pij send <to> --projec
      from the shell (a native pij_send finds it from the seat's folder, so start the seat in the \
      project's repo)";
 
+async fn renamed_refusal(store: &SqliteOrchestration, project: &str) -> Option<Refusal> {
+    let current = store.renamed_project(project).await.ok().flatten()?;
+    Some(
+        Refusal::new(
+            "E-RS-PROJECT-RENAMED",
+            format!("project {project:?} was renamed to {current:?}"),
+        )
+        .with_next(format!(
+            "Retry the send against {}",
+            pij_core::directory::shell_word(&current)
+        )),
+    )
+}
+
 async fn send(state: &AppState, call: RoleSendCall<'_>, address: RoleAddress) -> Response {
     let command = call.command;
     let caller = call.caller.cloned().unwrap_or_default();
@@ -155,7 +169,7 @@ async fn send(state: &AppState, call: RoleSendCall<'_>, address: RoleAddress) ->
         RoleSend {
             from: call.from.clone(),
             address,
-            project,
+            project: project.clone(),
             repo,
             body: call.body.to_string(),
             msg_id: call.msg_id.to_string(),
@@ -168,7 +182,13 @@ async fn send(state: &AppState, call: RoleSendCall<'_>, address: RoleAddress) ->
     .await;
     let store = state.services.governance.store().clone();
     match routed {
-        Err(refusal) => refused(command, &refusal),
+        Err(refusal) => {
+            if let Some(renamed) = renamed_refusal(&store, &project).await {
+                refused(command, &renamed)
+            } else {
+                refused(command, &refusal)
+            }
+        }
         Ok(Routed::Queued {
             receipt,
             request,
@@ -197,7 +217,10 @@ async fn send(state: &AppState, call: RoleSendCall<'_>, address: RoleAddress) ->
                     Ok(Some(existing)) if existing.state != RequestState::Delivering => {
                         mark_accepted(replay_response(command, &existing, now_ms))
                     }
-                    _ => send_failure(command, error),
+                    _ => match renamed_refusal(&store, &project).await {
+                        Some(refusal) => refused(command, &refusal),
+                        None => send_failure(command, error),
+                    },
                 };
             }
             let msg = Msg {
