@@ -282,6 +282,14 @@ export const RS_ROUTE_TABLE: readonly RsRouteRow[] = [
 		why: "Existing daemon message/control admission",
 	},
 	{
+		verb: "reply",
+		rsPath: "/v1/shim/send",
+		method: "POST",
+		readsBodyFile: true,
+		render: renderShimSend,
+		why: "Reply to this seat's last acknowledged CLI read",
+	},
+	{
 		verb: "compact-self",
 		rsPath: "/v1/shim/compact-self",
 		method: "POST",

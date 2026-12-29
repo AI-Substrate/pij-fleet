@@ -663,6 +663,31 @@ Each message starts with `[pij from "<seat>"; msg_id="<id>"]` and ends with
 sender and ID. Replace `"reply"` with your answer. With `--json`, read
 `message.from` and `message.msg_id` on each claim instead.
 
+```bash
+pij send "$PEER_ID" "Which build?"      # receipt, then the answer
+pij reply "Thanks" --no-wait            # answer the last read without waiting
+pij send "$PEER_ID" "Ready?" --wait 5000
+```
+
+For a human seat, a direct `pij send` or `pij reply` waits up to ten minutes
+after printing the receipt. `--wait` takes a positive number of milliseconds;
+`--no-wait` stops at the receipt. FYIs, controls, attachments, role sends and
+refusals don't start a wait. Agents never wait on send and reject `--wait`.
+With `--json` a waiting send prints two v2 envelopes in order: the receipt
+and the inbox result (an empty array on timeout).
+
+The shim passes `details.answer_wait` from the receipt to the usual inbox
+long-poll. Only new messages from that seat and machine qualify. Among
+available messages an explicit `in_reply_to` match wins, otherwise the oldest
+new message from that sender wins. Older mail and other senders stay queued.
+Ctrl-C ends the wait without cancelling the send. As with `inbox`, only a
+successful output write triggers acknowledgement.
+
+`pij reply` uses the sender address and message ID of this seat's last
+acknowledged CLI inbox read, including a send's answer. The daemon holds
+one pair per reading seat in memory until restart, not the body. An empty
+read doesn't change it. Without a previous read, the command refuses.
+
 - **Binding.** The seat is the pane's own shell (`pid` + start, `proc_source:
   pane`), with no harness session and no harness process. Liveness and the
   [death sweep](#death-sweep) read that shell: exiting it retires the seat.
@@ -3221,7 +3246,7 @@ This anchor is permanent; refusals and shipped consumers must not depend on an a
 - **List/sessions filters:** shim `pij list` forwards declared `harness`, `folder`, `parent` and `scope=local` query values to GET `/v1/seats`. Shim and native `pij-rs list --here` scope to caller cwd; path-valued `--here` refuses. Native list has no other filters. `pij sessions` routes GET `/v1/shim/sessions` with no legacy union; its only query is `history=true` with `seat` and `limit` (PRD 008 req-13). Unsupported `--role`, `--prime`, `--archived` and tree semantics refuse instead of being dropped. Prime designation has no dedicated list/getter projection here: use actual designation receipts/events and authoritative government/human evidence; role assertion or an empty filtered view cannot prove absence.
 - **Baton projection limits:** a blocked-time field is not provided. Automatic request notices and their honest delivered/queued/unverified/null projection are supported as described under [Baton leases](#baton-leases); a durable request alone still does not prove recipient observation.
 - **Unported command surfaces:** `agent`, `path`, `telegram`, `models`, `watch`, `unwatch`, `chore`, `focus` and `tree` refuse through the shim. `watchdog` is ported (2026-10-09) as [`on/off/status`](#opt-in-watchdog); its old TS leaves (`pause`, `exempt`, `disable-all`…) refuse with `E-RS-ARG`. This does not remove already composed sidecar internals; it does not advertise those old administrative grammars as a native port. `link` is ported (plan 166) with a narrower grammar: the caller is always the parent, and `--role` is required.
-- **Inbox/admission:** verified external `inbox register` and `inbox --wait [ms]` are [supported](#verified-paneless-external-admission), not gaps. Paneless adopt, unlisted inbox leaves, generic shim `register` and send `--wait` remain refused; send `--file` is served only for `pij-telegram` (one staged file, sent as a photo, video, GIF or document by type; see [pij-telegram](pij-telegram.md#files-photos-videos-gifs-and-documents)) and refuses for every other recipient. Several files, or files with a body, go through `pij-rs sidecar telegram --file … [--body …]`. Never fabricate host process evidence or use a legacy fallback; extension-owned registration/receive stays owned by that extension.
+- **Inbox/admission:** verified external `inbox register` and `inbox --wait [ms]` are [supported](#verified-paneless-external-admission), not gaps. Paneless adopt, unlisted inbox leaves and generic shim `register` remain refused. Send `--wait <ms>` is for [human seats](#human-seats-pij-adopt---human) only; send `--file` is served only for `pij-telegram` (one staged file, sent as a photo, video, GIF or document by type; see [pij-telegram](pij-telegram.md#files-photos-videos-gifs-and-documents)) and refuses for every other recipient. Several files, or files with a body, go through `pij-rs sidecar telegram --file … [--body …]`. Never fabricate host process evidence or use a legacy fallback; extension-owned registration/receive stays owned by that extension.
 - **Control and bg are supported, not gaps:** remote compact/new/reload, compact-self and bg create/list/tail/kill remain shipped. Controls carry no body; acceptance is not execution. Paneless controls refuse. Copilot refuses new/reload; Copilot compact queues on `delivery-control:<seat>` and is typed into its pane through the same gates as Claude's, and it also waits for a settled idle (`idle` on two reads 250 ms apart) ([plan 186](copilot-native-extension.md)); order across that kind and the native body kind is by row id among due rows, not strict FIFO, in both directions: a compact may run before later pending bodies, and a compact sent just before a body usually runs after it, because the extension claims the body first and the compact then waits for that turn. new/reload require self or recorded parent plus target arming, not a prime role. Never replace refusal with slash text or sendkeys. bg remains daemon-owned detached execution (in the caller's cwd unless `--cwd`, under the daemon's umask; only the runner's own exit receipts are written 0600; optional `--timeout` ends it with a TIMEOUT turn; `list` shows running time and duration; `--events` makes an event source whose child fires `pij bg emit` / `POST /v1/bg/{job}/emit`, authenticated by its per-job `PIJ_BG_TOKEN` outside the daemon-key ring, batched per `--min-interval`/`--inline-max`, held as FYIs with `--fyi`, and routed to the owner's prime instead of waking a cold owner (a cold prime still takes it, Jordan 2026-12-07, its wake audited as `send.cold-wake-forced` with reason `recipient is a prime`; only a gone prime, or none, sends it to Telegram); its prime is the nearest ancestor that is a current designated prime (a project's `prime_id` or the machine's current designation; a legacy `prime` role row never counts, C24), else the prime of the project its or an ancestor's open task names, else of the project whose repo holds its or an ancestor's folder, else the designated prime, never the owner itself) with durable completion injection (a final turn whose owner is gone, tombstoned or no seat at all, waits up to 24 h for a revive, looked at once a minute, then goes once to the owner's prime, warm or cold (audited the same way), or Telegram when that prime is gone or there is none, with the job's log path, F139), bounded server-side log reads and owner/parent authorization; it introduces no answer queue cancellation.
 - **Native commit-trailers data gap:** forwarding is supported, but `commit_trailers::run` currently calls `derive` with no repository-designation input and does not query current assignment. It reads role-joined self/local seats, then uses a complete recorded-parent root as the explicit interim fallback. `Pij-Plan` derives from worktree path, branch or local flow context. Do not claim designation/current-assignment lookup or use stale legacy rows to fill either gap.
 - **StateCard:** inspect its `unsupported` notes instead of manufacturing missing telemetry/lifecycle fields. Optional/null role is absence of assertion, not proof that the role port is unavailable.

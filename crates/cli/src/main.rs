@@ -458,7 +458,7 @@ enum Command {
     },
     /// Durably enqueue one message as the acting seat.
     #[command(
-        after_long_help = "Examples:\n  pij send <id> 'hello'   (the pij shim forwards this form unchanged)\n  pij send role:<id>[/<instance>] 'hello' [--reply wake|fyi|none] [--limit 45m]   (to whoever holds the role)\n  pij-rs send --to <id> --body 'hello'\n  pij-rs send --to <id> --body-file -\n  pij-rs send --to <id> --fyi --body 'merged #452, nothing needed from you' (nothing for them to do: held, wakes no one)\n  pij-rs send --to <id> --force --reason 'prod is down' --body '...' (wake a cold seat anyway; audited)"
+        after_long_help = "Examples:\n  pij send <id> 'hello'   (human seats wait 10 minutes for an answer; agents do not wait)\n  pij send <id> 'hello' --wait 5000   (human seat, milliseconds; --no-wait sends only)\n  pij reply 'thanks' --no-wait   (answers the last CLI inbox read since daemon start)\n  pij send role:<id>[/<instance>] 'hello' [--reply wake|fyi|none] [--limit 45m]   (to whoever holds the role)\n  pij-rs send --to <id> --body 'hello'\n  pij-rs send --to <id> --body-file -\n  pij-rs send --to <id> --fyi --body 'merged #452, nothing needed from you' (nothing for them to do: held, wakes no one)\n  pij-rs send --to <id> --force --reason 'prod is down' --body '...' (wake a cold seat anyway; audited)"
     )]
     Send {
         /// Assert the derived sending seat. Omit to use PIJ_SESSION_ID or TMUX_PANE.

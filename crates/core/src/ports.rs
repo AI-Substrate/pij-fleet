@@ -563,6 +563,17 @@ pub enum BatchEnqueue {
     },
 }
 
+/// Only new mail from the addressed seat can answer a human send.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct AnswerFilter {
+    /// Seat and optional machine, in the same namespace as the original send.
+    pub sender: crate::model::Destination,
+    /// Prefer an explicit reply over other eligible mail, FIFO within each group.
+    pub sent_id: String,
+    /// Queue high-water mark taken immediately before sending.
+    pub after: JobId,
+}
+
 /// The job queue every delivery and sidecar rides on (R4).
 #[async_trait]
 pub trait Queue: Send + Sync {
@@ -604,6 +615,26 @@ pub trait Queue: Send + Sync {
     /// job per `serial_key` is claimed at a time, so two workers never act on
     /// one entity concurrently.
     async fn claim(&self, kinds: &[String], worker: &str) -> Result<Option<(JobId, Job)>>;
+
+    /// Record a boundary before sending, so old unread mail is never an answer.
+    async fn answer_boundary(&self) -> Result<JobId> {
+        Err(crate::error::PijError::Adapter {
+            adapter: "queue".into(),
+            message: "this queue does not support waiting for answers".into(),
+        })
+    }
+
+    /// Select and claim atomically, without leasing or reordering other mail.
+    async fn claim_answer(
+        &self,
+        _seat: &SeatId,
+        _filter: &AnswerFilter,
+    ) -> Result<Option<(JobId, Job)>> {
+        Err(crate::error::PijError::Adapter {
+            adapter: "queue".into(),
+            message: "this queue does not support filtered claims".into(),
+        })
+    }
 
     /// Claim an OMP/Pi extension inbox, using a short lease for body rows only.
     /// Controls retain the ordinary lease and unknown-execution terminal semantics.

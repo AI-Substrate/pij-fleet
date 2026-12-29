@@ -724,6 +724,50 @@ struct QueueState {
 }
 
 impl FakeQueue {
+    fn take_ready(
+        &self,
+        kinds: &[String],
+        worker: &str,
+        answer: Option<&pij_core::ports::AnswerFilter>,
+    ) -> Result<Option<(JobId, Job)>> {
+        let mut state = self.state.lock().expect("fake queue mutex");
+        let now = state.now;
+        let index = state
+            .live
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (id, job))| {
+                if !kinds.contains(&job.kind)
+                    || state
+                        .claimed
+                        .values()
+                        .any(|(busy, _)| busy.serial_key == job.serial_key)
+                    || state.not_before.get(&id.0).is_some_and(|at| *at > now)
+                {
+                    return None;
+                }
+                let Some(filter) = answer else {
+                    return Some((false, index));
+                };
+                if *id <= filter.after || job.dedupe_origin != filter.sender.machine {
+                    return None;
+                }
+                let payload = serde_json::from_str::<serde_json::Value>(&job.payload).ok()?;
+                (payload["from"] == filter.sender.seat.as_str())
+                    .then_some((payload["in_reply_to"] != filter.sent_id, index))
+            })
+            .min();
+        let Some((_, index)) = index else {
+            return Ok(None);
+        };
+        let (id, job) = state.live.remove(index);
+        state
+            .claimed
+            .insert(id.0, (job.clone(), worker.to_string()));
+        state.claimed_at.insert(id.0, now);
+        Ok(Some((id, job)))
+    }
+
     /// An empty queue with a configured per-recipient delivered-id bound.
     ///
     /// # Errors
@@ -974,34 +1018,23 @@ impl Queue for FakeQueue {
     }
 
     async fn claim(&self, kinds: &[String], worker: &str) -> Result<Option<(JobId, Job)>> {
-        let mut state = self.state.lock().expect("fake queue mutex");
-        let busy: Vec<String> = state
-            .claimed
-            .values()
-            .map(|(job, _)| job.serial_key.clone())
-            .collect();
-        // not-before eligibility, so a backoff test can ADVANCE A CLOCK instead of
-        // sleeping. The real queue gates on `unixepoch()`; a fake that ignored the
-        // delay would let "the same semantics" be false in the one direction that
-        // matters — a retried row claimable instantly.
-        let now = state.now;
-        let ready: Vec<u64> = state
-            .not_before
-            .iter()
-            .filter(|(_, at)| **at > now)
-            .map(|(id, _)| *id)
-            .collect();
-        let Some(index) = state.live.iter().position(|(id, job)| {
-            kinds.contains(&job.kind) && !busy.contains(&job.serial_key) && !ready.contains(&id.0)
-        }) else {
-            return Ok(None);
-        };
-        let (id, job) = state.live.remove(index);
-        state
-            .claimed
-            .insert(id.0, (job.clone(), worker.to_string()));
-        state.claimed_at.insert(id.0, now);
-        Ok(Some((id, job)))
+        self.take_ready(kinds, worker, None)
+    }
+
+    async fn answer_boundary(&self) -> Result<JobId> {
+        Ok(JobId(self.state.lock().expect("fake queue mutex").next_id))
+    }
+
+    async fn claim_answer(
+        &self,
+        seat: &SeatId,
+        filter: &pij_core::ports::AnswerFilter,
+    ) -> Result<Option<(JobId, Job)>> {
+        self.take_ready(
+            &[pij_core::delivery::delivery_kind(seat)],
+            seat.as_str(),
+            Some(filter),
+        )
     }
 
     async fn claim_extension(

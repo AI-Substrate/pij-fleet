@@ -245,7 +245,8 @@ async fn any_invalid_line_runs_nothing() {
     for (bad, why) in [
         ("rm -rf /tmp/x", "`rm` cannot run in a block"),
         ("send pij-x 'unbalanced", "unclosed ' quote"),
-        ("send pij-x --wait hi", "rs cannot serve `pij send --wait`"),
+        ("send pij-x --wait hi", "positive integer duration"),
+        ("send pij-x hi --wait 100", "a turn-end block cannot wait"),
         (
             "send pij-x --body-file /etc/hosts",
             "a block cannot read a body file",

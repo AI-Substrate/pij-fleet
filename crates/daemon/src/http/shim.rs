@@ -55,8 +55,10 @@ use std::time::Duration;
 
 use axum::extract::{Query, State};
 use axum::response::Response;
-use pij_core::model::{Destination, Harness, Msg, SeatDescriptor, SeatId};
-use pij_core::ports::SeatFilter;
+use pij_core::model::{
+    DeliveryOutcome, Destination, Envelope, Harness, Msg, Receipt, SeatDescriptor, SeatId,
+};
+use pij_core::ports::{AnswerFilter, SeatFilter};
 
 use super::identity::{self, CallerContext, Resolved};
 use super::{AppState, envelope, internal, refused};
@@ -234,11 +236,28 @@ pub(crate) struct ShimRequest {
     /// (`cli.ts`, plan 093 D4). Same defect, avoided the same way.
     #[serde(default)]
     pub body_literal: Option<String>,
+    /// A second request, on the ordinary pull route, after a human send.
+    pub answer: Option<AnswerWait>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct AnswerWait {
+    reader: SeatId,
+    filter: AnswerFilter,
+    ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendWait {
+    Automatic,
+    Never,
+    Millis(u64),
 }
 
 /// One parsed `pij send` invocation, in the only shapes rs serves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SendCall {
+    wait: SendWait,
     /// `<seat>` or `<seat>@<machine>` (plan 164); a bare id is always local.
     pub to: Destination,
     pub body: String,
@@ -260,6 +279,12 @@ pub(crate) struct SendCall {
     pub project: Option<String>,
 }
 
+impl SendCall {
+    pub(crate) fn explicit_wait(&self) -> bool {
+        matches!(self.wait, SendWait::Millis(_))
+    }
+}
+
 /// The recipient whose renderer is Telegram: it is not a seat, it is the
 /// operator's phone, reached through the Telegram sidecar.
 pub(crate) const TELEGRAM_RECIPIENT: &str = "pij-telegram";
@@ -279,7 +304,8 @@ pub(crate) struct Attachment {
 ///
 /// ```text
 /// pij send <id> "<text>" | <id> --body-file <path|-> | --to <id> --to <id> "<text>"
-///          | <id> --command <name> [--wait] | <id> --fyi "<text>"
+///          | <id> "<text>" [--wait <ms> | --no-wait]
+///          | <id> --command <name> | <id> --fyi "<text>"
 ///          | <id> --force --reason "<why>" "<text>"
 ///          | pij-telegram --file <path> [--caption "<text>"]
 /// ```
@@ -300,6 +326,7 @@ pub(crate) fn parse_send(argv: &[String], body_literal: Option<&str>) -> Result<
     let mut in_reply_to = None;
     let mut fyi = false;
     let mut force = false;
+    let mut wait = SendWait::Automatic;
     let mut reason = None;
     let mut file: Option<String> = None;
     let mut caption: Option<String> = None;
@@ -432,12 +459,22 @@ pub(crate) fn parse_send(argv: &[String], body_literal: Option<&str>) -> Result<
                     })?;
                 *slot = Some(value.to_string());
             }
-            "wait" => {
-                return Err(
-                    "rs cannot serve `pij send --wait`: it blocks the sender on a reply, which \
-                     is a legacy inbox affordance rs has no equivalent for."
-                        .to_string(),
-                );
+            "wait" | "no-wait" => {
+                if wait != SendWait::Automatic {
+                    return Err("choose --wait <ms> or --no-wait only once".into());
+                }
+                wait = if token == "--no-wait" {
+                    SendWait::Never
+                } else if name == "no-wait" {
+                    return Err("--no-wait takes no value".into());
+                } else {
+                    let ms = token.split_once('=').map(|(_, value)| value)
+                        .or_else(|| rest.next())
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .filter(|ms| (1..=9_007_199_254_740_991).contains(ms))
+                        .ok_or("--wait needs a positive integer duration in milliseconds within the CLI's safe integer range")?;
+                    SendWait::Millis(ms)
+                };
             }
             other => return Err(format!("unknown send flag `--{other}`")),
         }
@@ -447,6 +484,11 @@ pub(crate) fn parse_send(argv: &[String], body_literal: Option<&str>) -> Result<
         return Err("usage: pij send <id> \"<text>\" (no recipient was given)".to_string());
     };
     let to = pij_core::address::parse_destination(to).map_err(|error| error.to_string())?;
+    if matches!(wait, SendWait::Millis(_))
+        && (file.is_some() || command.is_some() || fyi || to.seat.as_str().starts_with("role:"))
+    {
+        return Err("--wait is only for a message to a seat".into());
+    }
 
     if caption.is_some() && file.is_none() {
         return Err(
@@ -494,6 +536,7 @@ pub(crate) fn parse_send(argv: &[String], body_literal: Option<&str>) -> Result<
             );
         }
         return Ok(SendCall {
+            wait,
             to,
             body: String::new(),
             command: Some(command),
@@ -542,6 +585,7 @@ pub(crate) fn parse_send(argv: &[String], body_literal: Option<&str>) -> Result<
     }
 
     Ok(SendCall {
+        wait,
         to,
         body,
         command: None,
@@ -599,6 +643,7 @@ fn attachment_call(
         return Err("--file needs a path".to_string());
     }
     Ok(SendCall {
+        wait: SendWait::Never,
         to,
         body: String::new(),
         command: None,
@@ -710,6 +755,29 @@ pub(crate) async fn shim_send(State(state): State<AppState>, body: axum::body::B
     send_as_caller(&state, *request).await
 }
 
+fn parse_reply(
+    mut argv: Vec<String>,
+    body_literal: Option<&str>,
+    last: Option<crate::delivery::LastRead>,
+) -> Result<SendCall, String> {
+    let last = last.ok_or(
+        "nothing read by this seat since daemon start; read a message with pij inbox first",
+    )?;
+    argv.splice(
+        ..1,
+        [
+            "send".into(),
+            pij_core::address::render_destination(&last.sender),
+            format!("--in-reply-to={}", last.msg_id),
+        ],
+    );
+    let call = parse_send(&argv, body_literal)?;
+    if call.command.is_some() {
+        return Err("pij reply takes a message body, not a control command".into());
+    }
+    Ok(call)
+}
+
 /// One decoded shim send, sender derived from `request.caller`. The turn-end
 /// runner (plan 226) calls this for each `send` line, so a block's send meets
 /// exactly the parser, ladder and refusals `pij send` does.
@@ -741,9 +809,35 @@ pub(crate) async fn send_as_caller(state: &AppState, request: ShimRequest) -> Re
         )
         .await;
     }
-    let call = match parse_send(&request.argv, request.body_literal.as_deref()) {
+    let caller = request.caller.as_ref();
+    let (parsed, reply_sender) = if request.argv.first().is_some_and(|verb| verb == "reply") {
+        let sender = match subject(state, "pij reply", caller).await {
+            Ok(seat) => seat,
+            Err(response) => return *response,
+        };
+        let last = state.services.delivery.last_read(&sender.id);
+        (
+            parse_reply(request.argv, request.body_literal.as_deref(), last),
+            Some(sender),
+        )
+    } else {
+        (
+            parse_send(&request.argv, request.body_literal.as_deref()),
+            None,
+        )
+    };
+    let call = match parsed {
         Ok(call) => call,
-        Err(why) => return refused(SEND, why),
+        Err(why) => {
+            return refused(
+                if reply_sender.is_some() {
+                    "pij reply"
+                } else {
+                    SEND
+                },
+                why,
+            );
+        }
     };
     if let Some(attachment) = call.attachment {
         return send_attachment(state, request.caller.as_ref(), attachment).await;
@@ -764,10 +858,24 @@ pub(crate) async fn send_as_caller(state: &AppState, request: ShimRequest) -> Re
         )
         .await;
     }
-    let from = match subject(state, SEND, request.caller.as_ref()).await {
-        Ok(seat) => seat.id,
-        Err(response) => return *response,
+    let sender = match reply_sender {
+        Some(sender) => sender,
+        None => match subject(state, SEND, caller).await {
+            Ok(seat) => seat,
+            Err(response) => return *response,
+        },
     };
+    let human = human_pull(&sender);
+    if !human && call.explicit_wait() {
+        return refused(
+            SEND,
+            "only a human seat can use --wait; agents send without waiting",
+        );
+    }
+    if human && request.caller.as_ref().and_then(|c| c.pane.as_ref()) != sender.pane.as_ref() {
+        return refused(SEND, "send from the human seat's own tmux pane");
+    }
+    let from = sender.id;
     let msg_id = state.services.delivery.next_message_id();
     // The shim derives its sender from the caller, so the reply check binds.
     let reply = match super::reply_sender(
@@ -814,6 +922,30 @@ pub(crate) async fn send_as_caller(state: &AppState, request: ShimRequest) -> Re
         }
         return response;
     }
+    let answer = if human
+        && !call.fyi
+        && call.wait != SendWait::Never
+        && call.to.seat.as_str() != TELEGRAM_RECIPIENT
+    {
+        let after = match state.services.queue.answer_boundary().await {
+            Ok(id) => id,
+            Err(error) => return internal(SEND, error),
+        };
+        Some(AnswerWait {
+            reader: from.clone(),
+            filter: AnswerFilter {
+                sender: call.to.clone(),
+                sent_id: msg_id.clone(),
+                after,
+            },
+            ms: match call.wait {
+                SendWait::Millis(ms) => ms,
+                _ => pij_store::queue::HUMAN_ANSWER_WAIT_MS,
+            },
+        })
+    } else {
+        None
+    };
     // `seat@machine`: the receiving daemon applies its own cold-wake guard and
     // holds its own FYIs (plan 164 ruling 6); this one only forwards.
     if call.to.machine.is_some() {
@@ -831,6 +963,7 @@ pub(crate) async fn send_as_caller(state: &AppState, request: ShimRequest) -> Re
                 force: call.force,
                 reason: call.reason,
             },
+            answer,
         )
         .await;
     }
@@ -896,16 +1029,29 @@ pub(crate) async fn send_as_caller(state: &AppState, request: ShimRequest) -> Re
                     super::note_turn_wait(state, &recipient, &mut receipt).await;
                 }
             }
-            super::envelope(
-                axum::http::StatusCode::OK,
-                &pij_core::model::Envelope::ok(SEND, receipt),
-            )
+            send_receipt(SEND, receipt, answer)
         }
         // Every failure below is a REFUSAL with an envelope, never a bare status:
         // the shim classifies an undecodable 404/405 as route absence and falls
         // back to legacy, which would send the message from the other store.
         Err(error) => super::send_failure(SEND, error),
     }
+}
+
+pub(crate) fn send_receipt(
+    command: &str,
+    receipt: Receipt,
+    answer: Option<AnswerWait>,
+) -> Response {
+    let accepted = matches!(
+        receipt.outcome,
+        DeliveryOutcome::Queued { .. } | DeliveryOutcome::Delivered { .. }
+    );
+    let mut result = Envelope::ok(command, receipt);
+    if accepted && let Some(answer) = answer {
+        result.details = Some(serde_json::json!({"answer_wait":answer}));
+    }
+    envelope(axum::http::StatusCode::OK, &result)
 }
 
 /// `POST /v1/shim/inbox` — claim this seat's mail, reader DERIVED.
@@ -927,6 +1073,17 @@ pub(crate) async fn shim_inbox(State(state): State<AppState>, body: axum::body::
         Err(response) => return *response,
     };
     let human = human_pull(&reader);
+    if let Some(answer) = &request.answer
+        && (!human
+            || answer.reader != reader.id
+            || answer.ms == 0
+            || wait != InboxWait::Timeout(Duration::from_millis(answer.ms)))
+    {
+        return refused(
+            INBOX,
+            "an answer wait requires the original human seat and a finite timeout",
+        );
+    }
     let pull = paneless_pull(&reader) || human;
     if wait != InboxWait::NoWait && !pull {
         return refused(
@@ -978,6 +1135,7 @@ pub(crate) async fn shim_inbox(State(state): State<AppState>, body: axum::body::
                 },
                 &identity,
                 state.services.liveness.as_ref(),
+                request.answer.as_ref().map(|a| &a.filter),
             )
             .await
     } else {
@@ -1031,7 +1189,7 @@ pub(crate) async fn shim_inbox_ack(
     match state
         .services
         .delivery
-        .acknowledge_inbox(&reader.id, request.job_id, &identity, None)
+        .acknowledge_cli_read(&reader.id, request.job_id, &identity)
         .await
     {
         Ok(acknowledged) => super::envelope(
@@ -1256,10 +1414,66 @@ async fn subject(
 
 #[cfg(test)]
 mod role_flag_tests {
-    use super::parse_send;
+    use super::{SendWait, parse_reply, parse_send};
 
     fn argv(tokens: &[&str]) -> Vec<String> {
         tokens.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn reply_requires_the_last_read_and_uses_its_address_and_id() {
+        let last = crate::delivery::LastRead {
+            sender: pij_core::model::Destination {
+                seat: "pij-peer".into(),
+                machine: Some("lab".into()),
+            },
+            msg_id: "original".into(),
+        };
+        let args = argv(&["reply", "two words", "--no-wait"]);
+        assert!(
+            parse_reply(args.clone(), None, None)
+                .unwrap_err()
+                .contains("nothing read")
+        );
+        let call = parse_reply(args, None, Some(last.clone())).unwrap();
+        assert_eq!(call.to, last.sender);
+        assert_eq!(call.in_reply_to.as_deref(), Some("original"));
+        assert_eq!(call.body, "two words");
+        assert_eq!(call.wait, SendWait::Never);
+        assert!(
+            parse_reply(
+                argv(&["reply", "x", "--in-reply-to", "other"]),
+                None,
+                Some(last)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn answer_wait_is_finite_unambiguous_and_only_for_seat_bodies() {
+        let parse = |args: &[&str]| parse_send(&argv(args), None).map(|call| call.wait);
+        assert_eq!(parse(&["send", "peer", "hi"]), Ok(SendWait::Automatic));
+        assert_eq!(
+            parse(&["send", "peer", "hi", "--wait", "25"]),
+            Ok(SendWait::Millis(25))
+        );
+        assert_eq!(
+            parse(&["send", "peer", "hi", "--no-wait"]),
+            Ok(SendWait::Never)
+        );
+        for invalid in [
+            &["send", "peer", "hi", "--wait"][..],
+            &["send", "peer", "hi", "--wait=0"],
+            &["send", "peer", "hi", "--wait", "x"],
+            &["send", "peer", "hi", "--no-wait", "--wait=1"],
+            &["send", "peer", "hi", "--wait=1", "--wait=2"],
+            &["send", "peer", "--fyi", "hi", "--wait=1"],
+            &["send", "peer", "--command", "compact", "--wait=1"],
+            &["send", "role:reader", "hi", "--wait=1"],
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid:?}");
+        }
     }
 
     /// Plan 199: the shim carries `--reply`, `--limit` and `--project` to the
