@@ -779,7 +779,8 @@ bounce-rs:
     sh harness/scripts/install-pij-rs.sh "$built" "$bin" >/dev/null
     bin="$bin/pij-rs"
     managed=no
-    if [ "$(uname -s)" = Linux ]; then
+    os=$(uname -s)
+    if [ "$os" = Linux ]; then
       managed=$(bash harness/scripts/rs-systemd.sh state)
     fi
     old=$(lsof -nP -iTCP:7461 -sTCP:LISTEN -t || true)
@@ -893,9 +894,14 @@ bounce-rs:
               else
                 unsafe=""
                 while IFS= read -r line; do
+                  # Only bound paths (n/...), never unnamed sockets (ntype=...).
                   case $line in
                     n/*) ;;
                     *) continue ;;
+                  esac
+                  # Linux lsof appends the socket type; on Darwin it is literal path text.
+                  case "$os:$line" in
+                    Linux:*" type=STREAM" | Linux:*" type=DGRAM") line=${line% type=*} ;;
                   esac
                   case $line in
                     *^*)

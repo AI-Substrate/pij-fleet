@@ -677,6 +677,9 @@ fn bounce_with_tmux(old: &OldDaemon, tmux: Option<&str>, env: &[(&str, &str)]) -
         ("socket-lsof", socket_lsof),
         ("id", id),
     ];
+    if env.contains(&("FAKE_OS", "Linux")) {
+        fakes.extend([("uname", "echo Linux"), ("systemctl", "echo inactive")]);
+    }
     fakes.extend(tmux.map(|body| ("tmux", body)));
     let mut env = env.to_vec();
     env.push(("PIJ_BOUNCE_LSOF", "@OUT@/bin/socket-lsof"));
@@ -727,6 +730,32 @@ const REFUSED_TMUX: &str = "mkdir -p '@OUT@/real' '@OUT@/shut' && chmod 000 '@OU
 fn unshut(scratch: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(scratch.join("shut"), std::fs::Permissions::from_mode(0o700));
+}
+
+#[test]
+fn bounce_rs_strips_only_linux_lsof_socket_types_before_checking_holders() {
+    // A literal suffixed file makes a missed live holder look unrelated, not unreadable.
+    let tmux = format!(
+        "mkdir -p '@OUT@/run/user/1000' '@OUT@/real'\n\
+         : > '@OUT@/run/user/1000/bus'; : > '@OUT@/real/default type=STREAM'\n\
+         {REFUSED_TMUX}"
+    );
+    let others = "ntype=STREAM\nntype=DGRAM\nn@OUT@/run/user/1000/bus type=STREAM\nn@OUT@/real/o\\tx type=DGRAM";
+    for (os, held, allowed) in [
+        ("Linux", others, true),
+        ("Linux", "n@OUT@/alias/default type=STREAM", false),
+        ("Linux", "n@OUT@/real/unlinked type=DGRAM", false),
+        ("Linux", "n@OUT@/real type=UNKNOWN", false),
+        ("Darwin", "n@OUT@/run/user/1000/bus type=STREAM", false),
+    ] {
+        let old = OldDaemon::start();
+        let env = [("FAKE_OS", os), ("FAKE_HELD", held)];
+        let (scratch, ok) = bounce_with_tmux(&old, Some(&tmux), &env);
+        unshut(&scratch);
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert_eq!(ok, allowed, "{env:?}");
+        assert_eq!(old.stopped(), allowed, "{env:?}: old daemon stopped");
+    }
 }
 
 /// F242: no server, or no `_pij` (a first boot), has nothing to protect.
