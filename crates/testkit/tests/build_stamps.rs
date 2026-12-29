@@ -733,28 +733,35 @@ fn unshut(scratch: &Path) {
 }
 
 #[test]
-fn bounce_rs_strips_only_linux_lsof_socket_types_before_checking_holders() {
-    // A literal suffixed file makes a missed live holder look unrelated, not unreadable.
-    let tmux = format!(
-        "mkdir -p '@OUT@/run/user/1000' '@OUT@/real'\n\
-         : > '@OUT@/run/user/1000/bus'; : > '@OUT@/real/default type=STREAM'\n\
-         {REFUSED_TMUX}"
-    );
-    let others = "ntype=STREAM\nntype=DGRAM\nn@OUT@/run/user/1000/bus type=STREAM\nn@OUT@/real/o\\tx type=DGRAM";
-    for (os, held, allowed) in [
-        ("Linux", others, true),
-        ("Linux", "n@OUT@/alias/default type=STREAM", false),
-        ("Linux", "n@OUT@/real/unlinked type=DGRAM", false),
-        ("Linux", "n@OUT@/real type=UNKNOWN", false),
-        ("Darwin", "n@OUT@/run/user/1000/bus type=STREAM", false),
+fn bounce_rs_only_linux_refusal_proves_no_listener_without_a_holder_read() {
+    for (os, tmux, allowed, reads_holders) in [
+        ("Linux", REFUSED_TMUX, true, false),
+        ("Darwin", REFUSED_TMUX, false, true),
+        (
+            "Linux",
+            "echo 'no server running on /tmp/stale' >&2; exec /bin/sleep 30",
+            false,
+            false,
+        ),
+        (
+            "Linux",
+            "echo 'error connecting to /tmp/live (Resource temporarily unavailable)' >&2; exit 1",
+            false,
+            false,
+        ),
     ] {
         let old = OldDaemon::start();
-        let env = [("FAKE_OS", os), ("FAKE_HELD", held)];
-        let (scratch, ok) = bounce_with_tmux(&old, Some(&tmux), &env);
+        let env = [
+            ("FAKE_OS", os),
+            ("FAKE_HELD", "n/proc/self/fd/12/attach type=SEQPACKET"),
+        ];
+        let (scratch, ok) = bounce_with_tmux(&old, Some(tmux), &env);
+        let queried = scratch.join("socket-lsof.args").exists();
         unshut(&scratch);
         let _ = std::fs::remove_dir_all(&scratch);
-        assert_eq!(ok, allowed, "{env:?}");
-        assert_eq!(old.stopped(), allowed, "{env:?}: old daemon stopped");
+        assert_eq!(queried, reads_holders, "{os}: {tmux}: socket holder lookup");
+        assert_eq!(ok, allowed, "{os}: {tmux}");
+        assert_eq!(old.stopped(), allowed, "{os}: {tmux}: old daemon stopped");
     }
 }
 
