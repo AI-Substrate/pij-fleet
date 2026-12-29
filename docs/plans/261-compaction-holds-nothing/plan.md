@@ -1,4 +1,4 @@
-# Plan 258 — Settle `compaction_wakes` as `holds-nothing` without waiting `COMPACT_SETTLE_MS` (Outpost 120 P6)
+# Plan 261 — Settle `compaction_wakes` as `holds-nothing` without waiting `COMPACT_SETTLE_MS` (Outpost 120 P6)
 
 ## Context & Evidence
 

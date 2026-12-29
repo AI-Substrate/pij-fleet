@@ -18,7 +18,7 @@
 //!    `seat.activity` idle, or a message pushed to it): settled `resumed`;
 //! 4. it holds nothing (no open role holding, no open claim): settled
 //!    `holds-nothing` right away, without waiting out [`COMPACT_SETTLE_MS`],
-//!    `idle`, or queue drain (plan 258);
+//!    `idle`, or queue drain (plan 261);
 //! 5. the delivery is under [`COMPACT_SETTLE_MS`] old, the seat isn't idle, or
 //!    something is queued for it: wait;
 //! 6. otherwise it is marked `woken` FIRST (refused, and left pending, if a
@@ -189,7 +189,7 @@ async fn step(
         }
     }
     // A failed read is never "holds nothing" (review of #167, F001): the row
-    // waits for the next round. Checked before the settle wait (plan 258) so a
+    // waits for the next round. Checked before the settle wait (plan 261) so a
     // seat holding no open role or claim settles `holds-nothing` on the first
     // round after delivery instead of waiting out COMPACT_SETTLE_MS.
     let mut held: Vec<String> = match try_holdings_of(services, &seat.id).await {

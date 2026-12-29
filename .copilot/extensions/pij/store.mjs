@@ -2748,13 +2748,14 @@ export class NativeBridge {
 			nativeId = await this.nativeRpc("native.send", () =>
 				this.native.send({ prompt, mode: "immediate" }),
 			);
-			throwIfStopped(signal);
-			if (!nonempty(nativeId))
-				throw new NativeError("Native send returned no message ID; acceptance ambiguous");
 		} catch (error) {
-			if (onSendFailure) await onSendFailure();
+			// A deadline aborts the receiver; the send can still commit after we stop.
+			if (onSendFailure && !signal.aborted) await onSendFailure();
 			throw error;
 		}
+		throwIfStopped(signal);
+		if (!nonempty(nativeId))
+			throw new NativeError("Native send returned no message ID; acceptance ambiguous");
 		completion.bind(nativeId);
 		await this.journal.accept(message, nativeId, {
 			possibleRepeat: completion.markedPossibleRepeat,
@@ -2868,9 +2869,8 @@ export class NativeBridge {
 			let rolledBack = false;
 			try {
 				record = await this.enqueue(message, completion, async () => {
-					await this.journal.rollbackRearm(message, record.nativeId, {
-						possibleRepeat: record.possibleRepeat === true,
-					});
+					await this.journal.rollbackRearm(message, record.nativeId, { possibleRepeat });
+					if (possibleRepeat) discarded.markPossibleRepeat();
 					this.completion = discarded;
 					rolledBack = true;
 					this.emit("native-requeue-failed", { jobId: claim.job_id });

@@ -380,7 +380,7 @@ queued items are neither converted nor replayed by this change.
 ## Receipt grades and failures
 
 A daemon `reader-read` receipt means the native harness **consumed** the matching
-message, proven by `user.message.data.messageId`; native acceptance alone is not
+message, normally proven by `user.message.data.messageId`; native acceptance alone is not
 acknowledged. This is **not** model completion. Public native events carry distinct
 event `id` and `data.messageId`. Accepted duplicates recover consumption evidence
 from native history without re-injection. A crash across native acceptance and
@@ -398,16 +398,27 @@ cursors hold receiving without an unproven ACK or reinjection.
 A correlated abort closes the consumed message's turn, not successful inference.
 Picker resubmission with a different native message ID never grants another Pij ACK.
 
-If an interrupt removes an accepted envelope before consumption, recovery waits
-for a fresh post-send turn/idle boundary. It requires all three facts: fresh
-history lacks the message, the supported native queue/steering snapshot no longer
-contains it, and no potentially consuming turn is processing. A queued item awaiting
-a later run is a **no-duplicate brake**, never a reason to resend. Recovery retains
-the same unacknowledged daemon claim, durably reserves an exclusive retry intent
-keyed by the old native ID, then re-injects once and waits for new consumption.
-The timeline reports `📨 re-queued 1 pij messages after interrupt`. Unsupported
-or ambiguous recovery proof holds safely rather than guessing or fabricating a
-human-typing hold. A crash during native submission can still leave an ambiguous intent.
+In a live session, a fresh post-send run boundary lets the receiver check whether
+an interrupt discarded an accepted message. On resume, finishing history replay
+from the beginning also permits that check, even if the session stays idle.
+Only during recovery can a foreground `user.message` with a different native ID
+prove consumption by matching the exact injected text, including the sender,
+`msg_id` and any repeat notice.
+
+Before retrying, the receiver checks for consumption, queued delivery and a
+processing turn. On resume it also checks the forward history against a backward
+window and repeats the queue and processing checks. Any queued item, pending or
+in-flight steering, withdrawable turn, or intervening activity defers the resend.
+The receiver keeps the unacknowledged claim and reserves an exclusive retry
+intent against the old native ID. A resume retry carries a `[possible repeat: …]`
+notice because consumption can still race submission. Acceptance alone never
+earns an ACK.
+
+If the SDK rejects a retry, the receiver restores the old acceptance with the
+attempted prompt's repeat marker. Replay can then recognize a committed copy
+before retrying again. A deadline or a response without a native ID leaves the
+intent pending, as can a crash during submission. Pending intents hold receiving
+even on resume, without automatic reinjection or ACK.
 
 The extension claims with native-session/host-incarnation evidence and checks the
 daemon's echoed proof before injecting. Missing support cannot silently downgrade
