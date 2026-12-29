@@ -117,6 +117,15 @@ if (process.env.PIJ_NATIVE_EXTENSION_TEST === "1") {
           emit({kind:'stop-result', returned: result !== undefined, result: result ?? null});
           return;
         }
+        if (input.preToolUse !== undefined) {
+          const handler = hooks?.onPreToolUse;
+          const result = handler && await handler(
+            {sessionId: session.sessionId, timestamp: new Date(), workingDirectory: process.cwd(), toolName: input.preToolUse.toolName, toolArgs: input.preToolUse.toolArgs},
+            {sessionId: session.sessionId},
+          );
+          emit({kind:'pretool-result', returned: result !== undefined, result: result ?? null});
+          return;
+        }
         const tool = config.tools?.definitions?.find((definition) => definition.name === 'pij_send');
         const result = tool ? await tool.handler(input, {sessionId:session.sessionId}) : null;
         emit({kind:'tool-result',result});
@@ -376,6 +385,7 @@ if (process.env.PIJ_NATIVE_EXTENSION_TEST === "1") {
 			PIJ_NATIVE_TEST_EXECUTABLE: kernelExecutable,
 			PIJ_NATIVE_TEST_CLOCK: controlledClock ? "1" : "0",
 			PIJ_NATIVE_TEST_READ_FAIL: startupReadFails ? "1" : "0",
+			PIJ_BROAD_KILL_MODE: "enforce",
 		};
 		for (const name of ["TMUX", "TMUX_PANE", "PIJ_SESSION_ID", "PIJ_SPAWN_ID", "PIJ_PARENT_ID"])
 			delete env[name];
@@ -946,6 +956,33 @@ if (process.env.PIJ_NATIVE_EXTENSION_TEST === "1") {
 		assert.match(f.events.find((e) => e.kind === "native-send").input.prompt, /SHELL_NONCE_137/);
 		assert.equal(f.events.filter((event) => event.kind === "native-log").length, 0);
 		assert.equal(f.stdout(), "");
+	});
+
+	test("Copilot pre-tool guard denies broad kills and allows exact PIDs and text", async (t) => {
+		const f = await launch(t, { typingSnapshots: [{ state: "unavailable" }] });
+		await f.waitFor("joined");
+		const answer = async (toolName, command) => {
+			const seen = f.events.filter((event) => event.kind === "pretool-result").length;
+			f.child.stdin.write(
+				`${JSON.stringify({ preToolUse: { toolName, toolArgs: { command } } })}\n`,
+			);
+			return f.waitFor(
+				"pretool-result",
+				(event) => f.events.filter((e) => e.kind === "pretool-result").indexOf(event) === seen,
+			);
+		};
+
+		assert.equal(
+			(await answer("bash", 'pkill -f "fight/tests/test_smooth.gd" -u $USER')).result
+				.permissionDecision,
+			"deny",
+		);
+		const exact = await answer("bash", "kill 123");
+		assert.equal(exact.returned, false);
+		const quoted = await answer("bash", 'echo "pkill -f old-worker"');
+		assert.equal(quoted.returned, false);
+		const read = await answer("read_file", "pkill -f old-worker");
+		assert.equal(read.returned, false);
 	});
 
 	test("typed prompt claims held FYIs once and passes the daemon block through byte for byte", async (t) => {

@@ -50,6 +50,370 @@ export const TURN_END_ROUTE = "/v1/turn-end";
 export const TURN_END_TIMEOUT_MS = 30000;
 /** F212: the daemon route a lost Copilot login is reported to. */
 export const AUTH_ERROR_ROUTE = "/v1/seat/auth-error";
+
+const SHELL_TOOL_NAMES = new Set([
+	"bash",
+	"shell",
+	"sh",
+	"terminal",
+	"run_in_terminal",
+	"run_in_terminal_command",
+	"run_terminal_command",
+	"run_command",
+]);
+export const BROAD_KILL_WORK_LIMIT = 64 * 1024;
+export const BROAD_KILL_DEPTH_LIMIT = 32;
+
+const SAFE_PGREP = `pgrep -u "$USER" -fl 'pattern'`;
+export const SAFE_REFUSAL = `Broad process kills are not allowed in shared Pij seats. List owned processes first with ${SAFE_PGREP}, then stop only a PID you recorded when YOU started it: kill <pid>.`;
+
+function normalizeMode(value) {
+	return value === "off" || value === "log" || value === "enforce" ? value : "log";
+}
+export const BROAD_KILL_MODE = normalizeMode(process.env.PIJ_BROAD_KILL_MODE);
+
+function logCategory(category) {
+	console.error(`[pij-native] ${JSON.stringify({ kind: "broad-kill-guard-category", category })}`);
+}
+
+function isShellTool(toolName) {
+	if (typeof toolName !== "string") return false;
+	return SHELL_TOOL_NAMES.has(toolName.toLowerCase().replace(/[^a-z0-9]+/g, "_"));
+}
+
+function shellCommandArg(toolArgs) {
+	if (!toolArgs || typeof toolArgs !== "object" || Array.isArray(toolArgs)) return undefined;
+	for (const key of ["command", "cmd", "script"]) {
+		if (typeof toolArgs[key] === "string") return toolArgs[key];
+	}
+	return undefined;
+}
+
+function baseName(word) {
+	const last = word.lastIndexOf("/");
+	return (last >= 0 ? word.slice(last + 1) : word).replace(/^["']|["']$/g, "");
+}
+
+function normalizedWord(word) {
+	let value = word;
+	while (
+		(value.startsWith('"') && value.endsWith('"')) ||
+		(value.startsWith("'") && value.endsWith("'"))
+	)
+		value = value.slice(1, -1);
+	value = value.replace(/^[({]+/, "").replace(/[)}]+$/, "");
+	return value;
+}
+
+function unwrapWrappers(words) {
+	let i = 0;
+	while (i < words.length) {
+		const exe = baseName(normalizedWord(words[i]));
+		if (exe === "sudo") {
+			i++;
+			while (i < words.length) {
+				const value = normalizedWord(words[i]);
+				if (value === "-u" || value === "-g" || value === "-h" || value === "-p") {
+					i += 2;
+					continue;
+				}
+				if (value.startsWith("-")) {
+					i++;
+					continue;
+				}
+				break;
+			}
+			continue;
+		}
+		if (exe === "env") {
+			i++;
+			while (i < words.length) {
+				const value = normalizedWord(words[i]);
+				if (/^[A-Za-z_][A-Za-z0-9_]*=.*/.test(value) || value.startsWith("-")) i++;
+				else break;
+			}
+			continue;
+		}
+		if (exe === "command" || exe === "nohup" || exe === "nice") {
+			i++;
+			while (i < words.length && normalizedWord(words[i]).startsWith("-")) i++;
+			continue;
+		}
+		if (exe === "do" || exe === "then") {
+			i++;
+			continue;
+		}
+		break;
+	}
+	return i < words.length ? words.slice(i) : [];
+}
+
+export function lexShell(text, budget) {
+	const statements = [];
+	let i = 0;
+	let heredoc;
+	while (i < text.length) {
+		if (budget.work > BROAD_KILL_WORK_LIMIT || budget.depth > BROAD_KILL_DEPTH_LIMIT)
+			return { statements, over: true };
+		while (i < text.length && /[\s;]/.test(text[i])) i++;
+		if (i >= text.length) break;
+
+		const words = [];
+		const substitutions = [];
+		let word = "";
+		let quote;
+		let escaped = false;
+		let endedBy;
+		while (i < text.length) {
+			if (budget.work > BROAD_KILL_WORK_LIMIT) return { statements, over: true };
+			budget.work++;
+			const char = text[i];
+			if (escaped) {
+				word += char;
+				escaped = false;
+				i++;
+				continue;
+			}
+			if (char === "\\" && quote !== "'") {
+				escaped = true;
+				i++;
+				continue;
+			}
+			if (char === "#" && !quote && word === "") {
+				while (i < text.length && text[i] !== "\n") i++;
+				endedBy = "\n";
+				break;
+			}
+			if (char === "'" || char === '"') {
+				if (quote === char) quote = undefined;
+				else if (!quote) quote = char;
+				word += char;
+				i++;
+				continue;
+			}
+			if (char === "$" && text[i + 1] === "(" && quote !== "'") {
+				let depth = 1;
+				let j = i + 2;
+				while (j < text.length && depth > 0) {
+					budget.work++;
+					if (budget.work > BROAD_KILL_WORK_LIMIT) return { statements, over: true };
+					if (text[j] === "$" && text[j + 1] === "(") depth++;
+					else if (text[j] === ")") depth--;
+					j++;
+				}
+				if (depth !== 0) return { statements, over: true };
+				const payload = text.slice(i + 2, j - 1);
+				substitutions.push(payload);
+				word += text.slice(i, j);
+				i = j;
+				continue;
+			}
+			if (char === "`" && quote !== "'") {
+				const close = text.indexOf("`", i + 1);
+				if (close < 0) return { statements, over: true };
+				const payload = text.slice(i + 1, close);
+				substitutions.push(payload);
+				word += text.slice(i, close + 1);
+				i = close + 1;
+				budget.work++;
+				continue;
+			}
+			if (char === "<" && text[i + 1] === "<" && !quote) {
+				let j = i + 2;
+				while (j < text.length && /[ \t]/.test(text[j])) j++;
+				let k = j;
+				if (text[j] === "'" || text[j] === '"') {
+					const quoteChar = text[j];
+					k = j + 1;
+					while (k < text.length && text[k] !== quoteChar) k++;
+					heredoc = text.slice(j + 1, k);
+					k++;
+				} else {
+					while (k < text.length && /[A-Za-z0-9_]/.test(text[k])) k++;
+					heredoc = text.slice(j, k);
+				}
+				if (!heredoc) return { statements, over: true };
+				i = k;
+				continue;
+			}
+			if (!quote && char === "|") {
+				endedBy = "|";
+				i++;
+				break;
+			}
+			if (!quote && (char === ";" || char === "\n" || char === "&")) {
+				endedBy = char;
+				i++;
+				break;
+			}
+			if (!quote && /\s/.test(char)) {
+				if (word) {
+					words.push(word);
+					word = "";
+				}
+				i++;
+				continue;
+			}
+			if (!quote && (char === ">" || char === "<")) {
+				i++;
+				if (word && /^\d+$/.test(word)) word = "";
+				while (i < text.length && /\d/.test(text[i])) i++;
+				while (i < text.length && /[ \t]/.test(text[i])) i++;
+				while (i < text.length && !/[\s;&|()\n]/.test(text[i])) {
+					i++;
+				}
+				continue;
+			}
+			word += char;
+			i++;
+		}
+		if (word) words.push(word);
+		statements.push({ words, substitutions, endedBy });
+		if (heredoc) {
+			while (i < text.length) {
+				budget.work++;
+				const lineEnd = text.indexOf("\n", i);
+				const end = lineEnd >= 0 ? lineEnd : text.length;
+				if (text.slice(i, end).trim() === heredoc) {
+					i = lineEnd >= 0 ? lineEnd + 1 : text.length;
+					break;
+				}
+				i = lineEnd >= 0 ? lineEnd + 1 : text.length;
+			}
+			heredoc = undefined;
+		}
+	}
+	return { statements, over: false };
+}
+
+function isProcessSearchPayload(payload) {
+	return /(^|[^\w])(ps|pgrep)([^\w]|$)/.test(payload);
+}
+
+function classifyBroadKill(command, depth = 0, budget = { work: 0 }) {
+	if (typeof command !== "string") return { category: "malformed", match: undefined };
+	if (command.length > BROAD_KILL_WORK_LIMIT) return { category: "budget", match: undefined };
+	if (depth > BROAD_KILL_DEPTH_LIMIT) return { category: "depth", match: undefined };
+	budget.work += command.length;
+	if (budget.work > BROAD_KILL_WORK_LIMIT) return { category: "budget", match: undefined };
+	const lex = lexShell(command, budget);
+	if (lex.over) return { category: "budget", match: undefined };
+
+	let pipeSearch = false;
+	let loopSearch = false;
+	for (const statement of lex.statements) {
+		const words = unwrapWrappers(statement.words);
+		const rawExe = baseName(normalizedWord(statement.words[0] ?? ""));
+		const exe = baseName(normalizedWord(words[0] ?? ""));
+		const signal = normalizedWord(words[1] ?? "");
+		const signalZero =
+			exe === "kill" &&
+			(signal === "-0" ||
+				signal === "--signal=0" ||
+				((signal === "-s" || signal === "-n" || signal === "--signal") &&
+					normalizedWord(words[2] ?? "") === "0"));
+		if (
+			rawExe === "command" &&
+			(statement.words.some((word) => normalizedWord(word) === "-v") ||
+				statement.words.some((word) => normalizedWord(word) === "-V"))
+		)
+			continue;
+
+		if (exe === "for" && statement.substitutions.some(isProcessSearchPayload)) loopSearch = true;
+		if (exe === "done") loopSearch = false;
+
+		for (const payload of statement.substitutions) {
+			if (exe === "kill" && !signalZero && isProcessSearchPayload(payload))
+				return { category: "pipe-substitution", match: SAFE_REFUSAL };
+			if (depth < BROAD_KILL_DEPTH_LIMIT) {
+				const nested = classifyBroadKill(payload, depth + 1, budget);
+				if (nested.match) return nested;
+			}
+		}
+
+		if (exe === "ps" || exe === "pgrep") pipeSearch = statement.endedBy === "|";
+		else if (exe !== "xargs" && exe !== "awk" && exe !== "grep" && statement.endedBy !== "|")
+			pipeSearch = false;
+
+		if (exe === "pkill" || exe === "killall")
+			return { category: "broad-name", match: SAFE_REFUSAL };
+
+		if (exe === "xargs") {
+			const args = words.slice(1).map((word) => baseName(normalizedWord(word)));
+			if (args.includes("pkill") || args.includes("killall"))
+				return { category: "broad-name", match: SAFE_REFUSAL };
+			if (args.includes("kill") && pipeSearch)
+				return { category: "pipe-substitution", match: SAFE_REFUSAL };
+		}
+
+		if (exe === "bash" || exe === "sh") {
+			const index = words.findIndex((word) => normalizedWord(word) === "-c");
+			if (index >= 0 && words[index + 1]) {
+				const nested = classifyBroadKill(normalizedWord(words[index + 1]), depth + 1, budget);
+				if (nested.match) return nested;
+			}
+		}
+
+		if (exe === "kill") {
+			if (signalZero) continue;
+			const args = words.slice(1).map(normalizedWord);
+			let afterTerminator = false;
+			for (let i = 0; i < args.length; i++) {
+				const arg = args[i];
+				if (arg === "-1" || arg === "--1") {
+					if (!afterTerminator || arg === "-1")
+						return { category: "broadcast-target", match: SAFE_REFUSAL };
+				}
+				if (!afterTerminator && arg === "--") {
+					afterTerminator = true;
+					continue;
+				}
+				if (!afterTerminator && (arg === "-l" || arg === "-L")) continue;
+				if (!afterTerminator && (arg === "-s" || arg === "--signal")) {
+					i++;
+					continue;
+				}
+				if (!afterTerminator && /^-[A-Za-z]+$/.test(arg)) continue;
+				if (!afterTerminator && /^-(?:[1-9]|[1-5][0-9]|6[0-4])$/.test(arg)) continue;
+				if (
+					arg === "0" ||
+					arg === "-1" ||
+					arg === "--1" ||
+					/^-\d+$/.test(arg) ||
+					/^--\d+$/.test(arg)
+				)
+					return { category: "broadcast-target", match: SAFE_REFUSAL };
+				if (loopSearch && /^\$[A-Za-z_]/.test(arg))
+					return { category: "loop-search", match: SAFE_REFUSAL };
+			}
+		}
+	}
+	return { category: undefined, match: undefined };
+}
+
+export function broadKillRefusal(toolName, toolArgs, mode = BROAD_KILL_MODE) {
+	try {
+		if (!isShellTool(toolName)) return undefined;
+		const command = shellCommandArg(toolArgs);
+		if (typeof command !== "string") {
+			logCategory("malformed");
+			return undefined;
+		}
+		const result = classifyBroadKill(command);
+		if (!result.match) {
+			if (result.category === "budget") logCategory("budget");
+			return undefined;
+		}
+		const actualMode = normalizeMode(mode);
+		if (actualMode === "off") return undefined;
+		logCategory(result.category);
+		if (actualMode === "log") return undefined;
+		return SAFE_REFUSAL;
+	} catch {
+		logCategory("exception");
+		return undefined;
+	}
+}
 /**
  * The one Copilot error with no code: its enterprise login's credential
  * authority refusing (CLI 1.0.114). Matched by prefix; the text is never sent.

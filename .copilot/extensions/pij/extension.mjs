@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { joinSession } from "@microsoft/copilot-sdk/extension";
 import {
+	broadKillRefusal,
 	chooseRegistration,
 	createNativeReporter,
 	DaemonClient,
@@ -146,6 +147,30 @@ async function startExtension() {
 			},
 			hooks: {
 				handlers: {
+					// A one-directional safety interlock for shared shell processes:
+					// broad-kill tools are denied, while guard errors fail open.
+					onPreToolUse: async (input, invocation) => {
+						try {
+							if (
+								!session ||
+								invocation?.sessionId !== session.sessionId ||
+								(input?.sessionId ?? session.sessionId) !== session.sessionId
+							)
+								return undefined;
+							const result = broadKillRefusal(input?.toolName, input?.toolArgs);
+							if (result === undefined) return undefined;
+							return {
+								permissionDecision: "deny",
+								permissionDecisionReason: result,
+							};
+						} catch (error) {
+							report({
+								kind: "broad-kill-guard-error",
+								error: error instanceof Error ? error.name : typeof error,
+							});
+							return undefined;
+						}
+					},
 					// Plan 158: a typed prompt carries this seat's held FYIs as context.
 					onUserPromptSubmitted: async (input, invocation) => {
 						if (
