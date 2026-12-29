@@ -1843,10 +1843,10 @@ export class NativeBridge {
 			const failure = (deadline) =>
 				new NativeError(
 					call === "native.send"
-						? "Native send outcome is ambiguous; intent preserved without ack or reinjection"
+						? "Native send outcome is ambiguous; no acknowledgement"
 						: `Native ${call} ${deadline ? "deadline exceeded" : "failed"}; receiving held without unproven acknowledgement or reinjection`,
 					false,
-					`${call} ${deadline ? `deadline exceeded (${NATIVE_RPC_DEADLINE_MS}ms)` : "failed"}${call === "native.send" ? "; send outcome ambiguous, intent preserved" : ""}`,
+					`${call} ${deadline ? `deadline exceeded (${NATIVE_RPC_DEADLINE_MS}ms)` : "failed"}${call === "native.send" ? "; send outcome ambiguous" : ""}`,
 				);
 			const abort = () => finish(signal.reason);
 			signal.addEventListener("abort", abort, { once: true });
@@ -2868,17 +2868,17 @@ export class NativeBridge {
 			let rolledBack = false;
 			try {
 				record = await this.enqueue(message, completion, async () => {
-					await this.journal.rollbackRearm(message, record.nativeId, {
-						possibleRepeat: record.possibleRepeat === true,
-					});
+					await this.journal.rollbackRearm(message, record.nativeId, { possibleRepeat });
+					if (possibleRepeat) discarded.markPossibleRepeat();
 					this.completion = discarded;
 					rolledBack = true;
 					this.emit("native-requeue-failed", { jobId: claim.job_id });
 				});
 			} catch (error) {
+				// A deadline aborts this receiver. Only fresh replay can check for a late commit.
 				if (rolledBack && !signal.aborted)
 					throw new NativeError(
-						"Native recovery submission failed before acceptance; retrying",
+						"Native recovery submission unconfirmed; retrying",
 						true,
 						"native recovery submission failed; retrying",
 					);

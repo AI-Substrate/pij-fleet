@@ -271,7 +271,7 @@ async fn a_seat_holding_nothing_is_not_woken() {
     assert!(resumes(&services).await.is_empty());
 }
 
-/// Plan 258 (outpost-120 P6): a seat holding no open role or claim settles
+/// Plan 261 (outpost-120 P6): a seat holding no open role or claim settles
 /// `holds-nothing` on the first round after delivery — without waiting out
 /// `COMPACT_SETTLE_MS`, `Idle`, or a queued message — while an undelivered
 /// compact still waits for delivery so refused compacts never advance the
