@@ -803,7 +803,7 @@ bounce-rs:
       # tmux on this PATH is a failure, never a skip (F244). Bounded (P293-001):
       # the call has 1 to 2 s on the clock (bash's SECONDS), then is killed, and
       # gets 1 to 2 s more to go (F244); one that outlives that is left. No
-      # server (no socket, or a refused one no process holds, F245) or no
+      # server (no socket, or a refusal checked as below, F245) or no
       # `_pij` (a first boot: nothing to protect) and success go on to the
       # signal; a timeout, a missing tmux or any other failure refuses the
       # bounce with the old daemon untouched, unless PIJ_BOUNCE_UNSAFE=1 says a
@@ -847,6 +847,10 @@ bounce-rs:
         elif [ "$status" = 124 ]; then
           unsafe="tmux did not answer in 2 s"
         elif [ "$status" = 0 ]; then
+          unsafe=""
+        # Linux reports EAGAIN for a full Unix listen queue, not ECONNREFUSED.
+        # Only the latter produces this tmux diagnostic. Never skip a timeout.
+        elif [[ $os == Linux && $(<"$set_err") == "no server running on "* ]]; then
           unsafe=""
         else
           why=$(<"$set_err")
@@ -894,14 +898,9 @@ bounce-rs:
               else
                 unsafe=""
                 while IFS= read -r line; do
-                  # Only bound paths (n/...), never unnamed sockets (ntype=...).
                   case $line in
                     n/*) ;;
                     *) continue ;;
-                  esac
-                  # Linux lsof appends the socket type; on Darwin it is literal path text.
-                  case "$os:$line" in
-                    Linux:*" type=STREAM" | Linux:*" type=DGRAM") line=${line% type=*} ;;
                   esac
                   case $line in
                     *^*)
