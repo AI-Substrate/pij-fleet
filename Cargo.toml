@@ -103,7 +103,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", features = ["sink"] }
 time = { version = "0.3", default-features = false, features = ["formatting"] }
-nix = { version = "0.30", default-features = false, features = ["fs", "resource"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "resource"] }
 uuid = { version = "1", features = ["v7"] }
 
 # Warnings are errors in the gate (`clippy -D warnings`); this keeps a plain
