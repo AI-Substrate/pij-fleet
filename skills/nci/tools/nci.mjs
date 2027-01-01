@@ -181,6 +181,15 @@ function pass(dir) {
 			`${generation.name} has used its ${run.meta.max_passes} passes; close it, or raise meta/max_passes`,
 		);
 	}
+	// Seat 0 and the maker may both run this after one review; only the first may count.
+	const reviewed = (section(generation.doc, "reviews") ?? []).some(
+		(review) => review.pass === meta.passes,
+	);
+	if (!reviewed) {
+		refuse(
+			`nobody has reviewed pass ${meta.passes} of ${generation.name} yet; if it was just opened, carry on with it`,
+		);
+	}
 	meta.passes += 1;
 	writeDoc(generation.file, generation.doc);
 	return `${generation.name} is on pass ${meta.passes} of ${run.meta.max_passes}; its reviewers review this pass too`;

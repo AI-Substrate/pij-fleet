@@ -22,7 +22,7 @@
    `ddocs set "<file>#work/did" "<text>"`, `ddocs add "<file>#artefacts" '{"path":"front.png","what":"front view"}' --mint lg`
    (`lg` works for a new row in any list here; ddocs only accepts its own prefixes, and names any field you left out)
    - `work`: what you did (seat 0 fills in `focus_from`); `against_best` (`better`, `same`, `worse`, `first`, or `unchanged` if
-     you left it as it was) and where you see it; `commit`, or `none: <why>` if git can't hold it or nothing changed. Being
+     you left it as it was) and where you see it; `commit` (the last one, if there are several), or `none: <why>` if git can't hold it or nothing changed. Being
      worse is fine; hiding it isn't. `done`: `yes` if, looking at the result, nothing more is worth doing here; otherwise
      `no`. Tired or stuck isn't done.
    - `artefacts`: every picture, video and file, saved in your generation's folder, also when you changed nothing. Delete nothing.

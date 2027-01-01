@@ -208,7 +208,7 @@ describe("nci", () => {
 	it("warns when building dwarfs the work, and reviews each extra pass up to the limit", () => {
 		nci("init", run, "--goal", "like the picture", "--passes", "2");
 		nci("open", run, "--seat", "a");
-		fill("g001", ["seat-0"]);
+		fill("g001", []);
 		edit("g001", (section) => {
 			(section("steps") as Row[]).push({
 				id: "st-2",
@@ -223,6 +223,8 @@ describe("nci", () => {
 			"inherited: 1 helped, 0 unused, 0 hurt; gift: a faster preview",
 		);
 		expect(nci("status", run).text).toContain("WARNING: 0.1m hands-on against 20m");
+		expect(nci("pass", run).text).toContain("nobody has reviewed pass 1 of g001");
+		review("g001", "seat-0");
 		expect(nci("pass", run).code).toBe(0);
 		expect(nci("close", run).text).toContain("no review of pass 2 from seat-0");
 		expect(nci("pass", run).text).toContain("has used its 2 passes");
