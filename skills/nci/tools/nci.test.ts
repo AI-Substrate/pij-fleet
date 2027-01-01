@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -131,6 +140,24 @@ function runGeneration(name: string, reviewers: string[]): void {
 }
 
 describe("nci", () => {
+	it("keeps a run named without a path in nci/, with its films out of git and its tools in", () => {
+		nci("init", "walk", "--goal", "x");
+		const dir = join(repo, "nci/walk");
+		expect(nci("open", "walk", "--seat", "a").text).toContain(join(dir, "generations/g001"));
+		writeFileSync(join(dir, "generations/g001/ride.mp4"), "");
+		writeFileSync(join(dir, "tools/look.py"), "");
+		const seen = git("status", "--porcelain", "-uall");
+		expect(seen).toContain("nci/walk/tools/look.py");
+		expect(seen).not.toContain("ride.mp4");
+	});
+
+	it("never takes an ordinary folder of the same name for the run", () => {
+		mkdirSync(join(repo, "walk"));
+		nci("init", "walk", "--goal", "x");
+		expect(existsSync(join(repo, "walk/run.dd.json"))).toBe(false);
+		expect(existsSync(join(repo, "nci/walk/run.dd.json"))).toBe(true);
+	});
+
 	it("keeps the last N makers as reviewers and names the one to close", () => {
 		nci("init", run, "--goal", "like the picture", "--previous", "2");
 		runGeneration("g001", ["seat-0"]);
@@ -290,5 +317,28 @@ describe("nci", () => {
 		runGeneration("g002", ["g001", "seat-0"]);
 		expect(nci("open", run, "--seat", "c").text).toContain("the budget is used up");
 		expect(nci("status", run).text).toContain("focus chosen by previous: 2 closed, 2 better");
+	});
+});
+
+describe("the skill's pages", () => {
+	// Words, not lines: very long lines get past a line count. Every job loads the front page.
+	const SKILL = resolve(import.meta.dirname, "..");
+	const LIMITS: Record<string, number> = { "SKILL.md": 500, "references/run.md": 1000 };
+	const pages = [
+		"SKILL.md",
+		...readdirSync(join(SKILL, "references")).map((name) => `references/${name}`),
+	];
+
+	it.each(pages)("%s stays short, and its links work", (name) => {
+		const text = readFileSync(join(SKILL, name), "utf8");
+		expect(text.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(LIMITS[name] ?? 750);
+		for (const [, link] of text.matchAll(/\]\(([^)#:]+\.md)\)/g)) {
+			expect(existsSync(resolve(SKILL, name, "..", link)), `${name} links to ${link}`).toBe(true);
+		}
+	});
+
+	it("lists every page on the front page", () => {
+		const front = readFileSync(join(SKILL, "SKILL.md"), "utf8");
+		for (const name of pages.slice(1)) expect(front).toContain(`](${name})`);
 	});
 });

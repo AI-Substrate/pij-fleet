@@ -1,8 +1,6 @@
-# A generation: do one, or review one
+# Make: do one generation
 
 `nci` below means `node <this skill's folder>/tools/nci.mjs`. Keep what you read small.
-
-## Doing one
 
 1. Read `<run>/run.dd.md` (the goal, **everything in human_said**, locked, tried, best) and `<run>/instructions.md`.
    Stuck or unsure? Ask seat 0 or an earlier seat with `pij send`.
@@ -40,20 +38,6 @@
    - `instruction_changes`: add, change or **retire** a line, and why, or one `none` row saying why none. Ask what would
      have made your start easier.
    - `checks`: settle each one.
-7. Commit your work, tell seat 0, and stay open. Fix what reviewers find with seat 0. You will review the next ones.
+7. Commit your work, tell seat 0, and stay open. Fix what reviewers find with seat 0. You will review the next ones; seat 0 asks you when it is time.
 
 Never spend money, use outside services or touch other people's files unless the instructions say you may.
-
-## Reviewing one
-
-Look at the pictures before you read the explanation. Then add a row to `reviews`: `as` (your generation, such as `g002`,
-or your special seat's id), your `seat`, the `pass`, and a `verdict` of `accept` or `changes`.
-
-- `work`: is it closer to the goal and to what the human said? Is anything broken that used to be right? Was something in
-  `tried` tried again? Accept an honest step; you aren't judging whether the whole goal is met. **If it says `done: yes`,
-  accepting means you looked and agree.** If you don't, ask for `changes` and name what is still worth doing.
-- **The gift:** would it have helped you? If your own gift went unused or hurt, find out why and fix it.
-- `instructions`: what did you learn that this seat didn't know? Which line misled it, or is no longer needed? Add a row to
-  `instruction_changes` for each, with your seat in `by` and `outcome` `pending`; seat 0 settles it.
-
-After a fix, look again and add a **new** row for the same pass.

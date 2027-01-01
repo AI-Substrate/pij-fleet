@@ -17,21 +17,48 @@ import { parseArgs } from "node:util";
 const SKILL = resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..");
 const USAGE = `nci: run a creative task as a chain of small-context generations
 
-  nci init <run-dir> --goal "<the human's words>" [--generations N | --minutes N] [--previous N] [--passes N] [--seat <seat 0>]
+  nci init <run> --goal "<the human's words>" [--generations N | --minutes N] [--previous N] [--passes N] [--seat <seat 0>]
            [--maker <harness>[:<model>[:<rounds>[:<effort>]]]]... [--refresh-templates]
-  nci open <run-dir> --seat <seat>     start the next generation
-  nci lap <run-dir> --kind <kind> --what "<text>"           record the time since the last mark
-  nci time <run-dir> --kind <kind> --what "<text>" -- <cmd>  run a command and record how long it took
-  nci pass <run-dir>                   another reviewed pass in the same generation
-  nci close <run-dir>                  close it, or list everything still missing
-  nci status <run-dir>                 budget, who is next, timings by generation and model
+  nci open <run> --seat <seat>     start the next generation
+  nci lap <run> --kind <kind> --what "<text>"           record the time since the last mark
+  nci time <run> --kind <kind> --what "<text>" -- <cmd>  run a command and record how long it took
+  nci pass <run>                   another reviewed pass in the same generation
+  nci close <run>                  close it, or list everything still missing
+  nci status <run>                 budget, who is next, timings by generation and model
 
+  <run> is a name, kept in nci/<name>/ at the top of the repository, or a path to a run anywhere else.
   kinds: make look fix (hands-on) | build test tooling review wait other`;
 
 class Refusal extends Error {}
 const refuse = (message) => {
 	throw new Refusal(message);
 };
+
+/** The page whoever acts next should read, so nobody has to choose. */
+const page = (name) => join(SKILL, "references", `${name}.md`);
+
+/** A bare name is a run in the repository's nci folder; anything with a slash is a path. */
+function runDir(target) {
+	const here = resolve(target);
+	if (/[/\\]/.test(target) || target === "." || existsSync(join(here, "run.dd.json"))) return here;
+	return join(gitRoot(process.cwd()), "nci", target);
+}
+
+/** Pictures and films stay on the machine: git would keep every version of them for ever. */
+const KEPT_OUT_OF_GIT = [
+	"png",
+	"jpg",
+	"jpeg",
+	"webp",
+	"gif",
+	"tif",
+	"tiff",
+	"exr",
+	"mp4",
+	"mov",
+	"webm",
+	"mkv",
+];
 
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 const section = (doc, name) => doc.sections.find((entry) => entry.name === name)?.value;
@@ -192,7 +219,7 @@ function pass(dir) {
 	}
 	meta.passes += 1;
 	writeDoc(generation.file, generation.doc);
-	return `${generation.name} is on pass ${meta.passes} of ${run.meta.max_passes}; its reviewers review this pass too`;
+	return `${generation.name} is on pass ${meta.passes} of ${run.meta.max_passes}; its reviewers review this pass too: ${page("review")}`;
 }
 
 function makerFor(run, index) {
@@ -285,9 +312,14 @@ function init(dir, options) {
 	}
 	mkdirSync(join(dir, "generations"), { recursive: true });
 	mkdirSync(join(dir, "history"), { recursive: true });
+	mkdirSync(join(dir, "tools"), { recursive: true });
+	writeFileSync(
+		join(dir, ".gitignore"),
+		`# Pictures and films stay on this machine.\n${KEPT_OUT_OF_GIT.map((type) => `*.${type}\n`).join("")}`,
+	);
 	cpSync(join(SKILL, "templates/instructions.md"), join(dir, "instructions.md"));
 	writeDoc(join(dir, "run.dd.json"), doc);
-	return `run ready: ${dir}\ntemplates: ${schemas}\nnext: fill run.dd.json with ddocs, write instructions.md, then: nci open ${dir} --seat <seat>`;
+	return `run ready: ${dir}\ntemplates: ${schemas}\nnext: fill run.dd.json and write instructions.md (${page("start")}), then open g001 (${page("run")})`;
 }
 
 function open(dir, options) {
@@ -315,7 +347,7 @@ function open(dir, options) {
 	mkdirSync(folder);
 	cpSync(join(dir, "instructions.md"), join(dir, "history", `instructions-${name}.md`));
 	writeDoc(join(folder, "generation.dd.json"), doc);
-	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}`;
+	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}\nthe seat reads: ${page("make")}\nits reviewers read: ${page("review")}`;
 }
 
 /** Everything the schema marks required that is still empty or pending. */
@@ -447,7 +479,7 @@ function close(dir) {
 		`${generation.name} closed after ${meta.minutes} minutes${inGit ? `, tagged ${tag}` : ", not in git"}`,
 		retired ? `no longer needed for review: ${metaOf(retired).seat} (${retired.name})` : undefined,
 		budget.spent
-			? `budget used up (${budget.text}): finish the run`
+			? `budget used up (${budget.text}): finish the run, see ${page("finish")}`
 			: `next: ${genId(index + 2)} on ${makerText(run, index + 1)} (${budget.text} used)`,
 	]
 		.filter(Boolean)
@@ -541,7 +573,7 @@ try {
 		console.log(USAGE);
 		process.exitCode = values.help ? 0 : 2;
 	} else {
-		console.log(run(resolve(target), values, split < 0 ? [] : argv.slice(split + 1)));
+		console.log(run(runDir(target), values, split < 0 ? [] : argv.slice(split + 1)));
 	}
 } catch (error) {
 	if (!(error instanceof Refusal) && !String(error.code).startsWith("ERR_PARSE_ARGS")) throw error;
