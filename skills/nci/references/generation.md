@@ -14,6 +14,8 @@
 4. Time it as you go, and never guess afterwards:
    - `nci lap <run> --kind make --what "<text>"` records the time since the last mark. Do it at each change of activity.
    - `nci time <run> --kind build --what "<text>" -- <command>` records a command. Lap first, so your own work isn't lost.
+   - A **pass** ends when reviewers have looked at it. Your own rounds of looking and fixing are steps, not passes. Seat 0
+     starts the next pass; `nci` keeps everything in `meta`, so never set it yourself.
 5. **Leave a gift.** The next seat starts knowing nothing you learned. When something slows you down, don't just work
    round it: fix it for everyone after you. Best is something that does the work (a command, a faster preview, a check, a
    clearer error); next best is one line in the instructions. List tools in `tools_made` with the command to run them.
@@ -26,6 +28,8 @@
      worse is fine; hiding it isn't. `done`: `yes` if, looking at the result, nothing more is worth doing here; otherwise
      `no`. Tired or stuck isn't done.
    - `artefacts`: every picture, video and file, saved in your generation's folder, also when you changed nothing. Delete nothing.
+     For before and now, before is how it was when you started, never your own first pass. After a later pass, make every
+     standard view again, so reviewers judge what is there.
    - `inherited`: the tools and instructions you were handed, from whom, and whether each `helped`, went `unused` or
      `hurt`, and how. Be honest: it tells the seats after you what to keep.
    - `experience`: what helped, what slowed you, the one thing you `wished` you'd had, and the `gift` you left. If you can
