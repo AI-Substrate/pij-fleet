@@ -1,0 +1,541 @@
+#!/usr/bin/env node
+// Opens and closes the generations of a nano-context-iteration run. See ../SKILL.md.
+import { spawnSync } from "node:child_process";
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+const SKILL = resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..");
+const USAGE = `nci: run a creative task as a chain of small-context generations
+
+  nci init <run-dir> --goal "<the human's words>" [--generations N | --minutes N] [--previous N] [--passes N] [--seat <seat 0>]
+           [--maker <harness>[:<model>[:<rounds>[:<effort>]]]]... [--refresh-templates]
+  nci open <run-dir> --seat <seat>     start the next generation
+  nci lap <run-dir> --kind <kind> --what "<text>"           record the time since the last mark
+  nci time <run-dir> --kind <kind> --what "<text>" -- <cmd>  run a command and record how long it took
+  nci pass <run-dir>                   another reviewed pass in the same generation
+  nci close <run-dir>                  close it, or list everything still missing
+  nci status <run-dir>                 budget, who is next, timings by generation and model
+
+  kinds: make look fix (hands-on) | build test tooling review wait other`;
+
+class Refusal extends Error {}
+const refuse = (message) => {
+	throw new Refusal(message);
+};
+
+const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
+const section = (doc, name) => doc.sections.find((entry) => entry.name === name)?.value;
+const genId = (number) => `g${String(number).padStart(3, "0")}`;
+const isBlank = (value) =>
+	value === undefined ||
+	value === null ||
+	value === "pending" ||
+	(typeof value === "string" && value.trim() === "") ||
+	(Array.isArray(value) && value.length === 0);
+
+function command(bin, args, cwd) {
+	const result = spawnSync(bin, args, { cwd, encoding: "utf8" });
+	if (result.error) refuse(`${bin} could not run: ${result.error.message}`);
+	return { ok: result.status === 0, out: result.stdout.trim(), err: result.stderr.trim() };
+}
+
+/** ddocs resolves schemas from its working directory, so it always runs at the repository root. */
+function ddocs(verb, path) {
+	const { ok, out, err } = command("ddocs", [verb, path, "--json"], gitRoot(dirname(path)));
+	if (ok) return undefined;
+	try {
+		const { error } = JSON.parse(out);
+		const issues = (error.details?.issues ?? []).map((issue) =>
+			`${issue.location ?? ""} ${issue.message}`.trim(),
+		);
+		return issues.length > 0 ? issues.join("; ") : error.message;
+	} catch {
+		return out || err;
+	}
+}
+
+function writeDoc(path, doc) {
+	writeFileSync(path, `${JSON.stringify(doc, null, 2)}\n`);
+	const failed = ddocs("build", path);
+	if (failed) refuse(`ddocs build failed for ${path}: ${failed}`);
+}
+
+function gitRoot(dir) {
+	const found = command("git", ["rev-parse", "--show-toplevel"], dir);
+	return found.ok ? found.out : refuse(`${dir} is not in a git repository`);
+}
+
+function loadRun(dir) {
+	const path = join(dir, "run.dd.json");
+	if (!existsSync(path)) refuse(`no run at ${dir}; start one with: nci init ${dir} --goal "..."`);
+	const doc = readJson(path);
+	const folder = join(dir, "generations");
+	const generations = readdirSync(folder)
+		.filter((name) => /^g\d{3,}$/.test(name))
+		.sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+		.map((name) => {
+			const file = join(folder, name, "generation.dd.json");
+			return { name, file, doc: readJson(file) };
+		});
+	return { path, doc, meta: section(doc, "meta"), generations };
+}
+
+const metaOf = (generation) => section(generation.doc, "meta");
+const round = (minutes) => Math.round(minutes * 100) / 100;
+const minutesSince = (iso) => round((Date.now() - Date.parse(iso)) / 60_000);
+
+const HANDS_ON = ["make", "look", "fix"];
+const WAITING = ["build", "test", "wait"];
+/** Waiting this many times the hands-on work makes a fresh seat per pass poor value. */
+const WAIT_RATIO = 3;
+/** Minutes, and share of the generation, that may go unrecorded at close. */
+const UNRECORDED = { minutes: 2, share: 0.2 };
+
+function openGeneration(run) {
+	const generation = run.generations.at(-1);
+	if (!generation || !isBlank(metaOf(generation).closed)) refuse("no generation is open");
+	return generation;
+}
+
+function timing(generation) {
+	const steps = section(generation.doc, "steps") ?? [];
+	const sum = (kinds) =>
+		round(
+			steps
+				.filter((step) => !kinds || kinds.includes(step.kind))
+				.reduce((total, step) => total + step.minutes, 0),
+		);
+	return { handsOn: sum(HANDS_ON), waiting: sum(WAITING), recorded: sum() };
+}
+
+/** The warning seat 0 acts on: too little work for the building and waiting around it. */
+function worthWarning(run, generation) {
+	const { handsOn, waiting } = timing(generation);
+	if (waiting < 1 || waiting < handsOn * WAIT_RATIO) return undefined;
+	const { against_best: result, done } = section(generation.doc, "work") ?? {};
+	// Looking and changing nothing is all wait and no work, and that is fine.
+	if (result === "unchanged") return undefined;
+	const { passes } = metaOf(generation);
+	const more = run.meta.max_passes - passes;
+	return `WARNING: ${handsOn}m hands-on against ${waiting}m building, testing and waiting. Make the build faster, give a generation more to do${more > 0 && done !== "yes" ? `, or stay in it: nci pass (${more} more allowed)` : ""}.`;
+}
+
+function record(dir, options, minutes) {
+	const { doc, file } = openGeneration(loadRun(dir));
+	const steps = section(doc, "steps");
+	steps.push({
+		id: `st-${String(steps.length + 1).padStart(4, "0")}`,
+		pass: section(doc, "meta").passes,
+		what: options.what,
+		kind: options.kind,
+		minutes,
+		at: new Date().toISOString(),
+	});
+	writeDoc(file, doc);
+	return `recorded ${options.kind} ${minutes}m: ${options.what}`;
+}
+
+function checkStep(dir, options) {
+	const generation = openGeneration(loadRun(dir));
+	const kinds = readJson(join(gitRoot(dir), ".dd/schemas/nci/generation/schema.json")).enums.step
+		.values;
+	if (!kinds.includes(options.kind)) refuse(`--kind must be one of: ${kinds.join(", ")}`);
+	if (isBlank(options.what)) refuse('give --what "<what this time went on>"');
+	return generation;
+}
+
+function lap(dir, options) {
+	const generation = checkStep(dir, options);
+	const mark = section(generation.doc, "steps").at(-1)?.at ?? metaOf(generation).started;
+	return record(dir, options, minutesSince(mark));
+}
+
+function time(dir, options, words) {
+	if (words.length === 0) refuse("give the command after --");
+	checkStep(dir, options);
+	const started = new Date().toISOString();
+	const result = spawnSync(words[0], words.slice(1), { stdio: "inherit" });
+	if (result.error) refuse(`${words[0]} could not run: ${result.error.message}`);
+	process.exitCode = result.status ?? 1;
+	const outcome =
+		result.status === 0 ? "" : ` (failed: ${result.signal ?? `exit ${result.status}`})`;
+	return record(dir, { ...options, what: `${options.what}${outcome}` }, minutesSince(started));
+}
+
+function pass(dir) {
+	const run = loadRun(dir);
+	const generation = openGeneration(run);
+	const meta = metaOf(generation);
+	if (meta.passes >= run.meta.max_passes) {
+		refuse(
+			`${generation.name} has used its ${run.meta.max_passes} passes; close it, or raise meta/max_passes`,
+		);
+	}
+	meta.passes += 1;
+	writeDoc(generation.file, generation.doc);
+	return `${generation.name} is on pass ${meta.passes} of ${run.meta.max_passes}; its reviewers review this pass too`;
+}
+
+function makerFor(run, index) {
+	const turns = (section(run.doc, "makers") ?? []).flatMap((maker) =>
+		Array(Math.max(1, maker.rounds)).fill(maker),
+	);
+	return turns.length === 0 ? refuse("run.dd.json has no makers") : turns[index % turns.length];
+}
+
+function budgetSpent(run) {
+	const { budget_kind: kind, budget } = run.meta;
+	if (kind === "generations") {
+		return {
+			spent: run.generations.length >= budget,
+			text: `${run.generations.length} of ${budget} generations`,
+		};
+	}
+	const first = run.generations[0];
+	const used = first ? minutesSince(metaOf(first).started) : 0;
+	return { spent: used >= budget, text: `${used} of ${budget} minutes` };
+}
+
+/** Who must review generation `index`: the last N makers, each reviewing special seat, and seat 0. */
+function expectedReviewers(run, index) {
+	const from = Math.max(0, index - run.meta.previous_seat_reviewers);
+	return [
+		...run.generations.slice(from, index).map((generation) => generation.name),
+		...(section(run.doc, "special_seats") ?? [])
+			.filter((seat) => seat.reviews === "yes")
+			.map((seat) => seat.id),
+		"seat-0",
+	];
+}
+
+function init(dir, options) {
+	if (existsSync(join(dir, "run.dd.json"))) refuse(`${dir} already holds a run`);
+	if (isBlank(options.goal)) refuse('init needs --goal "<the human\'s words>"');
+	if (options.generations && options.minutes) refuse("give --generations or --minutes, not both");
+	const count = (value, flag, least) => {
+		const number = Number(value);
+		return Number.isInteger(number) && number >= least
+			? number
+			: refuse(`${flag} needs a whole number of at least ${least}, got "${value}"`);
+	};
+	const doc = readJson(join(SKILL, "templates/run.json"));
+	const meta = section(doc, "meta");
+	meta.name = basename(dir);
+	meta.goal = options.goal;
+	meta.seat_0 = options.seat ?? "";
+	if (options.minutes) {
+		meta.budget_kind = "minutes";
+		meta.budget = count(options.minutes, "--minutes", 1);
+	} else if (options.generations) {
+		meta.budget = count(options.generations, "--generations", 1);
+	}
+	if (options.previous) meta.previous_seat_reviewers = count(options.previous, "--previous", 0);
+	section(doc, "human_said").push({
+		id: "hs-0001",
+		when: new Date().toISOString(),
+		words: options.goal,
+		about: "the goal",
+	});
+	if (options.passes) meta.max_passes = count(options.passes, "--passes", 1);
+	(options.maker ?? ["omp"]).forEach((spec, index) => {
+		const [harness, model = "", rounds = "1", effort = ""] = spec.split(":");
+		section(doc, "makers").push({
+			id: `mk-${String(index + 1).padStart(4, "0")}`,
+			harness,
+			model,
+			effort,
+			rounds: count(rounds, "--maker rounds", 1),
+		});
+	});
+
+	mkdirSync(dir, { recursive: true });
+	const root = gitRoot(dir);
+	if (!command("git", ["check-ref-format", `refs/tags/nci/${meta.name}/g001`], root).ok) {
+		refuse(
+			`"${meta.name}" can't be used in a git tag; name the run folder with letters, numbers and dashes`,
+		);
+	}
+	if (command("git", ["tag", "--list", `nci/${meta.name}/*`], root).out !== "") {
+		refuse(
+			`this repository already has tags for a run named "${meta.name}"; give the run folder another name`,
+		);
+	}
+	const schemas = join(root, ".dd/schemas/nci");
+	if (!existsSync(schemas) || options["refresh-templates"]) {
+		cpSync(join(SKILL, "schemas/nci"), schemas, { recursive: true });
+	}
+	mkdirSync(join(dir, "generations"), { recursive: true });
+	mkdirSync(join(dir, "history"), { recursive: true });
+	cpSync(join(SKILL, "templates/instructions.md"), join(dir, "instructions.md"));
+	writeDoc(join(dir, "run.dd.json"), doc);
+	return `run ready: ${dir}\ntemplates: ${schemas}\nnext: fill run.dd.json with ddocs, write instructions.md, then: nci open ${dir} --seat <seat>`;
+}
+
+function open(dir, options) {
+	if (isBlank(options.seat)) refuse("open needs --seat <seat>");
+	const run = loadRun(dir);
+	const last = run.generations.at(-1);
+	if (last && isBlank(metaOf(last).closed)) refuse(`${last.name} is still open; close it first`);
+	const budget = budgetSpent(run);
+	if (budget.spent)
+		refuse(`the budget is used up (${budget.text}); raise meta/budget in run.dd.json to go on`);
+
+	const index = run.generations.length;
+	const name = genId(index + 1);
+	const maker = makerFor(run, index);
+	const doc = readJson(join(gitRoot(dir), ".dd/schemas/nci/generation/template.json"));
+	Object.assign(section(doc, "meta"), {
+		run: run.meta.name,
+		generation: name,
+		seat: options.seat,
+		harness: maker.harness,
+		model: maker.model ?? "",
+		started: new Date().toISOString(),
+	});
+	const folder = join(dir, "generations", name);
+	mkdirSync(folder);
+	cpSync(join(dir, "instructions.md"), join(dir, "history", `instructions-${name}.md`));
+	writeDoc(join(folder, "generation.dd.json"), doc);
+	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}`;
+}
+
+/** Everything the schema marks required that is still empty or pending. */
+function blanks(doc, schema) {
+	const missing = [];
+	for (const [name, { required, shape }] of Object.entries(schema.sections)) {
+		const value = section(doc, name);
+		if (isBlank(value)) {
+			if (required) missing.push(`${name} is empty`);
+			continue;
+		}
+		const rows = shape.type === "array" ? value : [value];
+		const fields = (shape.type === "array" ? shape.items : shape).required ?? [];
+		for (const row of rows) {
+			for (const field of fields) {
+				if (isBlank(row[field])) {
+					missing.push(
+						`${[name, shape.type === "array" ? row.id : undefined, field].filter(Boolean).join("/")} is not filled in`,
+					);
+				}
+			}
+		}
+	}
+	return missing;
+}
+
+function close(dir) {
+	const run = loadRun(dir);
+	const generation = openGeneration(run);
+	const index = run.generations.length - 1;
+	const meta = metaOf(generation);
+	const root = gitRoot(dir);
+	const schema = readJson(join(root, ".dd/schemas/nci/generation/schema.json"));
+	const problems = blanks(generation.doc, schema);
+
+	const invalid = ddocs("validate", generation.file);
+	if (invalid) problems.push(`ddocs validate fails: ${invalid}`);
+
+	const settled = schema.enums.check.gate_terminal;
+	for (const check of section(generation.doc, "checks") ?? []) {
+		if (!settled.includes(check.state))
+			problems.push(`check ${check.id} is ${check.state}: ${check.claim}`);
+	}
+
+	const reviews = section(generation.doc, "reviews") ?? [];
+	const seatFor = (reviewer) => {
+		if (reviewer === "seat-0") return run.meta.seat_0;
+		const made = run.generations.find((entry) => entry.name === reviewer);
+		if (made) return metaOf(made).seat;
+		return (section(run.doc, "special_seats") ?? []).find((seat) => seat.id === reviewer)?.seat;
+	};
+	for (const reviewer of expectedReviewers(run, index)) {
+		// The latest row wins: a reviewer who asked for changes adds a second one.
+		const review = reviews
+			.filter((entry) => entry.as === reviewer && entry.pass === meta.passes)
+			.at(-1);
+		if (!review) {
+			problems.push(`no review of pass ${meta.passes} from ${reviewer}`);
+			continue;
+		}
+		if (review.verdict === "gone" && reviewer !== "seat-0") continue;
+		const seat = seatFor(reviewer);
+		if (review.seat === meta.seat) {
+			problems.push(`${reviewer}'s review is by the seat that did the work`);
+		} else if (!isBlank(seat) && review.seat !== seat) {
+			problems.push(`${reviewer} is ${seat}, but that review is by ${review.seat}`);
+		} else if (review.verdict !== "accept") {
+			problems.push(`${reviewer} has not accepted (${review.verdict})`);
+		}
+	}
+
+	for (const artefact of section(generation.doc, "artefacts") ?? []) {
+		if (!isBlank(artefact.path) && !existsSync(resolve(dirname(generation.file), artefact.path))) {
+			problems.push(`artefact ${artefact.id} is missing: ${artefact.path}`);
+		}
+	}
+
+	const total = minutesSince(meta.started);
+	const unrecorded = round(total - timing(generation).recorded);
+	if (unrecorded > UNRECORDED.minutes && unrecorded > total * UNRECORDED.share) {
+		problems.push(`${unrecorded} of ${total} minutes are not in steps; record them with nci lap`);
+	}
+
+	const words = readFileSync(join(dir, "instructions.md"), "utf8")
+		.split(/\s+/)
+		.filter(Boolean).length;
+	if (words > run.meta.instructions_max_words) {
+		problems.push(
+			`instructions.md is ${words} words, over ${run.meta.instructions_max_words}; retire what is no longer needed`,
+		);
+	}
+
+	const commit = section(generation.doc, "work")?.commit ?? "";
+	const inGit = !/^none\b/i.test(commit);
+	if (
+		!isBlank(commit) &&
+		inGit &&
+		!command(
+			"git",
+			["rev-parse", "--verify", "--quiet", "--end-of-options", `${commit}^{commit}`],
+			root,
+		).ok
+	) {
+		problems.push(
+			`work/commit "${commit}" is not a commit here (use "none: <why>" when git can't hold the work)`,
+		);
+	}
+	if (problems.length > 0) {
+		refuse(
+			`${generation.name} cannot close yet:\n${problems.map((problem) => `  - ${problem}`).join("\n")}`,
+		);
+	}
+
+	const tag = `nci/${run.meta.name}/${generation.name}`;
+	if (inGit) {
+		const tagged = command("git", ["tag", tag, commit], root);
+		const same = () =>
+			command("git", ["rev-parse", `${tag}^{commit}`], root).out ===
+			command("git", ["rev-parse", `${commit}^{commit}`], root).out;
+		if (!tagged.ok && !same()) refuse(`could not tag ${commit} as ${tag}: ${tagged.err}`);
+	}
+	meta.closed = new Date().toISOString();
+	meta.minutes = minutesSince(meta.started);
+	writeDoc(generation.file, generation.doc);
+	const retired = run.generations[index - run.meta.previous_seat_reviewers];
+	const budget = budgetSpent(run);
+	return [
+		worthWarning(run, generation),
+		`${generation.name} closed after ${meta.minutes} minutes${inGit ? `, tagged ${tag}` : ", not in git"}`,
+		retired ? `no longer needed for review: ${metaOf(retired).seat} (${retired.name})` : undefined,
+		budget.spent
+			? `budget used up (${budget.text}): finish the run`
+			: `next: ${genId(index + 2)} on ${makerText(run, index + 1)} (${budget.text} used)`,
+	]
+		.filter(Boolean)
+		.join("\n");
+}
+
+function makerText(run, index) {
+	const maker = makerFor(run, index);
+	return [maker.harness, maker.model, maker.effort].filter(Boolean).join(" ");
+}
+
+function status(dir) {
+	const run = loadRun(dir);
+	const lines = [
+		`${run.meta.name}: ${budgetSpent(run).text}; best so far: ${section(run.doc, "best")?.generation || "not set"}`,
+	];
+	const byMaker = new Map();
+	const byFocus = new Map();
+	for (const generation of run.generations) {
+		const meta = metaOf(generation);
+		const steps = section(generation.doc, "steps") ?? [];
+		const byKind = new Map();
+		for (const step of steps) byKind.set(step.kind, (byKind.get(step.kind) ?? 0) + step.minutes);
+		const work = section(generation.doc, "work");
+		const result = work?.against_best ?? "pending";
+		const done = work?.done === "yes" ? ", called done" : "";
+		const maker = [meta.harness, meta.model].filter(Boolean).join(" ");
+		const split = [...byKind].map(([kind, minutes]) => `${kind} ${round(minutes)}m`).join(", ");
+		lines.push(
+			`${generation.name}  ${meta.closed ? `${meta.minutes}m` : "open"}  ${result}${done}  ${maker}  ${meta.seat}  ${meta.passes} pass${meta.passes === 1 ? "" : "es"}  ${split}`,
+		);
+		const inherited = section(generation.doc, "inherited") ?? [];
+		const count = (result) => inherited.filter((entry) => entry.result === result).length;
+		lines.push(
+			`  inherited: ${count("helped")} helped, ${count("unused")} unused, ${count("hurt")} hurt; gift: ${section(generation.doc, "experience")?.gift || "not yet"}`,
+		);
+		const warning = worthWarning(run, generation);
+		if (warning) lines.push(`  ${warning}`);
+		if (!meta.closed) continue;
+		const tally = (totals, key) => {
+			const total = totals.get(key) ?? { count: 0, minutes: 0, better: 0, unchanged: 0, done: 0 };
+			total.count += 1;
+			total.minutes += meta.minutes;
+			if (result === "better") total.better += 1;
+			if (result === "unchanged") total.unchanged += 1;
+			if (done) total.done += 1;
+			totals.set(key, total);
+		};
+		tally(byMaker, maker);
+		tally(byFocus, work?.focus_from ?? "pending");
+	}
+	// Leaving good work alone isn't a failure to improve, so it is counted apart.
+	const results = ({ better, unchanged, done }) =>
+		`${better} better, ${unchanged} left as it was, ${done} called done`;
+	for (const [maker, total] of byMaker) {
+		lines.push(
+			`${maker}: ${total.count} closed, ${(total.minutes / total.count).toFixed(1)}m each, ${results(total)}`,
+		);
+	}
+	for (const [from, total] of byFocus) {
+		lines.push(`focus chosen by ${from}: ${total.count} closed, ${results(total)}`);
+	}
+	lines.push(`next generation runs on: ${makerText(run, run.generations.length)}`);
+	return lines.join("\n");
+}
+
+try {
+	// Everything after -- is the command nci time runs, and is never parsed here.
+	const argv = process.argv.slice(2);
+	const split = argv.indexOf("--");
+	const { values, positionals } = parseArgs({
+		args: split < 0 ? argv : argv.slice(0, split),
+		allowPositionals: true,
+		options: {
+			goal: { type: "string" },
+			generations: { type: "string" },
+			minutes: { type: "string" },
+			previous: { type: "string" },
+			maker: { type: "string", multiple: true },
+			passes: { type: "string" },
+			kind: { type: "string" },
+			what: { type: "string" },
+			seat: { type: "string" },
+			"refresh-templates": { type: "boolean" },
+			help: { type: "boolean", short: "h" },
+		},
+	});
+	const [verb, target] = positionals;
+	const run = { init, open, lap, time, pass, close, status }[verb];
+	if (values.help || !run || !target) {
+		console.log(USAGE);
+		process.exitCode = values.help ? 0 : 2;
+	} else {
+		console.log(run(resolve(target), values, split < 0 ? [] : argv.slice(split + 1)));
+	}
+} catch (error) {
+	if (!(error instanceof Refusal) && !String(error.code).startsWith("ERR_PARSE_ARGS")) throw error;
+	console.error(`nci: ${error.message}`);
+	process.exitCode = 1;
+}

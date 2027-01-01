@@ -1,0 +1,292 @@
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+const NCI = resolve(import.meta.dirname, "nci.mjs");
+
+interface Doc {
+	sections: Array<{ name: string; value: unknown }>;
+}
+type Row = Record<string, unknown>;
+
+let repo = "";
+let run = "";
+let path = "";
+
+beforeEach(() => {
+	repo = mkdtempSync(join(tmpdir(), "nci-"));
+	run = join(repo, "face");
+	// CI has no ddocs; the gate under test is nci's own, so a stand-in that always agrees will do.
+	const bin = join(repo, "bin");
+	mkdirSync(bin);
+	writeFileSync(join(bin, "ddocs"), "#!/bin/sh\nexit 0\n");
+	chmodSync(join(bin, "ddocs"), 0o755);
+	path = [bin, process.env.PATH ?? ""].join(delimiter);
+	git("init", "-q");
+	git(
+		"-c",
+		"user.name=t",
+		"-c",
+		"user.email=t@example.com",
+		"commit",
+		"-q",
+		"--allow-empty",
+		"-m",
+		"start",
+	);
+});
+
+afterEach(() => rmSync(repo, { recursive: true, force: true }));
+
+function git(...args: string[]): string {
+	return spawnSync("git", args, { cwd: repo, encoding: "utf8" }).stdout.trim();
+}
+
+function nci(...args: string[]): { code: number | null; text: string } {
+	const result = spawnSync(process.execPath, [NCI, ...args], {
+		cwd: repo,
+		encoding: "utf8",
+		env: { ...process.env, PATH: path },
+	});
+	return { code: result.status, text: result.stdout + result.stderr };
+}
+
+function edit(generation: string, change: (section: (name: string) => unknown) => void): void {
+	const file = join(run, "generations", generation, "generation.dd.json");
+	const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+	change((name) => doc.sections.find((entry) => entry.name === name)?.value);
+	writeFileSync(file, JSON.stringify(doc));
+}
+
+function review(generation: string, as: string, pass = 1, verdict = "accept"): void {
+	edit(generation, (section) => {
+		(section("reviews") as Row[]).push({
+			id: `rv-${as}-${pass}-${verdict}`,
+			as,
+			seat: as.startsWith("g") ? `maker-${as}` : `seat-of-${as}`,
+			pass,
+			verdict,
+			work: "closer",
+			instructions: "none",
+		});
+	});
+}
+
+function fill(generation: string, reviewers: string[]): void {
+	writeFileSync(join(run, "generations", generation, "front.png"), "");
+	edit(generation, (section) => {
+		Object.assign(section("start_from") as Row, { kind: "git", ref: "HEAD", why: "best" });
+		Object.assign(section("work") as Row, {
+			focus: "jaw",
+			focus_from: "previous",
+			did: "softened it",
+			against_best: "better",
+			done: "no",
+			where: "side view",
+			commit: "HEAD",
+		});
+		Object.assign(section("experience") as Row, {
+			helped: "views",
+			slowed: "none",
+			wished: "none",
+			gift: "a faster preview",
+			next: "the ears",
+			handover: "the jaw is new",
+		});
+		(section("inherited") as Row[]).push({
+			id: "in-1",
+			from: "seat-0",
+			what: "the preview command",
+			result: "helped",
+			note: "saved a build",
+		});
+		(section("steps") as Row[]).push({
+			id: "st-1",
+			pass: 1,
+			what: "jaw",
+			kind: "make",
+			minutes: 0.1,
+			at: new Date().toISOString(),
+		});
+		(section("artefacts") as Row[]).push({ id: "ar-1", path: "front.png", what: "front" });
+		(section("instruction_changes") as Row[]).push({
+			id: "ic-1",
+			action: "none",
+			what: "none",
+			why: "all used",
+			by: "maker",
+			outcome: "applied",
+		});
+		for (const check of section("checks") as Row[]) check.state = "checked";
+	});
+	for (const as of reviewers) review(generation, as);
+}
+
+function runGeneration(name: string, reviewers: string[]): void {
+	expect(nci("open", run, "--seat", `maker-${name}`).code).toBe(0);
+	fill(name, reviewers);
+	expect(nci("close", run).text).toContain(`${name} closed`);
+}
+
+describe("nci", () => {
+	it("keeps the last N makers as reviewers and names the one to close", () => {
+		nci("init", run, "--goal", "like the picture", "--previous", "2");
+		runGeneration("g001", ["seat-0"]);
+		runGeneration("g002", ["g001", "seat-0"]);
+		expect(nci("open", run, "--seat", "c").text).toContain("reviewers: g001, g002, seat-0");
+		fill("g003", ["g002", "seat-0"]);
+		expect(nci("close", run).text).toContain("no review of pass 1 from g001");
+		review("g003", "g001");
+		expect(nci("close", run).text).toContain("no longer needed for review: maker-g001 (g001)");
+		expect(nci("open", run, "--seat", "d").text).toContain("reviewers: g002, g003, seat-0");
+		expect(git("tag")).toContain("nci/face/g003");
+	});
+
+	it("refuses to close while anything required is empty, and leaves it open", () => {
+		nci("init", run, "--goal", "like the picture");
+		nci("open", run, "--seat", "a");
+		const refused = nci("close", run);
+		expect(refused.code).toBe(1);
+		expect(refused.text).toContain("steps is empty");
+		expect(refused.text).toContain("experience/slowed is not filled in");
+		expect(refused.text).toContain("check ck-0001 is unchecked");
+		expect(nci("open", run, "--seat", "b").text).toContain("g001 is still open");
+	});
+
+	it("needs a second look after a reviewer asks for changes, and refuses self-review", () => {
+		nci("init", run, "--goal", "like the picture");
+		nci("open", run, "--seat", "a");
+		fill("g001", []);
+		review("g001", "seat-0", 1, "changes");
+		expect(nci("close", run).text).toContain("seat-0 has not accepted (changes)");
+		review("g001", "seat-0");
+		edit("g001", (section) => {
+			(section("meta") as Row).seat = "seat-of-seat-0";
+		});
+		expect(nci("close", run).text).toContain("is by the seat that did the work");
+	});
+
+	it("trusts only the seat that made a generation to review as it, and the latest word counts", () => {
+		nci("init", run, "--goal", "like the picture");
+		runGeneration("g001", ["seat-0"]);
+		nci("open", run, "--seat", "b");
+		fill("g002", ["g001", "seat-0"]);
+		edit("g002", (section) => {
+			Object.assign((section("reviews") as Row[])[0] ?? {}, { seat: "someone" });
+			(section("artefacts") as Row[]).push({ id: "ar-2", path: "lost.png", what: "side" });
+			(section("work") as Row).commit = "nope";
+		});
+		review("g002", "seat-0", 1, "changes");
+		const refused = nci("close", run).text;
+		expect(refused).toContain("g001 is maker-g001, but that review is by someone");
+		expect(refused).toContain("seat-0 has not accepted (changes)");
+		expect(refused).toContain("lost.png");
+		expect(refused).toContain('"nope" is not a commit here');
+	});
+
+	it("refuses a run name that could not be tagged, or is already used", () => {
+		expect(nci("init", join(repo, "my face"), "--goal", "x").text).toContain(
+			"can't be used in a git tag",
+		);
+		git("tag", "nci/face/g001");
+		expect(nci("init", run, "--goal", "x").text).toContain("already has tags");
+	});
+
+	it("refuses to close with much of the time unrecorded", () => {
+		nci("init", run, "--goal", "like the picture");
+		nci("open", run, "--seat", "a");
+		fill("g001", ["seat-0"]);
+		edit("g001", (section) => {
+			(section("meta") as Row).started = new Date(Date.now() - 20 * 60_000).toISOString();
+		});
+		expect(nci("close", run).text).toMatch(/19\.9\d* of 20(\.\d+)? minutes are not in steps/);
+		expect(nci("lap", run, "--kind", "wait", "--what", "queue").code).toBe(0);
+	});
+
+	it("warns when building dwarfs the work, and reviews each extra pass up to the limit", () => {
+		nci("init", run, "--goal", "like the picture", "--passes", "2");
+		nci("open", run, "--seat", "a");
+		fill("g001", ["seat-0"]);
+		edit("g001", (section) => {
+			(section("steps") as Row[]).push({
+				id: "st-2",
+				pass: 1,
+				what: "game",
+				kind: "build",
+				minutes: 20,
+				at: "2027-01-01",
+			});
+		});
+		expect(nci("status", run).text).toContain(
+			"inherited: 1 helped, 0 unused, 0 hurt; gift: a faster preview",
+		);
+		expect(nci("status", run).text).toContain("WARNING: 0.1m hands-on against 20m");
+		expect(nci("pass", run).code).toBe(0);
+		expect(nci("close", run).text).toContain("no review of pass 2 from seat-0");
+		expect(nci("pass", run).text).toContain("has used its 2 passes");
+		review("g001", "seat-0", 2);
+		expect(nci("close", run).text).toContain("g001 closed");
+	});
+
+	it("times a command, keeps its exit code and records the failure", () => {
+		nci("init", run, "--goal", "like the picture");
+		nci("open", run, "--seat", "a");
+		const timed = nci("time", run, "--kind", "build", "--what", "game", "--", "sh", "-c", "exit 3");
+		expect(timed.code).toBe(3);
+		expect(timed.text).toContain("game (failed: exit 3)");
+	});
+
+	it("closes good work left as it was, without pushing for more, and counts it apart", () => {
+		nci("init", run, "--goal", "x");
+		nci("open", run, "--seat", "maker-g001");
+		fill("g001", ["seat-0"]);
+		edit("g001", (section) => {
+			Object.assign(section("work") as Row, {
+				against_best: "unchanged",
+				done: "pending",
+				commit: "none: nothing changed",
+			});
+			(section("steps") as Row[]).push({
+				id: "st-2",
+				pass: 1,
+				what: "film",
+				kind: "build",
+				minutes: 9,
+				at: new Date().toISOString(),
+			});
+		});
+		expect(nci("close", run).text).toContain("work/done is not filled in");
+		edit("g001", (section) => {
+			(section("work") as Row).done = "yes";
+		});
+		const closed = nci("close", run).text;
+		expect(closed).toContain("g001 closed");
+		expect(closed).not.toContain("WARNING");
+		const { text } = nci("status", run);
+		expect(text).toContain("unchanged, called done");
+		expect(text).toContain("0 better, 1 left as it was, 1 called done");
+	});
+
+	it("takes turns between makers and stops at the budget", () => {
+		nci(
+			"init",
+			run,
+			"--goal",
+			"x",
+			"--generations",
+			"2",
+			"--maker",
+			"claude:opus:1",
+			"--maker",
+			"codex:astra:1",
+		);
+		expect(nci("open", run, "--seat", "maker-g001").text).toContain("(claude opus)");
+		fill("g001", ["seat-0"]);
+		expect(nci("close", run).text).toContain("next: g002 on codex astra");
+		runGeneration("g002", ["g001", "seat-0"]);
+		expect(nci("open", run, "--seat", "c").text).toContain("the budget is used up");
+		expect(nci("status", run).text).toContain("focus chosen by previous: 2 closed, 2 better");
+	});
+});

@@ -1,0 +1,64 @@
+{
+	"dd": {
+		"schema": "nci/run"
+	},
+	"sections": [
+		{
+			"name": "meta",
+			"value": {
+				"name": "",
+				"goal": "",
+				"judge": "human",
+				"artefacts": "generations",
+				"budget_kind": "generations",
+				"budget": 10,
+				"previous_seat_reviewers": 2,
+				"instructions_max_words": 600,
+				"seat_0": "",
+				"prime": "",
+				"max_passes": 3
+			}
+		},
+		{
+			"name": "targets",
+			"value": []
+		},
+		{
+			"name": "makers",
+			"value": []
+		},
+		{
+			"name": "special_seats",
+			"value": []
+		},
+		{
+			"name": "human_said",
+			"value": []
+		},
+		{
+			"name": "locked",
+			"value": []
+		},
+		{
+			"name": "open",
+			"value": []
+		},
+		{
+			"name": "tried",
+			"value": []
+		},
+		{
+			"name": "best",
+			"value": {
+				"generation": "",
+				"artefact": "",
+				"why": ""
+			}
+		},
+		{
+			"name": "views",
+			"value": []
+		}
+	],
+	"references": []
+}
