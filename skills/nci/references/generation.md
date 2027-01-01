@@ -20,15 +20,14 @@
 6. Fill in `generations/<you>/generation.dd.json` with `ddocs`, from the repository's top folder:
    `ddocs set "<file>#work/did" "<text>"`, `ddocs add "<file>#artefacts" '{"path":"front.png","what":"front view"}' --mint lg`
    (`lg` works for a new row in any list here; ddocs only accepts its own prefixes)
-   - `work`: what you did; `against_best` (`better`, `same`, `worse`, or `first`) and where you see it; `commit`, or
+   - `work`: what you did (seat 0 fills in `focus_from`); `against_best` (`better`, `same`, `worse`, or `first`) and where you see it; `commit`, or
      `none: <why>` if git can't hold it. Being worse is fine; hiding it isn't.
    - `artefacts`: every picture, video and file, saved in your generation's folder. Delete nothing.
    - `inherited`: the tools and instructions you were handed, from whom, and whether each `helped`, went `unused` or
-     `hurt`, and how. Be honest: this is how we learn which gifts are worth leaving.
+     `hurt`, and how. Be honest: it tells the seats after you what to keep.
    - `experience`: what helped, what slowed you, the one thing you `wished` you'd had, and the `gift` you left. If you can
      build what you wished for in a few minutes, build it now: that is the gift. "None: <why>" is a fair answer.
-     `next`: the one thing you'd look at next, and why. Send it to seat 0 only; it decides who sees it.
-   - `work/focus_from`: who chose what you worked on: `previous` (an earlier seat's `next`), `seat-0`, `human` or `own`.
+     `next`: the one thing you'd look at next, and why. Seat 0 plans with it, so send it there.
    - `instruction_changes`: add, change or **retire** a line, and why, or one `none` row saying why none. Ask what would
      have made your start easier.
    - `checks`: settle each one.

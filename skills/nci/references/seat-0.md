@@ -45,13 +45,16 @@ work**, such as ten seconds of change and a twenty-minute build. Act on it, in t
 
 Tell the prime if none of these helps.
 
-## Testing the handoff
+## Testing something about the run
 
-Each generation leaves a `next`: what it would look at next. We don't yet know if passing that on makes the next one
-better. In a run of 10 or more, take turns: for two generations use the previous seat's `next` as the focus
-(`focus_from: previous`), then for two choose it yourself **before** you read the `next` (`focus_from: seat-0`). With
-several harnesses or models, make each turn one full round of `makers`, so both ways get the same mix. What the human
-asks for always comes first (`human`), and doesn't count. Don't tell reviewers which way it was. `nci status` compares them.
+You or the prime can change how the run works while it goes, always between generations. To learn from a change, give it
+to half the generations and not the other half, with the same mix of harnesses, places and early and late in each half.
+**Don't tell the iteration seats or reviewers about it,** or that anyone is comparing them: they should act normally.
+
+One test is always available. Each generation leaves a `next`: what it would look at next. For half of them, use it as the
+next one's focus (`focus_from: previous`). For the other half, choose the focus yourself **before** you read the `next`
+(`focus_from: seat-0`). Word it the same way both times and fill in `work/focus_from` yourself. What the human asks for
+comes first (`human`) and doesn't count. `nci status` compares them.
 
 ## When it stops getting better
 
