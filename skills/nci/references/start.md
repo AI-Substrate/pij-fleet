@@ -1,0 +1,33 @@
+# Start: set up a run
+
+You are seat 0, and you live for the whole run. Set up just enough; generations build and improve their own tools.
+
+1. **Show the human what you are about to change, and get a yes.** A picture of the exact place, face or page, in one line with
+   its name. This is the one question worth waiting for: everyone after you trusts the answer, and a run can spend days on the wrong thing.
+2. `nci init <run name> --goal "<their words>" --seat <you> ...`, inside the repository that holds the work. It makes `nci/<run name>/`.
+   Settings, in the human's words:
+
+   | They say | Setting |
+   |---|---|
+   | "make her look like the picture" | `--goal`, kept word for word; it can be loose |
+   | "for an hour" / "10 times" | `--minutes 60` / `--generations 10`: the most allowed, never a target |
+   | "keep 4 seats" | `--previous 4` |
+   | "Opus one round, then Astra one round" | `--maker claude:<model>:1:medium --maker codex:<model>:1:medium` (harness, model, rounds, effort), repeated in that order |
+   | "a reviewer that sees them all" | a `special_seats` row: `lives: run`, `reviews: yes` |
+   | "I'll review" | `meta/judge` |
+
+3. Fill in `run.dd.json` with `ddocs`, from the repository's top folder: targets (and what in each picture does **not** count, such as a smile or
+   the light), views, special seats, what is locked. Give a special seat a readable id, with no `--mint`
+   (`{"id":"outside-eye",...}`): it signs its reviews with that.
+4. **Check the target can be reached.** Put it beside the starting point. If they differ in something no small change can fix
+   (a smiling picture against a face at rest), sort that out first.
+5. Make sure a generation can **see its result where it will finally be used**, with the same views each time, and save those views
+   now, before any change. Every before/now picture uses these, never the round before. A rough command is enough.
+6. Write `instructions.md`: one page for someone who knows nothing about the task. It has two parts:
+   - `Right now`, the handover, replaced whole for every generation.
+   - `Always`, what any generation needs. It changes only when a lesson will still be true ten generations from now.
+
+To change what a generation must fill in, edit `.dd/schemas/nci/generation/` in the work's repository: `template.json` is the
+starting form with its checks, `schema.json` says what is required. `nci close` follows both.
+
+Then open g001: [`run`](run.md).
