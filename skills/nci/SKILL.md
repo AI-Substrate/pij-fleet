@@ -25,10 +25,10 @@ Anyone can message anyone in the run with `pij send`.
 | Your job | Page |
 |---|---|
 | Set up a run | [`start`](references/start.md) |
-| Run it: open, look, close, decide what's next | [`run`](references/run.md) |
+| Run it: open, look, get it reviewed | [`run`](references/run.md) |
 | Do a generation | [`make`](references/make.md) |
 | Review one | [`review`](references/review.md) |
-| End a run | [`finish`](references/finish.md) |
+| Close a pass, a generation or the run, and know when it's done | [`close`](references/close.md) |
 
 The helper is `node <this skill's folder>/tools/nci.mjs`, written `nci` in the pages. It names the next page as it goes, and `--help` lists its commands.
 
@@ -38,7 +38,8 @@ The helper is `node <this skill's folder>/tools/nci.mjs`, written `nci` in the p
 <project>/nci/<run>/
   run.dd.json         goal, settings, what the human said, what is locked, tried and best
   instructions.md     the one page the next generation reads
-  history/            that page as each generation got it
+  report.md           what was learned, for the next similar run
+  history/            the instructions as each generation got them
   generations/g001/   the form, and everything that generation made
   tools/              tools made for this run
 ```

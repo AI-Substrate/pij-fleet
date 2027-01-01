@@ -22,8 +22,10 @@ const USAGE = `nci: run a creative task as a chain of small-context generations
   nci open <run> --seat <seat>     start the next generation
   nci lap <run> --kind <kind> --what "<text>"           record the time since the last mark
   nci time <run> --kind <kind> --what "<text>" -- <cmd>  run a command and record how long it took
-  nci pass <run>                   another reviewed pass in the same generation
+  nci pass <run> --todo "<what, by name, is still worth doing>"  another reviewed pass in the same generation
   nci close <run>                  close it, or list everything still missing
+  nci finish <run> --why done|budget|stopped --look "<what the last look at the whole showed>" --judge "<what the human still has to judge>"
+                                   end the run, or list everything still missing
   nci status <run>                 budget, who is next, timings by generation and model
 
   <run> is a name, kept in nci/<name>/ at the top of the repository, or a path to a run anywhere else.
@@ -199,7 +201,60 @@ function time(dir, options, words) {
 	return record(dir, { ...options, what: `${options.what}${outcome}` }, minutesSince(started));
 }
 
-function pass(dir) {
+/** Time nobody recorded, if it is too much to let go. */
+function unrecordedTime(generation) {
+	const total = minutesSince(metaOf(generation).started);
+	const unrecorded = round(total - timing(generation).recorded);
+	return unrecorded > UNRECORDED.minutes && unrecorded > total * UNRECORDED.share
+		? `${unrecorded} of ${total} minutes are not in steps; record them with nci lap`
+		: undefined;
+}
+
+/** What is wrong with the run's report: a picture that isn't there, or no entry from `generation`. */
+function reportProblems(dir, generation) {
+	const path = join(dir, "report.md");
+	if (!existsSync(path)) return [`no report.md; copy ${join(SKILL, "templates/report.md")} there`];
+	const text = withoutComments(readFileSync(path, "utf8"));
+	const problems = [...text.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)]
+		.map(([, link]) => link)
+		.filter((link) => !/^https?:/.test(link) && !existsSync(resolve(dir, link)))
+		.map((link) => `report.md shows a picture that is missing: ${link}`);
+	if (generation && !new RegExp(`^###.*\\b${generation}\\b`, "m").test(text)) {
+		problems.push(
+			`report.md has no entry from ${generation}, though it did better; the maker adds what was weak and what fixed it`,
+		);
+	}
+	return problems;
+}
+
+const withoutComments = (markdown) => markdown.replace(/<!--[\s\S]*?-->/g, "");
+
+/** The parts of the report nobody has written yet. */
+const emptyParts = (markdown) =>
+	withoutComments(markdown)
+		.split(/^## /m)
+		.slice(1)
+		.map((part) => part.split("\n"))
+		.filter(([, ...lines]) => lines.join("").trim() === "")
+		.map(([title]) => title.trim());
+
+const refuseWith = (what, problems) => {
+	if (problems.length > 0)
+		refuse(`${what}:\n${problems.map((problem) => `  - ${problem}`).join("\n")}`);
+};
+
+/** Notes when a pass began or ended. Forms from before this section existed are left alone. */
+function markPass(doc, { start, todo }) {
+	const passes = section(doc, "passes");
+	if (!passes) return;
+	const now = new Date().toISOString();
+	const last = passes.at(-1);
+	if (last && !last.ended) last.ended = now;
+	if (start)
+		passes.push({ id: `ps-${String(start).padStart(4, "0")}`, n: start, started: now, todo });
+}
+
+function pass(dir, options) {
 	const run = loadRun(dir);
 	const generation = openGeneration(run);
 	const meta = metaOf(generation);
@@ -217,7 +272,17 @@ function pass(dir) {
 			`nobody has reviewed pass ${meta.passes} of ${generation.name} yet; if it was just opened, carry on with it`,
 		);
 	}
+	const late = unrecordedTime(generation);
+	refuseWith(`pass ${meta.passes} of ${generation.name} isn't closed out`, [
+		...(isBlank(options.todo)
+			? [
+					'give --todo "<what, by name, is still worth doing>"; nothing to name means it is done: nci close',
+				]
+			: []),
+		...(late ? [late] : []),
+	]);
 	meta.passes += 1;
+	markPass(generation.doc, { start: meta.passes, todo: options.todo });
 	writeDoc(generation.file, generation.doc);
 	return `${generation.name} is on pass ${meta.passes} of ${run.meta.max_passes}; its reviewers review this pass too: ${page("review")}`;
 }
@@ -318,6 +383,7 @@ function init(dir, options) {
 		`# Pictures and films stay on this machine.\n${KEPT_OUT_OF_GIT.map((type) => `*.${type}\n`).join("")}`,
 	);
 	cpSync(join(SKILL, "templates/instructions.md"), join(dir, "instructions.md"));
+	cpSync(join(SKILL, "templates/report.md"), join(dir, "report.md"));
 	writeDoc(join(dir, "run.dd.json"), doc);
 	return `run ready: ${dir}\ntemplates: ${schemas}\nnext: fill run.dd.json and write instructions.md (${page("start")}), then open g001 (${page("run")})`;
 }
@@ -343,6 +409,12 @@ function open(dir, options) {
 		model: maker.model ?? "",
 		started: new Date().toISOString(),
 	});
+	markPass(doc, { start: 1 });
+	if (section(run.doc, "finish")) {
+		// The human asked for another round of a finished run.
+		run.doc.sections = run.doc.sections.filter((entry) => entry.name !== "finish");
+		writeDoc(run.path, run.doc);
+	}
 	const folder = join(dir, "generations", name);
 	mkdirSync(folder);
 	cpSync(join(dir, "instructions.md"), join(dir, "history", `instructions-${name}.md`));
@@ -425,15 +497,29 @@ function close(dir) {
 		}
 	}
 
-	const total = minutesSince(meta.started);
-	const unrecorded = round(total - timing(generation).recorded);
-	if (unrecorded > UNRECORDED.minutes && unrecorded > total * UNRECORDED.share) {
-		problems.push(`${unrecorded} of ${total} minutes are not in steps; record them with nci lap`);
+	for (const tool of section(generation.doc, "tools_made") ?? []) {
+		const places = [root, dir, dirname(generation.file)];
+		if (!isBlank(tool.path) && !places.some((place) => existsSync(resolve(place, tool.path))))
+			problems.push(`tool ${tool.id} is missing: ${tool.path}`);
 	}
 
-	const words = readFileSync(join(dir, "instructions.md"), "utf8")
-		.split(/\s+/)
-		.filter(Boolean).length;
+	const late = unrecordedTime(generation);
+	if (late) problems.push(late);
+
+	const better = section(generation.doc, "work")?.against_best === "better";
+	problems.push(...reportProblems(dir, better ? generation.name : undefined));
+
+	const instructions = readFileSync(join(dir, "instructions.md"), "utf8");
+	const opened = join(dir, "history", `instructions-${generation.name}.md`);
+	const applied = (section(generation.doc, "instruction_changes") ?? []).some(
+		(change) => change.outcome === "applied" && change.action !== "none",
+	);
+	if (applied && existsSync(opened) && readFileSync(opened, "utf8") === instructions) {
+		problems.push(
+			"an instruction change is marked applied, but instructions.md hasn't changed since this generation opened",
+		);
+	}
+	const words = instructions.split(/\s+/).filter(Boolean).length;
 	if (words > run.meta.instructions_max_words) {
 		problems.push(
 			`instructions.md is ${words} words, over ${run.meta.instructions_max_words}; retire what is no longer needed`,
@@ -455,11 +541,7 @@ function close(dir) {
 			`work/commit "${commit}" is not a commit here (use "none: <why>" when git can't hold the work)`,
 		);
 	}
-	if (problems.length > 0) {
-		refuse(
-			`${generation.name} cannot close yet:\n${problems.map((problem) => `  - ${problem}`).join("\n")}`,
-		);
-	}
+	refuseWith(`${generation.name} cannot close yet`, problems);
 
 	const tag = `nci/${run.meta.name}/${generation.name}`;
 	if (inGit) {
@@ -469,6 +551,7 @@ function close(dir) {
 			command("git", ["rev-parse", `${commit}^{commit}`], root).out;
 		if (!tagged.ok && !same()) refuse(`could not tag ${commit} as ${tag}: ${tagged.err}`);
 	}
+	markPass(generation.doc, {});
 	meta.closed = new Date().toISOString();
 	meta.minutes = minutesSince(meta.started);
 	writeDoc(generation.file, generation.doc);
@@ -476,14 +559,63 @@ function close(dir) {
 	const budget = budgetSpent(run);
 	return [
 		worthWarning(run, generation),
-		`${generation.name} closed after ${meta.minutes} minutes${inGit ? `, tagged ${tag}` : ", not in git"}`,
+		`${generation.name} closed after ${meta.minutes} minutes${inGit ? `, tagged ${tag}` : ", not in git"}; now commit the run folder`,
 		retired ? `no longer needed for review: ${metaOf(retired).seat} (${retired.name})` : undefined,
 		budget.spent
-			? `budget used up (${budget.text}): finish the run, see ${page("finish")}`
-			: `next: ${genId(index + 2)} on ${makerText(run, index + 1)} (${budget.text} used)`,
+			? `budget used up (${budget.text}): look at the whole once more, then finish the run: ${page("close")}`
+			: `is it done, or is something still weak? ${page("close")}\nnext: ${genId(index + 2)} on ${makerText(run, index + 1)} (${budget.text} used)`,
 	]
 		.filter(Boolean)
 		.join("\n");
+}
+
+function finish(dir, options) {
+	const run = loadRun(dir);
+	const problems = [];
+	const reasons = ["done", "budget", "stopped"];
+	if (!reasons.includes(options.why)) problems.push(`give --why, one of: ${reasons.join(", ")}`);
+	const budget = budgetSpent(run);
+	if (options.why === "budget" && !budget.spent)
+		problems.push(`the budget isn't used up (${budget.text})`);
+	if (isBlank(options.look))
+		problems.push('give --look "<what the last look at the whole showed, and what is still weak>"');
+	if (isBlank(options.judge)) problems.push('give --judge "<what the human still has to judge>"');
+
+	const last = run.generations.at(-1);
+	if (!last) problems.push("no generation was ever opened");
+	else if (isBlank(metaOf(last).closed))
+		problems.push(`${last.name} is still open; close it first`);
+
+	problems.push(...reportProblems(dir));
+	const report = join(dir, "report.md");
+	if (existsSync(report)) {
+		for (const part of emptyParts(readFileSync(report, "utf8")))
+			problems.push(`report.md says nothing under "${part}"; write "None" if that is the answer`);
+	}
+	const loose = command("git", ["status", "--porcelain", "--", "."], dir).out;
+	if (loose)
+		problems.push(`not committed yet in the run folder:\n${loose.replace(/^/gm, "      ")}`);
+	refuseWith(`${run.meta.name} cannot finish yet`, problems);
+
+	const finished = {
+		why: options.why,
+		look: options.look,
+		judge: options.judge,
+		at: new Date().toISOString(),
+	};
+	const before = section(run.doc, "finish");
+	if (before) Object.assign(before, finished);
+	else run.doc.sections.push({ name: "finish", value: finished });
+	writeDoc(run.path, run.doc);
+	const seats = [
+		...run.generations
+			.slice(-Math.max(1, run.meta.previous_seat_reviewers))
+			.map((generation) => metaOf(generation).seat),
+		...(section(run.doc, "special_seats") ?? [])
+			.map((seat) => seat.seat)
+			.filter((seat) => !isBlank(seat)),
+	];
+	return `${run.meta.name} finished (${options.why}) after ${budget.text}\nclose these seats: ${seats.join(", ")}\nnow commit run.dd.json and run.dd.md, then send the human ${report} and what they still have to judge`;
 }
 
 function makerText(run, index) {
@@ -498,6 +630,8 @@ function status(dir) {
 	];
 	const byMaker = new Map();
 	const byFocus = new Map();
+	const ended = section(run.doc, "finish");
+	if (ended) lines.push(`finished (${ended.why}); still to judge: ${ended.judge}`);
 	for (const generation of run.generations) {
 		const meta = metaOf(generation);
 		const steps = section(generation.doc, "steps") ?? [];
@@ -563,12 +697,16 @@ try {
 			kind: { type: "string" },
 			what: { type: "string" },
 			seat: { type: "string" },
+			todo: { type: "string" },
+			why: { type: "string" },
+			look: { type: "string" },
+			judge: { type: "string" },
 			"refresh-templates": { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
 	const [verb, target] = positionals;
-	const run = { init, open, lap, time, pass, close, status }[verb];
+	const run = { init, open, lap, time, pass, close, finish, status }[verb];
 	if (values.help || !run || !target) {
 		console.log(USAGE);
 		process.exitCode = values.help ? 0 : 2;

@@ -151,6 +151,32 @@
 				}
 			}
 		},
+		"passes": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "n", "started"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"n": {
+							"type": "number"
+						},
+						"started": {
+							"type": "string"
+						},
+						"ended": {
+							"type": "string"
+						},
+						"todo": {
+							"type": "text"
+						}
+					}
+				}
+			}
+		},
 		"steps": {
 			"required": true,
 			"shape": {

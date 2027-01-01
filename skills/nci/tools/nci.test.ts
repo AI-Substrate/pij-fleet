@@ -85,6 +85,14 @@ function review(generation: string, as: string, pass = 1, verdict = "accept"): v
 
 function fill(generation: string, reviewers: string[]): void {
 	writeFileSync(join(run, "generations", generation, "front.png"), "");
+	const report = join(run, "report.md");
+	writeFileSync(
+		report,
+		readFileSync(report, "utf8").replace(
+			"## Good ideas",
+			`### A flat cheek (${generation}, pass 1; guess)\n- **Why:** no bone\n\n## Good ideas`,
+		),
+	);
 	edit(generation, (section) => {
 		Object.assign(section("start_from") as Row, { kind: "git", ref: "HEAD", why: "best" });
 		Object.assign(section("work") as Row, {
@@ -250,13 +258,79 @@ describe("nci", () => {
 			"inherited: 1 helped, 0 unused, 0 hurt; gift: a faster preview",
 		);
 		expect(nci("status", run).text).toContain("WARNING: 0.1m hands-on against 20m");
-		expect(nci("pass", run).text).toContain("nobody has reviewed pass 1 of g001");
+		const pass = () => nci("pass", run, "--todo", "the ears");
+		expect(pass().text).toContain("nobody has reviewed pass 1 of g001");
 		review("g001", "seat-0");
-		expect(nci("pass", run).code).toBe(0);
+		expect(nci("pass", run).text).toContain("nothing to name means it is done");
+		expect(pass().code).toBe(0);
 		expect(nci("close", run).text).toContain("no review of pass 2 from seat-0");
-		expect(nci("pass", run).text).toContain("has used its 2 passes");
+		expect(pass().text).toContain("has used its 2 passes");
 		review("g001", "seat-0", 2);
 		expect(nci("close", run).text).toContain("g001 closed");
+		edit("g001", (section) => {
+			expect(section("passes")).toMatchObject([
+				{ n: 1, ended: expect.any(String) },
+				{ n: 2, todo: "the ears", ended: expect.any(String) },
+			]);
+		});
+	});
+
+	it("checks what a form says against the files, the page and the report", () => {
+		nci("init", run, "--goal", "x");
+		nci("open", run, "--seat", "a");
+		fill("g001", ["seat-0"]);
+		const report = join(run, "report.md");
+		const good = readFileSync(report, "utf8");
+		writeFileSync(
+			report,
+			good.replace("### A flat cheek (g001", "![x](gone.jpg)\n### A flat cheek (g0011"),
+		);
+		edit("g001", (section) => {
+			(section("tools_made") as Row[]).push({
+				id: "tm-1",
+				path: "tools/no.py",
+				what: "x",
+				run: "x",
+			});
+			Object.assign((section("instruction_changes") as Row[])[0] ?? {}, { action: "add" });
+		});
+		const refused = nci("close", run).text;
+		expect(refused).toContain("tool tm-1 is missing: tools/no.py");
+		expect(refused).toContain("picture that is missing: gone.jpg");
+		expect(refused).toContain("report.md has no entry from g001");
+		expect(refused).toContain("instructions.md hasn't changed");
+
+		writeFileSync(report, good);
+		writeFileSync(join(run, "tools/no.py"), "");
+		writeFileSync(join(run, "instructions.md"), "sink the foot");
+		expect(nci("close", run).text).toContain("g001 closed");
+	});
+
+	it("finishes a run only when it is closed, committed and written up, and can go on afterwards", () => {
+		nci("init", run, "--goal", "x");
+		nci("open", run, "--seat", "maker-g001");
+		const early = nci("finish", run, "--why", "budget").text;
+		expect(early).toContain("the budget isn't used up");
+		expect(early).toContain("g001 is still open");
+		expect(early).toContain('report.md says nothing under "The short version"');
+		expect(early).toContain("give --look");
+		expect(early).toContain("not committed yet");
+
+		fill("g001", ["seat-0"]);
+		expect(nci("close", run).text).toContain("g001 closed");
+		const report = join(run, "report.md");
+		writeFileSync(report, readFileSync(report, "utf8").replace(/^## .*$/gm, "$&\nNone."));
+		const finish = () =>
+			nci("finish", run, "--why", "done", "--look", "holds", "--judge", "the jaw");
+		expect(finish().text).toContain("not committed yet");
+		git("add", "face");
+		git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "run");
+		const done = finish();
+		expect(done.code).toBe(0);
+		expect(done.text).toContain("close these seats: maker-g001");
+		expect(nci("status", run).text).toContain("finished (done); still to judge: the jaw");
+		nci("open", run, "--seat", "b");
+		expect(nci("status", run).text).not.toContain("finished (done)");
 	});
 
 	it("times a command, keeps its exit code and records the failure", () => {
@@ -323,7 +397,7 @@ describe("nci", () => {
 describe("the skill's pages", () => {
 	// Words, not lines: very long lines get past a line count. Every job loads the front page.
 	const SKILL = resolve(import.meta.dirname, "..");
-	const LIMITS: Record<string, number> = { "SKILL.md": 500, "references/run.md": 1000 };
+	const LIMITS: Record<string, number> = { "SKILL.md": 500 };
 	const pages = [
 		"SKILL.md",
 		...readdirSync(join(SKILL, "references")).map((name) => `references/${name}`),

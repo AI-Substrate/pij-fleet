@@ -40,6 +40,10 @@
 			}
 		},
 		{
+			"name": "passes",
+			"value": []
+		},
+		{
 			"name": "steps",
 			"value": []
 		},
