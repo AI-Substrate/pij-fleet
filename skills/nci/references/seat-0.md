@@ -29,13 +29,14 @@ You are the long-lived one. Keep your context small too: read results and review
 5. Check the gift works: run the tool yourself, or read the line as someone new. If two generations were slowed by the
    same thing, nobody fixed it: make that the next generation's first job. Settle every instruction change: apply it to
    `Always` or decline it, and mark the row. New lines push out old ones.
-6. If this is the best so far, update `best` in `run.dd.json`. Add what failed to `tried`, with a picture and the reason.
+6. If this is the best so far, update `best` in `run.dd.json` (work in parts, such as stretches of a path: keep a best for
+   each part, and say on the page which one to compare with). Add what failed to `tried`, with a picture and the reason.
 7. Record the time since the last mark (`nci lap <run> --kind review --what "..."`), add your own review row
    (`as: seat-0`), then `nci close <run>`. **It refuses until the form is complete, timings
    included, and lists what is missing. Don't work around it.** Send the list to whoever owes it.
 8. Close the seat it says is no longer needed: `pij close <seat> --stop`. Close a `lives: generation` special seat too.
 9. Commit the run folder (the closed form, `history/`, `instructions.md`). Show the human the new pictures, with what is
-   still wrong, and no question. Start the next one without waiting.
+   still wrong, and no question. Start the next one without waiting, unless the work is done (below).
 
 If a seat dies or sticks, start another and set the generation's `meta/seat` to it. If a reviewer is gone, record that
 with verdict `gone`; don't bring it back.
@@ -46,7 +47,7 @@ Aim for short generations. `nci close` and `nci status` **warn when building, te
 work**, such as ten seconds of change and a twenty-minute build. Act on it, in this order:
 
 1. Make the loop faster: a smaller build, a preview that matches the final place, a tool.
-2. Keep the same seat for another reviewed pass: `nci pass <run>` (at most 3 passes by default). Reviewers look at each.
+2. If there is more worth doing, keep the same seat for another reviewed pass: `nci pass <run>` (at most 3 by default).
 3. Batch several small changes into one build.
 
 Tell the prime if none of these helps.
@@ -58,13 +59,23 @@ to half the generations and not the other half, with the same mix of harnesses, 
 **Don't tell the iteration seats or reviewers about it,** or that anyone is comparing them: they should act normally.
 
 One test is always available. Each generation leaves a `next`: what it would look at next. For half of them, use it as the
-next one's focus (`focus_from: previous`). For the other half, choose the focus yourself **before** you read the `next`
+next one's focus (`focus_from: previous`). For the other half, choose the focus yourself **before** you open its form or report
 (`focus_from: seat-0`). Word it the same way both times and fill in `work/focus_from` yourself. What the human asks for
-comes first (`human`) and doesn't count. `nci status` compares them.
+comes first (`human`) and doesn't count. `nci status` compares them. Parts that are done drop out and make the halves uneven:
+note which and why, and don't add turns to even them up.
+
+## Stop when it's done
+
+Passes and the budget are the **most** allowed, never a target. Nobody goes on for the sake of it.
+
+- A generation says `work/done: yes` from looking at the result, and the reviewers agree by accepting. Then close it; no more passes.
+- When two generations in a row call the same work done, it gets no more turns. In a run with parts, give the turns to the
+  weakest part. If none is weak, end the run early and say why.
+- Being tired, stuck or out of ideas isn't done. That is the next section.
 
 ## When it stops getting better
 
-After 3 generations with no clear gain, don't start a fourth the same way. Question the target, the starting point or
+After 3 generations with no clear gain and nobody calling it done, don't start a fourth the same way. Question the target, the starting point or
 the method, get a fresh outside look, and change one of them. The run carries on.
 
 ## What the human says
@@ -76,7 +87,7 @@ with the exact file and its hash. Only the human adds to `locked` or changes it.
 
 ## Ending
 
-When the budget is used up, or the human says stop, finish and close the current generation, and start no more. Then send
+When the work is done, the budget is used up, or the human says stop, finish and close the current generation, and start no more. Then send
 the prime and the human: the pictures in order, your pick and why, how long each harness and model took and how often it
 did better (`nci status`), which gifts later generations really used,
 what slowed more than one of them, and what should change in this skill. Close the other seats and stay open

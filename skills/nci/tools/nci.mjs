@@ -122,9 +122,12 @@ function timing(generation) {
 function worthWarning(run, generation) {
 	const { handsOn, waiting } = timing(generation);
 	if (waiting < 1 || waiting < handsOn * WAIT_RATIO) return undefined;
+	const { against_best: result, done } = section(generation.doc, "work") ?? {};
+	// Looking and changing nothing is all wait and no work, and that is fine.
+	if (result === "unchanged") return undefined;
 	const { passes } = metaOf(generation);
 	const more = run.meta.max_passes - passes;
-	return `WARNING: ${handsOn}m hands-on against ${waiting}m building, testing and waiting. Make the build faster, give a generation more to do${more > 0 ? `, or stay in it: nci pass (${more} more allowed)` : ""}.`;
+	return `WARNING: ${handsOn}m hands-on against ${waiting}m building, testing and waiting. Make the build faster, give a generation more to do${more > 0 && done !== "yes" ? `, or stay in it: nci pass (${more} more allowed)` : ""}.`;
 }
 
 function record(dir, options, minutes) {
@@ -459,11 +462,13 @@ function status(dir) {
 		const steps = section(generation.doc, "steps") ?? [];
 		const byKind = new Map();
 		for (const step of steps) byKind.set(step.kind, (byKind.get(step.kind) ?? 0) + step.minutes);
-		const result = section(generation.doc, "work")?.against_best ?? "pending";
+		const work = section(generation.doc, "work");
+		const result = work?.against_best ?? "pending";
+		const done = work?.done === "yes" ? ", called done" : "";
 		const maker = [meta.harness, meta.model].filter(Boolean).join(" ");
 		const split = [...byKind].map(([kind, minutes]) => `${kind} ${round(minutes)}m`).join(", ");
 		lines.push(
-			`${generation.name}  ${meta.closed ? `${meta.minutes}m` : "open"}  ${result}  ${maker}  ${meta.seat}  ${meta.passes} pass${meta.passes === 1 ? "" : "es"}  ${split}`,
+			`${generation.name}  ${meta.closed ? `${meta.minutes}m` : "open"}  ${result}${done}  ${maker}  ${meta.seat}  ${meta.passes} pass${meta.passes === 1 ? "" : "es"}  ${split}`,
 		);
 		const inherited = section(generation.doc, "inherited") ?? [];
 		const count = (result) => inherited.filter((entry) => entry.result === result).length;
@@ -473,24 +478,28 @@ function status(dir) {
 		const warning = worthWarning(run, generation);
 		if (warning) lines.push(`  ${warning}`);
 		if (!meta.closed) continue;
-		const total = byMaker.get(maker) ?? { count: 0, minutes: 0, better: 0 };
-		total.count += 1;
-		total.minutes += meta.minutes;
-		if (result === "better") total.better += 1;
-		byMaker.set(maker, total);
-		const from = section(generation.doc, "work")?.focus_from ?? "pending";
-		const focus = byFocus.get(from) ?? { count: 0, better: 0 };
-		focus.count += 1;
-		if (result === "better") focus.better += 1;
-		byFocus.set(from, focus);
+		const tally = (totals, key) => {
+			const total = totals.get(key) ?? { count: 0, minutes: 0, better: 0, unchanged: 0, done: 0 };
+			total.count += 1;
+			total.minutes += meta.minutes;
+			if (result === "better") total.better += 1;
+			if (result === "unchanged") total.unchanged += 1;
+			if (done) total.done += 1;
+			totals.set(key, total);
+		};
+		tally(byMaker, maker);
+		tally(byFocus, work?.focus_from ?? "pending");
 	}
+	// Leaving good work alone isn't a failure to improve, so it is counted apart.
+	const results = ({ better, unchanged, done }) =>
+		`${better} better, ${unchanged} left as it was, ${done} called done`;
 	for (const [maker, total] of byMaker) {
 		lines.push(
-			`${maker}: ${total.count} closed, ${(total.minutes / total.count).toFixed(1)}m each, ${total.better} better than the best before`,
+			`${maker}: ${total.count} closed, ${(total.minutes / total.count).toFixed(1)}m each, ${results(total)}`,
 		);
 	}
 	for (const [from, total] of byFocus) {
-		lines.push(`focus chosen by ${from}: ${total.count} closed, ${total.better} better`);
+		lines.push(`focus chosen by ${from}: ${total.count} closed, ${results(total)}`);
 	}
 	lines.push(`next generation runs on: ${makerText(run, run.generations.length)}`);
 	return lines.join("\n");

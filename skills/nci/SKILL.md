@@ -37,7 +37,8 @@ Doing a generation or reviewing one → read [`references/generation.md`](refere
 | "a reviewer that sees them all" | a `special_seats` row: `lives: run`, `reviews: yes` |
 | "save images here", "I'll review" | `artefacts`, `judge` |
 
-Once started, a run keeps going by itself until its budget is used up. It never waits for the human between generations.
+Once started, a run keeps going by itself until the work is done or its budget is used up, whichever comes first. The
+budget is a limit, not a target. It never waits for the human between generations.
 
 ## The run folder
 

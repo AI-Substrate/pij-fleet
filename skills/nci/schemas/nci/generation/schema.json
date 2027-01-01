@@ -6,7 +6,10 @@
 			"values": ["pending", "previous", "earlier", "git", "fresh"]
 		},
 		"against_best": {
-			"values": ["pending", "first", "better", "same", "worse"]
+			"values": ["pending", "first", "better", "same", "worse", "unchanged"]
+		},
+		"done": {
+			"values": ["pending", "yes", "no"]
 		},
 		"step": {
 			"values": ["make", "look", "fix", "build", "test", "tooling", "review", "wait", "other"]
@@ -119,7 +122,7 @@
 			"required": true,
 			"shape": {
 				"type": "object",
-				"required": ["focus", "did", "against_best", "where", "commit", "focus_from"],
+				"required": ["focus", "did", "against_best", "where", "commit", "focus_from", "done"],
 				"fields": {
 					"focus": {
 						"type": "text"
@@ -140,6 +143,10 @@
 					"focus_from": {
 						"type": "enum",
 						"enum": "focus_from"
+					},
+					"done": {
+						"type": "enum",
+						"enum": "done"
 					}
 				}
 			}

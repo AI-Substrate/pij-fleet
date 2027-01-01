@@ -35,7 +35,8 @@
 				"against_best": "pending",
 				"where": "",
 				"commit": "",
-				"focus_from": "pending"
+				"focus_from": "pending",
+				"done": "pending"
 			}
 		},
 		{

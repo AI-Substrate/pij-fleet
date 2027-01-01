@@ -83,6 +83,7 @@ function fill(generation: string, reviewers: string[]): void {
 			focus_from: "previous",
 			did: "softened it",
 			against_best: "better",
+			done: "no",
 			where: "side view",
 			commit: "HEAD",
 		});
@@ -235,6 +236,37 @@ describe("nci", () => {
 		const timed = nci("time", run, "--kind", "build", "--what", "game", "--", "sh", "-c", "exit 3");
 		expect(timed.code).toBe(3);
 		expect(timed.text).toContain("game (failed: exit 3)");
+	});
+
+	it("closes good work left as it was, without pushing for more, and counts it apart", () => {
+		nci("init", run, "--goal", "x");
+		nci("open", run, "--seat", "maker-g001");
+		fill("g001", ["seat-0"]);
+		edit("g001", (section) => {
+			Object.assign(section("work") as Row, {
+				against_best: "unchanged",
+				done: "pending",
+				commit: "none: nothing changed",
+			});
+			(section("steps") as Row[]).push({
+				id: "st-2",
+				pass: 1,
+				what: "film",
+				kind: "build",
+				minutes: 9,
+				at: new Date().toISOString(),
+			});
+		});
+		expect(nci("close", run).text).toContain("work/done is not filled in");
+		edit("g001", (section) => {
+			(section("work") as Row).done = "yes";
+		});
+		const closed = nci("close", run).text;
+		expect(closed).toContain("g001 closed");
+		expect(closed).not.toContain("WARNING");
+		const { text } = nci("status", run);
+		expect(text).toContain("unchanged, called done");
+		expect(text).toContain("0 better, 1 left as it was, 1 called done");
 	});
 
 	it("takes turns between makers and stops at the budget", () => {
