@@ -61,16 +61,16 @@ to half the generations and not the other half, with the same mix of harnesses, 
 One test is always available. Each generation leaves a `next`: what it would look at next. For half of them, use it as the
 next one's focus (`focus_from: previous`). For the other half, choose the focus yourself **before** you open its form or report
 (`focus_from: seat-0`). Word it the same way both times and fill in `work/focus_from` yourself. What the human asks for
-comes first (`human`) and doesn't count. `nci status` compares them. Parts that are done drop out and make the halves uneven:
-note which and why, and don't add turns to even them up.
+comes first (`human`) and doesn't count. `nci status` compares them. Don't add generations to make the halves even.
 
 ## Stop when it's done
 
 Passes and the budget are the **most** allowed, never a target. Nobody goes on for the sake of it.
 
-- A generation says `work/done: yes` from looking at the result, and the reviewers agree by accepting. Then close it; no more passes.
-- When two generations in a row call the same work done, it gets no more turns. In a run with parts, give the turns to the
-  weakest part. If none is weak, end the run early and say why.
+- **Done is done.** A generation says `work/done: yes` from looking at the result, and the reviewers agree by accepting.
+  Close it: no more passes, and no second generation just to confirm it.
+- In a run with parts, a part that is still weak gets another generation, straight away or later, as you see fit. No part
+  has a set number. When none is weak, look at the whole once more; if that is good too, the run is done.
 - Being tired, stuck or out of ideas isn't done. That is the next section.
 
 ## When it stops getting better
