@@ -338,6 +338,9 @@
 						"instructions": {
 							"type": "text"
 						},
+						"gift": {
+							"type": "text"
+						},
 						"fixed": {
 							"type": "text"
 						},
