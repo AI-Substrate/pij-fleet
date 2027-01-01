@@ -1,0 +1,105 @@
+{
+	"dd": {
+		"schema": "nci/generation"
+	},
+	"sections": [
+		{
+			"name": "meta",
+			"value": {
+				"run": "",
+				"generation": "",
+				"seat": "",
+				"harness": "",
+				"model": "",
+				"started": "",
+				"passes": 1
+			}
+		},
+		{
+			"name": "start_from",
+			"value": {
+				"kind": "pending",
+				"ref": "",
+				"why": ""
+			}
+		},
+		{
+			"name": "work",
+			"value": {
+				"focus": "",
+				"did": "",
+				"against_best": "pending",
+				"where": "",
+				"commit": ""
+			}
+		},
+		{
+			"name": "steps",
+			"value": []
+		},
+		{
+			"name": "metrics",
+			"value": []
+		},
+		{
+			"name": "artefacts",
+			"value": []
+		},
+		{
+			"name": "tools_made",
+			"value": []
+		},
+		{
+			"name": "experience",
+			"value": {
+				"helped": "",
+				"slowed": "",
+				"wished": ""
+			}
+		},
+		{
+			"name": "instruction_changes",
+			"value": []
+		},
+		{
+			"name": "reviews",
+			"value": []
+		},
+		{
+			"name": "checks",
+			"value": [
+				{
+					"id": "ck-0001",
+					"claim": "Read everything in human_said and followed it",
+					"state": "unchecked"
+				},
+				{
+					"id": "ck-0002",
+					"claim": "Nothing in locked changed",
+					"state": "unchecked"
+				},
+				{
+					"id": "ck-0003",
+					"claim": "Looked at every standard view, not only the part I changed",
+					"state": "unchecked"
+				},
+				{
+					"id": "ck-0004",
+					"claim": "Every image, video and file worth keeping from this generation is saved and listed",
+					"state": "unchecked"
+				},
+				{
+					"id": "ck-0005",
+					"claim": "Tools I made are listed with the command to run them",
+					"state": "unchecked"
+				},
+				{
+					"id": "ck-0006",
+					"claim": "Told the human what changed and what is still wrong, without waiting for an answer",
+					"state": "unchecked"
+				}
+			]
+		}
+	],
+	"references": []
+}

@@ -1,0 +1,323 @@
+{
+	"dd_schema": 1,
+	"description": "One generation of an nci run. It closes only when nothing required here is empty or pending, every expected reviewer accepts and every check is settled. Change this template to change the rule.",
+	"enums": {
+		"start": {
+			"values": ["pending", "previous", "earlier", "git", "fresh"]
+		},
+		"against_best": {
+			"values": ["pending", "first", "better", "same", "worse"]
+		},
+		"step": {
+			"values": ["make", "look", "fix", "build", "test", "tooling", "review", "wait", "other"]
+		},
+		"change": {
+			"values": ["add", "change", "retire", "none"]
+		},
+		"outcome": {
+			"values": ["pending", "applied", "declined"]
+		},
+		"verdict": {
+			"values": ["pending", "accept", "changes", "gone"]
+		},
+		"check": {
+			"values": ["unchecked", "checked", "blocked", "na"],
+			"gate_terminal": ["checked", "na"]
+		}
+	},
+	"sections": {
+		"meta": {
+			"required": true,
+			"shape": {
+				"type": "object",
+				"required": ["run", "generation", "seat", "harness", "started", "passes"],
+				"fields": {
+					"run": {
+						"type": "string"
+					},
+					"generation": {
+						"type": "string"
+					},
+					"seat": {
+						"type": "string"
+					},
+					"harness": {
+						"type": "string"
+					},
+					"model": {
+						"type": "string"
+					},
+					"started": {
+						"type": "string"
+					},
+					"closed": {
+						"type": "string"
+					},
+					"minutes": {
+						"type": "number"
+					},
+					"passes": {
+						"type": "number"
+					}
+				}
+			}
+		},
+		"start_from": {
+			"required": true,
+			"shape": {
+				"type": "object",
+				"required": ["kind", "ref", "why"],
+				"fields": {
+					"kind": {
+						"type": "enum",
+						"enum": "start"
+					},
+					"ref": {
+						"type": "string"
+					},
+					"why": {
+						"type": "text"
+					}
+				}
+			}
+		},
+		"work": {
+			"required": true,
+			"shape": {
+				"type": "object",
+				"required": ["focus", "did", "against_best", "where", "commit"],
+				"fields": {
+					"focus": {
+						"type": "text"
+					},
+					"did": {
+						"type": "text"
+					},
+					"against_best": {
+						"type": "enum",
+						"enum": "against_best"
+					},
+					"where": {
+						"type": "text"
+					},
+					"commit": {
+						"type": "string"
+					}
+				}
+			}
+		},
+		"steps": {
+			"required": true,
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "what", "kind", "minutes", "pass", "at"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"what": {
+							"type": "text"
+						},
+						"kind": {
+							"type": "enum",
+							"enum": "step"
+						},
+						"minutes": {
+							"type": "number"
+						},
+						"note": {
+							"type": "text"
+						},
+						"pass": {
+							"type": "number"
+						},
+						"at": {
+							"type": "string"
+						}
+					}
+				}
+			}
+		},
+		"metrics": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "name", "value"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"name": {
+							"type": "string"
+						},
+						"value": {
+							"type": "string"
+						},
+						"unit": {
+							"type": "string"
+						}
+					}
+				}
+			}
+		},
+		"artefacts": {
+			"required": true,
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "path", "what"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"path": {
+							"type": "string"
+						},
+						"what": {
+							"type": "text"
+						}
+					}
+				}
+			}
+		},
+		"tools_made": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "path", "what", "run"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"path": {
+							"type": "string"
+						},
+						"what": {
+							"type": "text"
+						},
+						"run": {
+							"type": "string"
+						}
+					}
+				}
+			}
+		},
+		"experience": {
+			"required": true,
+			"shape": {
+				"type": "object",
+				"required": ["helped", "slowed", "wished"],
+				"fields": {
+					"helped": {
+						"type": "text"
+					},
+					"slowed": {
+						"type": "text"
+					},
+					"wished": {
+						"type": "text"
+					}
+				}
+			}
+		},
+		"instruction_changes": {
+			"required": true,
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "action", "what", "why", "by", "outcome"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"action": {
+							"type": "enum",
+							"enum": "change"
+						},
+						"what": {
+							"type": "text"
+						},
+						"why": {
+							"type": "text"
+						},
+						"by": {
+							"type": "string"
+						},
+						"outcome": {
+							"type": "enum",
+							"enum": "outcome"
+						}
+					}
+				}
+			}
+		},
+		"reviews": {
+			"required": true,
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "as", "seat", "verdict", "work", "instructions", "pass"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"as": {
+							"type": "string"
+						},
+						"seat": {
+							"type": "string"
+						},
+						"verdict": {
+							"type": "enum",
+							"enum": "verdict"
+						},
+						"work": {
+							"type": "text"
+						},
+						"instructions": {
+							"type": "text"
+						},
+						"fixed": {
+							"type": "text"
+						},
+						"pass": {
+							"type": "number"
+						}
+					}
+				}
+			}
+		},
+		"checks": {
+			"required": true,
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "claim", "state"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"claim": {
+							"type": "text"
+						},
+						"state": {
+							"type": "state",
+							"enum": "check"
+						},
+						"note": {
+							"type": "string"
+						}
+					}
+				}
+			}
+		}
+	}
+}

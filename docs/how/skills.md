@@ -29,6 +29,7 @@ symlink bridges in one pass — you don't install a skill separately per agent.
 | Recipe | Scope | What it does |
 |--------|-------|--------------|
 | `just pij-skill-link-global` | Machine-wide, canonical checkout only | Symlinks `skills/pij` to `~/.agents/skills/pij`, so the live skill always tracks this repo. Run by `just install`. |
+| `just nci-skill-link-global` | Machine-wide, canonical checkout only | Symlinks `skills/nci` (nano-context-iteration: creative work as a chain of short generations) into the shared store and `~/.claude/skills/`. Run by `just install`. |
 | `just pij-skill-install` | Alias | Same as `pij-skill-link-global`. |
 
 Other skills (for example an SDD pipeline skill) install with

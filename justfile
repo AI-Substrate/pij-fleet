@@ -46,6 +46,7 @@ install:
     @echo
     @echo "=== 4/5 link the pij skill and CLI ==="
     just pij-skill-link-global
+    just nci-skill-link-global
     npm link
     @if [ "$(uname -s)" = Linux ]; then echo "Skipping cache proxy LaunchAgent on Linux (optional: pij-rs cache-proxy)"; else just cache-proxy-autostart; fi
     @echo
@@ -468,6 +469,22 @@ pij-skill-link-global:
     rm -rf "$target"
     ln -sfn "$source" "$target"
     echo "✓ $target → $source (symlink, drift-proof)"
+
+# Link skills/nci (nano-context-iteration) machine-wide, for the shared skill store and for Claude.
+# Same guard as above; a real folder or someone else's link at either path is left alone.
+nci-skill-link-global:
+    #!/bin/sh
+    set -eu
+    npm run link -- --check-only
+    source="$(realpath skills/nci)"
+    for target in "$HOME/.agents/skills/nci" "$HOME/.claude/skills/nci"; do
+      if [ -e "$target" ] || [ -L "$target" ]; then
+        [ "$(readlink "$target" || true)" = "$source" ] || { echo "✗ $target exists and is not this skill; move it first" >&2; exit 1; }
+      fi
+      mkdir -p "$(dirname "$target")"
+      ln -sfn "$source" "$target"
+      echo "✓ $target → $source"
+    done
 
 # Backwards-compatible alias; global skill installation is link-only.
 pij-skill-install:

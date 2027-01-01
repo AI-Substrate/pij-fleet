@@ -1,0 +1,289 @@
+{
+	"dd_schema": 1,
+	"description": "One nano-context-iteration run: the goal in the human's words, its settings, everything the human said, and the lists every generation reads.",
+	"enums": {
+		"budget": {
+			"values": ["generations", "minutes"]
+		},
+		"lives": {
+			"values": ["run", "generation"]
+		},
+		"yes_no": {
+			"values": ["yes", "no"]
+		}
+	},
+	"sections": {
+		"meta": {
+			"required": true,
+			"shape": {
+				"type": "object",
+				"required": [
+					"name",
+					"goal",
+					"judge",
+					"artefacts",
+					"budget_kind",
+					"budget",
+					"previous_seat_reviewers",
+					"instructions_max_words",
+					"max_passes"
+				],
+				"fields": {
+					"name": {
+						"type": "string"
+					},
+					"goal": {
+						"type": "text"
+					},
+					"judge": {
+						"type": "string"
+					},
+					"artefacts": {
+						"type": "string"
+					},
+					"budget_kind": {
+						"type": "enum",
+						"enum": "budget"
+					},
+					"budget": {
+						"type": "number"
+					},
+					"previous_seat_reviewers": {
+						"type": "number"
+					},
+					"instructions_max_words": {
+						"type": "number"
+					},
+					"seat_0": {
+						"type": "string"
+					},
+					"prime": {
+						"type": "string"
+					},
+					"max_passes": {
+						"type": "number"
+					}
+				}
+			}
+		},
+		"targets": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "path", "what"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"path": {
+							"type": "string"
+						},
+						"what": {
+							"type": "text"
+						},
+						"ignore": {
+							"type": "text"
+						}
+					}
+				}
+			}
+		},
+		"makers": {
+			"required": true,
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "harness", "rounds"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"harness": {
+							"type": "string"
+						},
+						"model": {
+							"type": "string"
+						},
+						"effort": {
+							"type": "string"
+						},
+						"rounds": {
+							"type": "number"
+						}
+					}
+				}
+			}
+		},
+		"special_seats": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "job", "lives", "reviews"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"job": {
+							"type": "text"
+						},
+						"lives": {
+							"type": "enum",
+							"enum": "lives"
+						},
+						"reviews": {
+							"type": "enum",
+							"enum": "yes_no"
+						},
+						"harness": {
+							"type": "string"
+						},
+						"model": {
+							"type": "string"
+						},
+						"effort": {
+							"type": "string"
+						},
+						"seat": {
+							"type": "string"
+						}
+					}
+				}
+			}
+		},
+		"human_said": {
+			"required": true,
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "when", "words"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"when": {
+							"type": "string"
+						},
+						"words": {
+							"type": "text"
+						},
+						"about": {
+							"type": "string"
+						}
+					}
+				}
+			}
+		},
+		"locked": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "what", "said"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"what": {
+							"type": "text"
+						},
+						"file": {
+							"type": "string"
+						},
+						"hash": {
+							"type": "string"
+						},
+						"said": {
+							"type": "string"
+						}
+					}
+				}
+			}
+		},
+		"open": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "what"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"what": {
+							"type": "text"
+						},
+						"why": {
+							"type": "text"
+						}
+					}
+				}
+			}
+		},
+		"tried": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "what", "refused_because", "generation"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"what": {
+							"type": "text"
+						},
+						"looked_like": {
+							"type": "string"
+						},
+						"refused_because": {
+							"type": "text"
+						},
+						"generation": {
+							"type": "string"
+						}
+					}
+				}
+			}
+		},
+		"best": {
+			"shape": {
+				"type": "object",
+				"fields": {
+					"generation": {
+						"type": "string"
+					},
+					"artefact": {
+						"type": "string"
+					},
+					"why": {
+						"type": "text"
+					}
+				}
+			}
+		},
+		"views": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "what"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"what": {
+							"type": "text"
+						},
+						"command": {
+							"type": "string"
+						}
+					}
+				}
+			}
+		}
+	}
+}

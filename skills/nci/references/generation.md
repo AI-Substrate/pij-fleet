@@ -1,0 +1,42 @@
+# A generation: do one, or review one
+
+`nci` below means `node <this skill's folder>/tools/nci.mjs`. Keep what you read small.
+
+## Doing one
+
+1. Read `<run>/run.dd.md` (the goal, **everything in human_said**, locked, tried, best) and `<run>/instructions.md`.
+   Stuck or unsure? Ask seat 0 or an earlier seat with `pij send`.
+2. Choose where to start: the previous generation, an earlier one, an old commit or from nothing. Look at `best` first;
+   the latest isn't always the best. Record the exact file or commit and why in `start_from`. Each closed generation is
+   tagged `nci/<run>/g00N` in git. If the file you were told to use is missing, stop and ask; don't use another.
+3. Do **one** thing, short and sharp. Look at every standard view: fixing one thing often breaks the next.
+4. Time it as you go, and never guess afterwards:
+   - `nci lap <run> --kind make --what "<text>"` records the time since the last mark. Do it at each change of activity.
+   - `nci time <run> --kind build --what "<text>" -- <command>` records a command. Lap first, so your own work isn't lost.
+5. If something slows you down, build a small tool and list it in `tools_made` with the command to run it. It belongs to
+   every generation after you.
+6. Fill in `generations/<you>/generation.dd.json` with `ddocs`, from the repository's top folder:
+   `ddocs set "<file>#work/did" "<text>"`, `ddocs add "<file>#artefacts" '{"path":"front.png","what":"front view"}' --mint lg`
+   (`lg` works for a new row in any list here; ddocs only accepts its own prefixes)
+   - `work`: what you did; `against_best` (`better`, `same`, `worse`, or `first`) and where you see it; `commit`, or
+     `none: <why>` if git can't hold it. Being worse is fine; hiding it isn't.
+   - `artefacts`: every picture, video and file, saved in your generation's folder. Delete nothing.
+   - `experience`: what helped, what slowed you, what you wish you'd had.
+   - `instruction_changes`: add, change or **retire** a line, and why, or one `none` row saying why none. Ask what would
+     have made your start easier.
+   - `checks`: settle each one.
+7. Commit your work, tell seat 0, and stay open. Fix what reviewers find with seat 0. You will review the next ones.
+
+Never spend money, use outside services or touch other people's files unless the instructions say you may.
+
+## Reviewing one
+
+Look at the pictures before you read the explanation. Then add a row to `reviews`: `as` (your generation, such as `g002`,
+or your special seat's id), your `seat`, the `pass`, and a `verdict` of `accept` or `changes`.
+
+- `work`: is it closer to the goal and to what the human said? Is anything broken that used to be right? Was something in
+  `tried` tried again? Accept an honest step; you aren't judging whether the whole goal is met.
+- `instructions`: what did you learn that this seat didn't know? Which line misled it, or is no longer needed? Add a row to
+  `instruction_changes` for each, with your seat in `by`.
+
+After a fix, look again and add a **new** row for the same pass.
