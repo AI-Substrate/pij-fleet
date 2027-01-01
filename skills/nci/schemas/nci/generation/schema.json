@@ -249,7 +249,7 @@
 			"required": true,
 			"shape": {
 				"type": "object",
-				"required": ["helped", "slowed", "wished", "gift", "next"],
+				"required": ["helped", "slowed", "wished", "gift", "next", "handover"],
 				"fields": {
 					"helped": {
 						"type": "text"
@@ -264,6 +264,9 @@
 						"type": "text"
 					},
 					"next": {
+						"type": "text"
+					},
+					"handover": {
 						"type": "text"
 					}
 				}

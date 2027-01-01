@@ -61,7 +61,8 @@
 				"slowed": "",
 				"wished": "",
 				"gift": "",
-				"next": ""
+				"next": "",
+				"handover": ""
 			}
 		},
 		{
@@ -102,7 +103,7 @@
 				},
 				{
 					"id": "ck-0006",
-					"claim": "Told the human what changed and what is still wrong, without waiting for an answer",
+					"claim": "Said plainly what is still wrong, not only what is better",
 					"state": "unchecked"
 				}
 			]

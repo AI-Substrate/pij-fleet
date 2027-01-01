@@ -65,7 +65,7 @@ function review(generation: string, as: string, pass = 1, verdict = "accept"): v
 		(section("reviews") as Row[]).push({
 			id: `rv-${as}-${pass}-${verdict}`,
 			as,
-			seat: `seat-of-${as}`,
+			seat: as.startsWith("g") ? `maker-${as}` : `seat-of-${as}`,
 			pass,
 			verdict,
 			work: "closer",
@@ -92,6 +92,7 @@ function fill(generation: string, reviewers: string[]): void {
 			wished: "none",
 			gift: "a faster preview",
 			next: "the ears",
+			handover: "the jaw is new",
 		});
 		(section("inherited") as Row[]).push({
 			id: "in-1",
@@ -166,6 +167,32 @@ describe("nci", () => {
 		expect(nci("close", run).text).toContain("is by the seat that did the work");
 	});
 
+	it("trusts only the seat that made a generation to review as it, and the latest word counts", () => {
+		nci("init", run, "--goal", "like the picture");
+		runGeneration("g001", ["seat-0"]);
+		nci("open", run, "--seat", "b");
+		fill("g002", ["g001", "seat-0"]);
+		edit("g002", (section) => {
+			Object.assign((section("reviews") as Row[])[0] ?? {}, { seat: "someone" });
+			(section("artefacts") as Row[]).push({ id: "ar-2", path: "lost.png", what: "side" });
+			(section("work") as Row).commit = "nope";
+		});
+		review("g002", "seat-0", 1, "changes");
+		const refused = nci("close", run).text;
+		expect(refused).toContain("g001 is maker-g001, but that review is by someone");
+		expect(refused).toContain("seat-0 has not accepted (changes)");
+		expect(refused).toContain("lost.png");
+		expect(refused).toContain('"nope" is not a commit here');
+	});
+
+	it("refuses a run name that could not be tagged, or is already used", () => {
+		expect(nci("init", join(repo, "my face"), "--goal", "x").text).toContain(
+			"can't be used in a git tag",
+		);
+		git("tag", "nci/face/g001");
+		expect(nci("init", run, "--goal", "x").text).toContain("already has tags");
+	});
+
 	it("refuses to close with much of the time unrecorded", () => {
 		nci("init", run, "--goal", "like the picture");
 		nci("open", run, "--seat", "a");
@@ -223,7 +250,7 @@ describe("nci", () => {
 			"--maker",
 			"codex:astra:1",
 		);
-		expect(nci("open", run, "--seat", "a").text).toContain("(claude opus)");
+		expect(nci("open", run, "--seat", "maker-g001").text).toContain("(claude opus)");
 		fill("g001", ["seat-0"]);
 		expect(nci("close", run).text).toContain("next: g002 on codex astra");
 		runGeneration("g002", ["g001", "seat-0"]);

@@ -18,7 +18,7 @@ const SKILL = resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..
 const USAGE = `nci: run a creative task as a chain of small-context generations
 
   nci init <run-dir> --goal "<the human's words>" [--generations N | --minutes N] [--previous N] [--passes N] [--seat <seat 0>]
-           [--maker <harness>[:<model>[:<rounds>]]]... [--refresh-templates]
+           [--maker <harness>[:<model>[:<rounds>[:<effort>]]]]... [--refresh-templates]
   nci open <run-dir> --seat <seat>     start the next generation
   nci lap <run-dir> --kind <kind> --what "<text>"           record the time since the last mark
   nci time <run-dir> --kind <kind> --what "<text>" -- <cmd>  run a command and record how long it took
@@ -245,17 +245,29 @@ function init(dir, options) {
 	});
 	if (options.passes) meta.max_passes = count(options.passes, "--passes", 1);
 	(options.maker ?? ["omp"]).forEach((spec, index) => {
-		const [harness, model = "", rounds = "1"] = spec.split(":");
+		const [harness, model = "", rounds = "1", effort = ""] = spec.split(":");
 		section(doc, "makers").push({
 			id: `mk-${String(index + 1).padStart(4, "0")}`,
 			harness,
 			model,
+			effort,
 			rounds: count(rounds, "--maker rounds", 1),
 		});
 	});
 
 	mkdirSync(dir, { recursive: true });
-	const schemas = join(gitRoot(dir), ".dd/schemas/nci");
+	const root = gitRoot(dir);
+	if (!command("git", ["check-ref-format", `refs/tags/nci/${meta.name}/g001`], root).ok) {
+		refuse(
+			`"${meta.name}" can't be used in a git tag; name the run folder with letters, numbers and dashes`,
+		);
+	}
+	if (command("git", ["tag", "--list", `nci/${meta.name}/*`], root).out !== "") {
+		refuse(
+			`this repository already has tags for a run named "${meta.name}"; give the run folder another name`,
+		);
+	}
+	const schemas = join(root, ".dd/schemas/nci");
 	if (!existsSync(schemas) || options["refresh-templates"]) {
 		cpSync(join(SKILL, "schemas/nci"), schemas, { recursive: true });
 	}
@@ -337,17 +349,30 @@ function close(dir) {
 	}
 
 	const reviews = section(generation.doc, "reviews") ?? [];
+	const seatFor = (reviewer) => {
+		if (reviewer === "seat-0") return run.meta.seat_0;
+		const made = run.generations.find((entry) => entry.name === reviewer);
+		if (made) return metaOf(made).seat;
+		return (section(run.doc, "special_seats") ?? []).find((seat) => seat.id === reviewer)?.seat;
+	};
 	for (const reviewer of expectedReviewers(run, index)) {
 		// The latest row wins: a reviewer who asked for changes adds a second one.
 		const review = reviews
 			.filter((entry) => entry.as === reviewer && entry.pass === meta.passes)
 			.at(-1);
-		if (!review) problems.push(`no review of pass ${meta.passes} from ${reviewer}`);
-		else if (review.seat === meta.seat)
+		if (!review) {
+			problems.push(`no review of pass ${meta.passes} from ${reviewer}`);
+			continue;
+		}
+		if (review.verdict === "gone" && reviewer !== "seat-0") continue;
+		const seat = seatFor(reviewer);
+		if (review.seat === meta.seat) {
 			problems.push(`${reviewer}'s review is by the seat that did the work`);
-		else if (review.verdict === "gone" && reviewer !== "seat-0") continue;
-		else if (review.verdict !== "accept")
+		} else if (!isBlank(seat) && review.seat !== seat) {
+			problems.push(`${reviewer} is ${seat}, but that review is by ${review.seat}`);
+		} else if (review.verdict !== "accept") {
 			problems.push(`${reviewer} has not accepted (${review.verdict})`);
+		}
 	}
 
 	for (const artefact of section(generation.doc, "artefacts") ?? []) {
@@ -395,7 +420,10 @@ function close(dir) {
 	const tag = `nci/${run.meta.name}/${generation.name}`;
 	if (inGit) {
 		const tagged = command("git", ["tag", tag, commit], root);
-		if (!tagged.ok) refuse(`could not tag ${commit} as ${tag}: ${tagged.err}`);
+		const same = () =>
+			command("git", ["rev-parse", `${tag}^{commit}`], root).out ===
+			command("git", ["rev-parse", `${commit}^{commit}`], root).out;
+		if (!tagged.ok && !same()) refuse(`could not tag ${commit} as ${tag}: ${tagged.err}`);
 	}
 	meta.closed = new Date().toISOString();
 	meta.minutes = minutesSince(meta.started);

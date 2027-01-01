@@ -11,25 +11,31 @@ You are the long-lived one. Keep your context small too: read results and review
    no small change can fix (a smiling picture against a face at rest), sort that out first. It wastes whole runs.
 3. Make sure a generation can **see its result where it will finally be used**, with the same views each time. A rough
    command is enough. Don't design a toolset: generations build and improve their own tools.
-4. Write `instructions.md`: one page, for someone who knows nothing about the task.
+4. Write `instructions.md`: one page, for someone who knows nothing about the task. Fill in both parts.
+5. Give each special seat a readable id with no `--mint` (`{"id":"outside-eye",...}`): reviewers sign with it in `as`.
 
 ## 2. Each generation
 
-1. `nci status <run>` names the harness and model whose turn it is. Start that seat fresh, in the work's folder:
-   `pij-rs spawn --harness <h> --model <m> --name <run>-g00N --cwd <folder> --role worker --json`
-   Model names come from the harness's own list. Then `nci open <run> --seat <seat>`.
-2. Send it one short message: the run folder, its generation, this skill's `references/generation.md`, and the one thing
-   to work on. Biggest visible difference first, large shapes before detail.
+1. Rewrite `Right now` in `instructions.md` from the last seat's `handover`, in about 100 words, ending with this
+   generation's focus: the biggest visible difference first, large shapes before detail. Do this **before** `nci open`,
+   which saves the page to `history/`.
+2. `nci status <run>` names the harness, model and effort whose turn it is. Start that seat fresh, then open:
+   `pij-rs spawn --harness <h> --model <m> --effort <e> --name <run>-g00N --cwd <absolute folder> --role worker --trust-folder --json`
+   `nci open <run> --seat <seat>`
+   Model names come from the harness's own list. Send the seat one short message: the run folder, its generation and
+   this skill's `references/generation.md`. Everything else is on the page.
 3. When it reports, take a small look yourself, then ask the reviewers `nci open` listed. Give each the generation folder.
 4. Work with the seat to fix what they find. A reviewer who asked for changes looks again and adds a new row.
 5. Check the gift works: run the tool yourself, or read the line as someone new. If two generations were slowed by the
-   same thing, nobody fixed it: make that the next generation's first job. Settle every instruction change: apply it or decline it, and mark the row. New lines push out old ones.
+   same thing, nobody fixed it: make that the next generation's first job. Settle every instruction change: apply it to
+   `Always` or decline it, and mark the row. New lines push out old ones.
 6. If this is the best so far, update `best` in `run.dd.json`. Add what failed to `tried`, with a picture and the reason.
 7. Record the time since the last mark (`nci lap <run> --kind review --what "..."`), add your own review row
    (`as: seat-0`), then `nci close <run>`. **It refuses until the form is complete, timings
    included, and lists what is missing. Don't work around it.** Send the list to whoever owes it.
 8. Close the seat it says is no longer needed: `pij close <seat> --stop`. Close a `lives: generation` special seat too.
-9. Show the human the new pictures, with what is still wrong, and no question. Start the next one without waiting.
+9. Commit the run folder (the closed form, `history/`, `instructions.md`). Show the human the new pictures, with what is
+   still wrong, and no question. Start the next one without waiting.
 
 If a seat dies or sticks, start another and set the generation's `meta/seat` to it. If a reviewer is gone, record that
 with verdict `gone`; don't bring it back.

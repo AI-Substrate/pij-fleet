@@ -19,7 +19,7 @@
    If an inherited tool or line is wrong, fix it where it lives, don't route around it.
 6. Fill in `generations/<you>/generation.dd.json` with `ddocs`, from the repository's top folder:
    `ddocs set "<file>#work/did" "<text>"`, `ddocs add "<file>#artefacts" '{"path":"front.png","what":"front view"}' --mint lg`
-   (`lg` works for a new row in any list here; ddocs only accepts its own prefixes)
+   (`lg` works for a new row in any list here; ddocs only accepts its own prefixes, and names any field you left out)
    - `work`: what you did (seat 0 fills in `focus_from`); `against_best` (`better`, `same`, `worse`, or `first`) and where you see it; `commit`, or
      `none: <why>` if git can't hold it. Being worse is fine; hiding it isn't.
    - `artefacts`: every picture, video and file, saved in your generation's folder. Delete nothing.
@@ -27,7 +27,8 @@
      `hurt`, and how. Be honest: it tells the seats after you what to keep.
    - `experience`: what helped, what slowed you, the one thing you `wished` you'd had, and the `gift` you left. If you can
      build what you wished for in a few minutes, build it now: that is the gift. "None: <why>" is a fair answer.
-     `next`: the one thing you'd look at next, and why. Seat 0 plans with it, so send it there.
+     `handover`: what the next seat must know about **right now**: what you just changed, what is half done or fragile.
+     Lessons that stay true go in `instruction_changes` instead. `next`: the one thing you'd look at next, and why. Seat 0 plans with it, so send it there.
    - `instruction_changes`: add, change or **retire** a line, and why, or one `none` row saying why none. Ask what would
      have made your start easier.
    - `checks`: settle each one.
@@ -44,6 +45,6 @@ or your special seat's id), your `seat`, the `pass`, and a `verdict` of `accept`
   `tried` tried again? Accept an honest step; you aren't judging whether the whole goal is met.
 - **The gift:** would it have helped you? If your own gift went unused or hurt, find out why and fix it.
 - `instructions`: what did you learn that this seat didn't know? Which line misled it, or is no longer needed? Add a row to
-  `instruction_changes` for each, with your seat in `by`.
+  `instruction_changes` for each, with your seat in `by` and `outcome` `pending`; seat 0 settles it.
 
 After a fix, look again and add a **new** row for the same pass.

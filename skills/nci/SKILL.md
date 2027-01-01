@@ -33,7 +33,7 @@ Doing a generation or reviewing one → read [`references/generation.md`](refere
 | "make her look like the picture" | `goal`, kept word for word; it can be loose |
 | "for an hour" / "10 times" | `--minutes 60` / `--generations 10` |
 | "keep 4 seats" | `--previous 4` (`previous_seat_reviewers`) |
-| "Claude Code Opus one round, then Codex Astra one round" | `--maker claude:<model>:1 --maker codex:<model>:1`, repeated in that order |
+| "Claude Code Opus one round, then Codex Astra one round" | `--maker claude:<model>:1:medium --maker codex:<model>:1:medium` (harness, model, rounds, effort), repeated in that order |
 | "a reviewer that sees them all" | a `special_seats` row: `lives: run`, `reviews: yes` |
 | "save images here", "I'll review" | `artefacts`, `judge` |
 
@@ -44,7 +44,7 @@ Once started, a run keeps going by itself until its budget is used up. It never 
 ```
 <run>/
   run.dd.json            goal, settings, human_said, locked, open, tried, best, views (.dd.md is the readable copy)
-  instructions.md        the one current page the next generation reads
+  instructions.md        the one page the next generation reads: `Right now` on top, `Always` below
   history/               the instructions each generation started from
   generations/g001/      generation.dd.json (the closing form) and everything that generation made
 ```
@@ -52,6 +52,10 @@ Once started, a run keeps going by itself until its budget is used up. It never 
 `.dd.json` files are deterministic documents: change them with `ddocs set` and `ddocs add` **from the repository's top
 folder** (elsewhere ddocs can't find the templates), and never edit the `.dd.md`. The
 `nci` helper is `node <this skill's folder>/tools/nci.mjs`; run it with `--help` for its commands.
+
+**One page, two lifetimes.** `Right now` is the handover: what is going on at this moment. It is replaced whole for every
+generation. `Always` is what any generation needs, and changes only when a lesson will still be true ten generations
+from now. Something needed in `Right now` twice belongs in `Always`, or better, in a tool.
 
 **To change what a generation must fill in to close,** edit `.dd/schemas/nci/generation/` in the work's repository:
 `template.json` holds the starting form and its checks, `schema.json` says what is required. `nci close` follows both.
