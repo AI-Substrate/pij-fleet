@@ -47,7 +47,7 @@ Aim for short generations. `nci close` and `nci status` **warn when building, te
 work**, such as ten seconds of change and a twenty-minute build. Act on it, in this order:
 
 1. Make the loop faster: a smaller build, a preview that matches the final place, a tool.
-2. If there is more worth doing, keep the same seat for another reviewed pass: `nci pass <run>` (at most 3 by default).
+2. If there is more worth doing, keep the same seat for another reviewed pass: run `nci pass <run>` yourself (at most 3 by default).
 3. Batch several small changes into one build.
 
 Tell the prime if none of these helps.
