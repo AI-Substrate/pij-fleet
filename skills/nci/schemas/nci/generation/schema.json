@@ -23,6 +23,12 @@
 		"check": {
 			"values": ["unchecked", "checked", "blocked", "na"],
 			"gate_terminal": ["checked", "na"]
+		},
+		"inherited": {
+			"values": ["helped", "unused", "hurt"]
+		},
+		"focus_from": {
+			"values": ["pending", "previous", "seat-0", "human", "own"]
 		}
 	},
 	"sections": {
@@ -81,11 +87,39 @@
 				}
 			}
 		},
+		"inherited": {
+			"required": true,
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "from", "what", "result", "note"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"from": {
+							"type": "string"
+						},
+						"what": {
+							"type": "text"
+						},
+						"result": {
+							"type": "enum",
+							"enum": "inherited"
+						},
+						"note": {
+							"type": "text"
+						}
+					}
+				}
+			}
+		},
 		"work": {
 			"required": true,
 			"shape": {
 				"type": "object",
-				"required": ["focus", "did", "against_best", "where", "commit"],
+				"required": ["focus", "did", "against_best", "where", "commit", "focus_from"],
 				"fields": {
 					"focus": {
 						"type": "text"
@@ -102,6 +136,10 @@
 					},
 					"commit": {
 						"type": "string"
+					},
+					"focus_from": {
+						"type": "enum",
+						"enum": "focus_from"
 					}
 				}
 			}
@@ -211,7 +249,7 @@
 			"required": true,
 			"shape": {
 				"type": "object",
-				"required": ["helped", "slowed", "wished"],
+				"required": ["helped", "slowed", "wished", "gift", "next"],
 				"fields": {
 					"helped": {
 						"type": "text"
@@ -220,6 +258,12 @@
 						"type": "text"
 					},
 					"wished": {
+						"type": "text"
+					},
+					"gift": {
+						"type": "text"
+					},
+					"next": {
 						"type": "text"
 					}
 				}

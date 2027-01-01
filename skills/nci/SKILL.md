@@ -7,8 +7,9 @@ description: Run a creative or fuzzy task as a chain of short generations, each 
 
 One agent grinding at a creative task fills its context and loses the plot. Here each **generation** (also called an
 iteration) is a fresh seat that reads one page, does one short piece of work and hands on. Two things come out of a
-run: the work, and instructions and tools that get better each time. **How smoothly each agent works is part of the job,
-not a side effect.**
+run: the work, and instructions and tools that get better each time. **The environment is part of the job, not a side effect: every generation leaves a
+gift for the next one.** Agents don't do this unprompted. They work around a problem once, for themselves, and the next
+one hits it again. So each says what it inherited and whether that helped, and what it is leaving behind.
 
 ## Who does what
 

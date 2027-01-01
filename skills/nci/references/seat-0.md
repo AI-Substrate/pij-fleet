@@ -22,7 +22,8 @@ You are the long-lived one. Keep your context small too: read results and review
    to work on. Biggest visible difference first, large shapes before detail.
 3. When it reports, take a small look yourself, then ask the reviewers `nci open` listed. Give each the generation folder.
 4. Work with the seat to fix what they find. A reviewer who asked for changes looks again and adds a new row.
-5. Settle every instruction change: apply it or decline it, and mark the row. New lines push out old ones.
+5. Check the gift works: run the tool yourself, or read the line as someone new. If two generations were slowed by the
+   same thing, nobody fixed it: make that the next generation's first job. Settle every instruction change: apply it or decline it, and mark the row. New lines push out old ones.
 6. If this is the best so far, update `best` in `run.dd.json`. Add what failed to `tried`, with a picture and the reason.
 7. Record the time since the last mark (`nci lap <run> --kind review --what "..."`), add your own review row
    (`as: seat-0`), then `nci close <run>`. **It refuses until the form is complete, timings
@@ -44,6 +45,14 @@ work**, such as ten seconds of change and a twenty-minute build. Act on it, in t
 
 Tell the prime if none of these helps.
 
+## Testing the handoff
+
+Each generation leaves a `next`: what it would look at next. We don't yet know if passing that on makes the next one
+better. In a run of 10 or more, take turns: for two generations use the previous seat's `next` as the focus
+(`focus_from: previous`), then for two choose it yourself **before** you read the `next` (`focus_from: seat-0`). With
+several harnesses or models, make each turn one full round of `makers`, so both ways get the same mix. What the human
+asks for always comes first (`human`), and doesn't count. Don't tell reviewers which way it was. `nci status` compares them.
+
 ## When it stops getting better
 
 After 3 generations with no clear gain, don't start a fourth the same way. Question the target, the starting point or
@@ -60,5 +69,6 @@ with the exact file and its hash. Only the human adds to `locked` or changes it.
 
 When the budget is used up, or the human says stop, finish and close the current generation, and start no more. Then send
 the prime and the human: the pictures in order, your pick and why, how long each harness and model took and how often it
-did better (`nci status`), what the instructions learned, and what should change in this skill. Close the other seats and stay open
+did better (`nci status`), which gifts later generations really used,
+what slowed more than one of them, and what should change in this skill. Close the other seats and stay open
 for another round. Keep every artefact until someone asks for a clean-up.

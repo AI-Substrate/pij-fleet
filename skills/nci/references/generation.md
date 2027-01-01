@@ -13,15 +13,22 @@
 4. Time it as you go, and never guess afterwards:
    - `nci lap <run> --kind make --what "<text>"` records the time since the last mark. Do it at each change of activity.
    - `nci time <run> --kind build --what "<text>" -- <command>` records a command. Lap first, so your own work isn't lost.
-5. If something slows you down, build a small tool and list it in `tools_made` with the command to run it. It belongs to
-   every generation after you.
+5. **Leave a gift.** The next seat starts knowing nothing you learned. When something slows you down, don't just work
+   round it: fix it for everyone after you. Best is something that does the work (a command, a faster preview, a check, a
+   clearer error); next best is one line in the instructions. List tools in `tools_made` with the command to run them.
+   If an inherited tool or line is wrong, fix it where it lives, don't route around it.
 6. Fill in `generations/<you>/generation.dd.json` with `ddocs`, from the repository's top folder:
    `ddocs set "<file>#work/did" "<text>"`, `ddocs add "<file>#artefacts" '{"path":"front.png","what":"front view"}' --mint lg`
    (`lg` works for a new row in any list here; ddocs only accepts its own prefixes)
    - `work`: what you did; `against_best` (`better`, `same`, `worse`, or `first`) and where you see it; `commit`, or
      `none: <why>` if git can't hold it. Being worse is fine; hiding it isn't.
    - `artefacts`: every picture, video and file, saved in your generation's folder. Delete nothing.
-   - `experience`: what helped, what slowed you, what you wish you'd had.
+   - `inherited`: the tools and instructions you were handed, from whom, and whether each `helped`, went `unused` or
+     `hurt`, and how. Be honest: this is how we learn which gifts are worth leaving.
+   - `experience`: what helped, what slowed you, the one thing you `wished` you'd had, and the `gift` you left. If you can
+     build what you wished for in a few minutes, build it now: that is the gift. "None: <why>" is a fair answer.
+     `next`: the one thing you'd look at next, and why. Send it to seat 0 only; it decides who sees it.
+   - `work/focus_from`: who chose what you worked on: `previous` (an earlier seat's `next`), `seat-0`, `human` or `own`.
    - `instruction_changes`: add, change or **retire** a line, and why, or one `none` row saying why none. Ask what would
      have made your start easier.
    - `checks`: settle each one.
@@ -36,6 +43,7 @@ or your special seat's id), your `seat`, the `pass`, and a `verdict` of `accept`
 
 - `work`: is it closer to the goal and to what the human said? Is anything broken that used to be right? Was something in
   `tried` tried again? Accept an honest step; you aren't judging whether the whole goal is met.
+- **The gift:** would it have helped you? If your own gift went unused or hurt, find out why and fix it.
 - `instructions`: what did you learn that this seat didn't know? Which line misled it, or is no longer needed? Add a row to
   `instruction_changes` for each, with your seat in `by`.
 

@@ -425,6 +425,7 @@ function status(dir) {
 		`${run.meta.name}: ${budgetSpent(run).text}; best so far: ${section(run.doc, "best")?.generation || "not set"}`,
 	];
 	const byMaker = new Map();
+	const byFocus = new Map();
 	for (const generation of run.generations) {
 		const meta = metaOf(generation);
 		const steps = section(generation.doc, "steps") ?? [];
@@ -436,6 +437,11 @@ function status(dir) {
 		lines.push(
 			`${generation.name}  ${meta.closed ? `${meta.minutes}m` : "open"}  ${result}  ${maker}  ${meta.seat}  ${meta.passes} pass${meta.passes === 1 ? "" : "es"}  ${split}`,
 		);
+		const inherited = section(generation.doc, "inherited") ?? [];
+		const count = (result) => inherited.filter((entry) => entry.result === result).length;
+		lines.push(
+			`  inherited: ${count("helped")} helped, ${count("unused")} unused, ${count("hurt")} hurt; gift: ${section(generation.doc, "experience")?.gift || "not yet"}`,
+		);
 		const warning = worthWarning(run, generation);
 		if (warning) lines.push(`  ${warning}`);
 		if (!meta.closed) continue;
@@ -444,11 +450,19 @@ function status(dir) {
 		total.minutes += meta.minutes;
 		if (result === "better") total.better += 1;
 		byMaker.set(maker, total);
+		const from = section(generation.doc, "work")?.focus_from ?? "pending";
+		const focus = byFocus.get(from) ?? { count: 0, better: 0 };
+		focus.count += 1;
+		if (result === "better") focus.better += 1;
+		byFocus.set(from, focus);
 	}
 	for (const [maker, total] of byMaker) {
 		lines.push(
 			`${maker}: ${total.count} closed, ${(total.minutes / total.count).toFixed(1)}m each, ${total.better} better than the best before`,
 		);
+	}
+	for (const [from, total] of byFocus) {
+		lines.push(`focus chosen by ${from}: ${total.count} closed, ${total.better} better`);
 	}
 	lines.push(`next generation runs on: ${makerText(run, run.generations.length)}`);
 	return lines.join("\n");

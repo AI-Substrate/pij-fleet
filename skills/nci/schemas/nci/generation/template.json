@@ -24,13 +24,18 @@
 			}
 		},
 		{
+			"name": "inherited",
+			"value": []
+		},
+		{
 			"name": "work",
 			"value": {
 				"focus": "",
 				"did": "",
 				"against_best": "pending",
 				"where": "",
-				"commit": ""
+				"commit": "",
+				"focus_from": "pending"
 			}
 		},
 		{
@@ -54,7 +59,9 @@
 			"value": {
 				"helped": "",
 				"slowed": "",
-				"wished": ""
+				"wished": "",
+				"gift": "",
+				"next": ""
 			}
 		},
 		{

@@ -80,6 +80,7 @@ function fill(generation: string, reviewers: string[]): void {
 		Object.assign(section("start_from") as Row, { kind: "git", ref: "HEAD", why: "best" });
 		Object.assign(section("work") as Row, {
 			focus: "jaw",
+			focus_from: "previous",
 			did: "softened it",
 			against_best: "better",
 			where: "side view",
@@ -89,6 +90,15 @@ function fill(generation: string, reviewers: string[]): void {
 			helped: "views",
 			slowed: "none",
 			wished: "none",
+			gift: "a faster preview",
+			next: "the ears",
+		});
+		(section("inherited") as Row[]).push({
+			id: "in-1",
+			from: "seat-0",
+			what: "the preview command",
+			result: "helped",
+			note: "saved a build",
 		});
 		(section("steps") as Row[]).push({
 			id: "st-1",
@@ -181,6 +191,9 @@ describe("nci", () => {
 				at: "2027-01-01",
 			});
 		});
+		expect(nci("status", run).text).toContain(
+			"inherited: 1 helped, 0 unused, 0 hurt; gift: a faster preview",
+		);
 		expect(nci("status", run).text).toContain("WARNING: 0.1m hands-on against 20m");
 		expect(nci("pass", run).code).toBe(0);
 		expect(nci("close", run).text).toContain("no review of pass 2 from seat-0");
@@ -215,5 +228,6 @@ describe("nci", () => {
 		expect(nci("close", run).text).toContain("next: g002 on codex astra");
 		runGeneration("g002", ["g001", "seat-0"]);
 		expect(nci("open", run, "--seat", "c").text).toContain("the budget is used up");
+		expect(nci("status", run).text).toContain("focus chosen by previous: 2 closed, 2 better");
 	});
 });
