@@ -1024,6 +1024,79 @@ describe("nci", () => {
 		});
 	});
 
+	describe("parts, acceptance and refusal", () => {
+		const next = ["--slowest", "x", "--costs", "1m", "--leave", "x"];
+		const sections = () => {
+			const doc = JSON.parse(readFileSync(join(run, "run.dd.json"), "utf8")) as Doc;
+			return (name: string) => doc.sections.find((entry) => entry.name === name)?.value as Row[];
+		};
+
+		it("runs parts side by side, each with its own turn among the makers", () => {
+			nci("init", run, "--goal", "x", "--maker", "claude:a", "--maker", "codex:b");
+			const open = (part: string) =>
+				nci("open", run, "--seat", part === "hands" ? "maker-g002" : "z", "--part", part, ...next)
+					.text;
+			expect(nci("open", run, "--seat", "maker-g001", "--part", "leap").text).toContain(
+				"(claude a)",
+			);
+			expect(open("leap")).toContain("g001 is still open");
+			expect(nci("open", run, "--seat", "z", ...next).text).toContain("Both need --part");
+			expect(open("hands")).toContain("g002 open for maker-g002 (claude a)");
+			fill("g002", ["g001", "seat-0"]);
+			const closed = nci("close", run, "--gen", "g002");
+			expect(closed.text).toContain("next in hands: g003 on codex b");
+			// Asked only once something has closed since the last opening, and then not for the same answer twice.
+			expect(nci("open", run, "--seat", "z", "--part", "hands").text).toContain("what slowed g002");
+			expect(open("hands")).toContain("(codex b)");
+			expect(nci("open", run, "--seat", "z", "--part", "feet").text).toContain("g004 open");
+			expect(nci("status", run).text).toContain(
+				"part leap: 1 generations; accepted: nothing yet; next on codex b",
+			);
+			expect(nci("show", run, "--gen", "g003").text).toContain("number one slowdown before it: x");
+		});
+
+		it("locks what the human accepted, with their words, and notices when it changes", () => {
+			nci("init", run, "--goal", "x");
+			nci("open", run, "--seat", "maker-g001", "--part", "leap");
+			fill("g001", ["seat-0"]);
+			const film = join(run, "generations/g001/leap.txt");
+			writeFileSync(film, "one");
+			const accept = ["accept", run, "--gen", "g001", "--what", "the leap", "--file", film];
+			expect(nci(...accept).text).toContain("--said");
+			expect(nci(...accept, "--said", "looks great").text).toContain("the best of leap: g001");
+			expect(nci(...accept, "--said", "looks great").code).toBe(0);
+			const now = sections();
+			expect(now("locked")).toHaveLength(1);
+			expect(now("locked")[0]).toMatchObject({
+				file: "generations/g001/leap.txt",
+				said: "looks great",
+			});
+			expect(now("human_said").map(({ words }) => words)).toEqual(["x", "looks great"]);
+			expect(now("parts")[0]).toMatchObject({ name: "leap", generation: "g001" });
+
+			writeFileSync(film, "two");
+			expect(nci("close", run).text).toContain("has changed since the human accepted it");
+			expect(nci(...accept, "--said", "this one too").code).toBe(0);
+			expect(nci("close", run).text).toContain("g001 closed");
+		});
+
+		it("closes a refused generation with seat 0's word alone, and keeps what failed", () => {
+			nci("init", run, "--goal", "x");
+			runGeneration("g001", ["seat-0"]);
+			nci("open", run, "--seat", "maker-g002", ...next);
+			fill("g002", []);
+			expect(nci("close", run, "--refused", "stiff").text).toContain("from seat-0");
+			review("g002", "seat-0", 1, "changes");
+			const closed = nci("close", run, "--refused", "the old one moves better");
+			expect(closed.text).toContain("g002 closed as refused");
+			expect(sections()("tried").at(-1)).toMatchObject({
+				refused_because: "the old one moves better",
+				generation: "g002",
+			});
+			expect(nci("status", run).text).toMatch(/g002 .* refused/);
+		});
+	});
+
 	it("moves a run with a generation at work only when somebody says why that is safe", () => {
 		nci("init", run, "--goal", "x");
 		writeFileSync(join(run, "skill/SKILL.md"), "an older nci");

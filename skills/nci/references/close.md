@@ -25,7 +25,7 @@ It ends when every reviewer has answered.
 1. **The gift works:** run the tool yourself, or read the line as someone new.
 2. **The page:** settle every instruction change. Put it into `Always` or decline it, then mark the row. New lines push out old ones.
 3. **The lists:** if this is the best so far, update `best` in `run.dd.json` (work in parts: keep a best for each part). Add what failed to `tried`,
-   with a picture and the reason.
+   with a picture and the reason. The whole generation failed? `nci close <run> --refused "<why>"` does that, and the earlier one stays.
 4. Record the time (`nci lap <run> --kind review --what "..."`), add seat 0's review row (`as: seat-0`) in its own words, then `nci close <run>`.
    **It refuses until everything is there, and lists what isn't. Don't work around it.** Send the list to whoever owes it.
 5. Only once it has said yes: commit the run folder. Then tell the human, with the new pictures, what is still wrong and no question.

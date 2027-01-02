@@ -54,5 +54,5 @@ the method, get a fresh outside look, and change one of them. The run carries on
 
 Put every word they say into `human_said`, **verbatim**, whichever seat they said it to, and send it to every open seat
 straight away:
-`ddocs add "<run>/run.dd.json#human_said" '{"when":"...","words":"..."}' --mint lg`. "The rock face looks crap" is guidance; don't tidy it into a summary. What they accept goes in `locked`
-with the exact file and its hash. Only the human adds to `locked` or changes it.
+`ddocs add "<run>/run.dd.json#human_said" '{"when":"...","words":"..."}' --mint lg`. "The rock face looks crap" is guidance; don't tidy it into a summary. **They accept something?**
+`nci accept` keeps the words, locks the file and makes it the best. Only the human adds to `locked` or changes it.
