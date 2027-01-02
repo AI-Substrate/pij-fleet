@@ -27,7 +27,7 @@ const KINDS = {
 	wait: "sleep",
 };
 const REQUESTS =
-	"select source, ts_ms as at, model, input, coalesce(cache_read,0) as cache_read, coalesce(cw_1h,0)+coalesce(cw_5m,0) as cache_write, output from calls_v where ts_ms is not null order by ts_ms";
+	"select source, ts_ms as at, model, input, coalesce(cache_read,0) as cache_read, coalesce(cw_1h,0)+coalesce(cw_5m,0) as cache_write, coalesce(cw_1h,0) as cache_write_1h, output from calls_v where ts_ms is not null order by ts_ms";
 const COMMANDS_FILE = "commands.jsonl";
 
 const section = (doc, name) => doc.sections.find((entry) => entry.name === name)?.value;
@@ -227,12 +227,15 @@ const tokensOf = (requests) => ({
 	uncached_input: sum(requests, "input"),
 	cache_read: sum(requests, "cache_read"),
 	cache_write: sum(requests, "cache_write"),
+	cache_write_1h: sum(requests, "cache_write_1h"),
 	output: sum(requests, "output"),
 });
 
+const promptOf = (request) => request.input + request.cache_read + request.cache_write;
+
 const contextAt = (requests, at) => {
 	const last = requests.findLast((request) => request.at < at);
-	return last && last.input + last.cache_read + last.cache_write;
+	return last && promptOf(last);
 };
 
 /** What a seat did from `start` up to `end`. A call belongs to the window it starts in. */
@@ -247,10 +250,11 @@ function measureWindow({ calls, requests }, start, end, tools) {
 		context_at_end: contextAt(requests, end),
 		tokens: tokensOf(asked),
 		by_model: Object.fromEntries(
-			models.map((model) => [
-				model,
-				tokensOf(asked.filter((row) => (row.model ?? "unknown") === model)),
-			]),
+			models.map((model) => {
+				const own = asked.filter((row) => (row.model ?? "unknown") === model);
+				// Some models charge more for every request over a certain size.
+				return [model, { ...tokensOf(own), largest_prompt: Math.max(...own.map(promptOf)) }];
+			}),
 		),
 	};
 	if (!calls) return numbers;
@@ -297,7 +301,7 @@ function passWindows(doc, end) {
 function toolsOf(dir) {
 	const folder = join(dir, "tools");
 	return (existsSync(folder) ? readdirSync(folder, { withFileTypes: true }) : [])
-		.filter((entry) => entry.isFile() && !["count-use", "used.tsv"].includes(entry.name))
+		.filter((entry) => entry.isFile() && !["count-use", "small", "used.tsv"].includes(entry.name))
 		.map(({ name: file }) => ({
 			name: file.replace(/\.\w+$/, ""),
 			// Agents write $R/tools/edge.py as often as the whole path, so only its end is matched.

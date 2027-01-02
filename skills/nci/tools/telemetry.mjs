@@ -35,6 +35,29 @@ const counts = (byName) =>
 /** All the prompt text a window sent for the first time: uncached input and cache writes. */
 const newTokens = (tokens) => tokens.uncached_input + tokens.cache_write;
 
+const PRICES = JSON.parse(readFileSync(new URL("prices.json", import.meta.url), "utf8"));
+
+/** What a window would have cost at list price. Undefined when a model's price, or a count, isn't known. */
+function costOf(window) {
+	if (!window?.by_model) return undefined;
+	let dollars = 0;
+	for (const [model, tokens] of Object.entries(window.by_model)) {
+		const price = PRICES.models[model];
+		const hour = tokens.cache_write > 0 ? tokens.cache_write_1h : 0;
+		if (!price || !known(hour) || (hour > 0 && !known(price.cache_write_1h))) return undefined;
+		if (tokens.largest_prompt >= (price.dearer_from ?? Number.POSITIVE_INFINITY)) return undefined;
+		dollars +=
+			(tokens.uncached_input * price.input +
+				(tokens.cache_write - hour) * price.cache_write_5m +
+				hour * (price.cache_write_1h ?? 0) +
+				tokens.cache_read * price.cache_read +
+				tokens.output * price.output) /
+			1e6;
+	}
+	return dollars;
+}
+const money = (dollars) => `$${dollars.toFixed(2)}`;
+
 /** The passes of a generation: the form says when, telemetry says what happened in them. */
 function passesOf(doc, measured) {
 	const form = section(doc, "passes") ?? [];
@@ -65,9 +88,10 @@ function windowCells(numbers) {
 		show(tokens && newTokens(tokens), thousands),
 		show(tokens?.cache_read, thousands),
 		show(tokens?.output, thousands),
+		show(costOf(numbers), money),
 		get("run_tools", counts),
 	]
-		.map((cell, index) => `<td${index === 1 || index === 8 ? ' class="words"' : ""}>${cell}</td>`)
+		.map((cell, index) => `<td${index === 1 || index === 9 ? ' class="words"' : ""}>${cell}</td>`)
 		.join("");
 }
 
@@ -117,7 +141,7 @@ function toolFiles(dir, generations) {
 		.filter(({ path }) => /(^|\/)tools\/[^/]+$/.test(path ?? ""))
 		.map(({ path }) => basename(path));
 	return [...new Set([...there, ...listed])].filter(
-		(file) => !["count-use", "used.tsv", "__pycache__"].includes(file),
+		(file) => !["count-use", "small", "used.tsv", "__pycache__"].includes(file),
 	);
 }
 
@@ -206,7 +230,16 @@ const STAFF = [
 function staffTable(generations, staff) {
 	const roles = STAFF.filter(([role]) => Object.keys(staff[role] ?? {}).length > 0);
 	if (roles.length === 0) return `<p>${UNKNOWN}</p>`;
-	const heads = ["Context from", "to", "Calls", "New tokens", "Re-read", "Written", "Models"];
+	const heads = [
+		"Context from",
+		"to",
+		"Calls",
+		"New tokens",
+		"Re-read",
+		"Written",
+		"Cost",
+		"Models",
+	];
 	const cells = (row) => {
 		const tokens = row?.tokens;
 		return [
@@ -216,6 +249,7 @@ function staffTable(generations, staff) {
 			show(tokens && newTokens(tokens), thousands),
 			show(tokens?.cache_read, thousands),
 			show(tokens?.output, thousands),
+			show(costOf(row), money),
 			show(row && Object.keys(row.by_model).join(", ")),
 		]
 			.map((cell) => `<td>${cell}</td>`)
@@ -236,6 +270,7 @@ const WINDOW_HEADS = [
 	"New tokens",
 	"Re-read",
 	"Written",
+	"Cost",
 	"Run's tools used",
 ];
 
@@ -342,7 +377,7 @@ export function writePage(dir, { doc, meta, generations }) {
 		const own = measured[name]?.own;
 		const context = (value) =>
 			`<div class="bar"><i style="width:${((value / largest) * 4).toFixed(2)}rem"></i>${thousands(value)}</div>`;
-		return `<tr><th scope="row"><a href="#${name}">${name}</a></th><td>${html(form.model || form.harness)}</td><td class="focus">${section(generation.doc, "tool") ? "<b>A tool.</b> " : ""}${show(work.focus)}</td><td>${known(form.closed) ? `${show(work.against_best)}${work.done === "yes" ? ", done" : ""}` : "open"}</td><td>${show(form.started, clock)}${known(form.closed) ? ` to ${clock(form.closed)}` : ""}</td><td>${known(form.closed) ? minutes(form.minutes * 60) : ""}</td><td>${minutes(handsOn(generation) * 60)}</td><td>${form.passes}</td><td>${show(own?.tool_calls, whole)}</td><td>${show(own?.failed, whole)}</td><td>${show(own?.context_after_5m, thousands)}</td><td>${show(own?.context_at_end, context)}</td></tr>`;
+		return `<tr><th scope="row"><a href="#${name}">${name}</a></th><td>${html(form.model || form.harness)}</td><td class="focus">${section(generation.doc, "tool") ? "<b>A tool.</b> " : ""}${show(work.focus)}</td><td>${known(form.closed) ? `${show(work.against_best)}${work.done === "yes" ? ", done" : ""}` : "open"}</td><td>${show(form.started, clock)}${known(form.closed) ? ` to ${clock(form.closed)}` : ""}</td><td>${known(form.closed) ? minutes(form.minutes * 60) : ""}</td><td>${minutes(handsOn(generation) * 60)}</td><td>${form.passes}</td><td>${show(own?.tool_calls, whole)}</td><td>${show(own?.failed, whole)}</td><td>${show(own?.context_after_5m, thousands)}</td><td>${show(own?.context_at_end, context)}</td><td>${show(costOf(own), money)}</td></tr>`;
 	});
 	const heads = [
 		"",
@@ -357,6 +392,7 @@ export function writePage(dir, { doc, meta, generations }) {
 		"Failed",
 		"Context at 5 min",
 		"Context at close",
+		"Cost",
 	];
 	const runs = toolRuns(dir, generations, measured);
 	const wrong = disagreements(dir, generations, runs);
@@ -374,6 +410,7 @@ ${finish ? `<p><b>Still to judge:</b> ${html(finish.judge)}</p>` : ""}
 ${rows.join("\n")}
 </tbody></table></div>
 <p>Calls and context cover a generation's own work, from start to close. Its later work as a reviewer is listed apart, further down.</p>
+<p><b>Cost</b> is an estimate: ${html(PRICES.from)}, of ${html(PRICES.date)}. It isn't what a subscription costs; it is there to compare. Claude counts the same text as about 1.4 times as many tokens, so compare makers by cost, not by context.</p>
 <h2>Are the run's tools used again?</h2>
 ${toolTable(generations, runs)}
 <p>Tools that count their own use are exact. For others it is what was seen in the commands: one started from inside another script isn't seen, so these can be too low.</p>

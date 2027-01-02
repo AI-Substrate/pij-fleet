@@ -88,7 +88,8 @@ function pin(dir, skill, doc) {
 	for (const file of skillFiles(skill)) cpSync(join(skill, file), join(own, file));
 	doc.dd.schema = `nci-${section(doc, "meta").name}/run`;
 	mkdirSync(join(dir, "tools"), { recursive: true });
-	cpSync(join(skill, "templates/count-use"), join(dir, "tools/count-use"));
+	for (const helper of ["count-use", "small"])
+		cpSync(join(skill, "templates", helper), join(dir, "tools", helper));
 	const forms = formFolder(dir, { doc });
 	rmSync(forms, { recursive: true, force: true });
 	cpSync(join(skill, "schemas/nci"), forms, { recursive: true });

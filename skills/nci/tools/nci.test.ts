@@ -719,6 +719,31 @@ describe("nci", () => {
 		expect(timed.text).toContain("game (failed: exit 3)");
 	});
 
+	it("prices each kind of token, and leaves the cost unknown where a price isn't", () => {
+		nci("init", run, "--goal", "x");
+		const million = { uncached_input: 1e6, cache_read: 1e6, cache_write: 1e6, output: 1e6 };
+		const models: Row[] = [
+			{ "claude-opus-5-6": { ...million, cache_write_1h: 1e6, largest_prompt: 3e5 } },
+			{ "gpt-6.3-astra": { ...million, cache_write: 0, cache_write_1h: 0, largest_prompt: 1e5 } },
+			{ "gpt-6.3-astra": { ...million, cache_write: 0, cache_write_1h: 0, largest_prompt: 3e5 } },
+			{ "another-model": million },
+		];
+		const costs = models.map((by_model) => {
+			if (!existsSync(join(run, "generations/g001"))) nci("open", run, "--seat", "a");
+			const generations = { g001: { own: { by_model }, passes: [] } };
+			writeFileSync(join(run, "telemetry.json"), JSON.stringify({ generations }));
+			nci("page", run);
+			return /<td>(\$[\d.]+|<span[^>]*>unknown<\/span>)<\/td><\/tr>/.exec(
+				readFileSync(join(run, "index.html"), "utf8"),
+			)?.[1];
+		});
+		expect(costs[0]).toBe("$32.20");
+		expect(costs[1]).toBe("$48.40");
+		// Over its limit a request costs more, by a price we don't have.
+		expect(costs[2]).toContain("unknown");
+		expect(costs[3]).toContain("unknown");
+	});
+
 	it("closes good work left as it was, without pushing for more, and counts it apart", () => {
 		nci("init", run, "--goal", "x");
 		nci("open", run, "--seat", "maker-g001");

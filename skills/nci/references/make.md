@@ -2,9 +2,9 @@
 
 `nci` below means `node <this skill's folder>/tools/nci.mjs`.
 
-**Start small:** aim to begin the work under 80k of context. Read this page, the two in step 1 and your own part of any plan.
-From an earlier form or script take only the lines you need; of a tool read the help, not the source. Shrink pictures to
-about 1,000 pixels before you look.
+**Start small:** begin the work under 80k of context (Claude: 110k). Read this page, the two in step 1 and your own part of any plan.
+From an earlier form or script take only the lines you need; of a tool read the help, not the source.
+Look at pictures through `<run>/tools/small <picture>...`.
 
 1. Read `<run>/run.dd.md` (the goal, **everything in human_said**, locked, tried, best) and `<run>/instructions.md`.
    Unsure? Ask seat 0 or an earlier seat with `pij send`.
@@ -17,7 +17,7 @@ about 1,000 pixels before you look.
 4. Time it as you go, and never guess afterwards:
    - `nci lap <run> --kind make --what "<text>"` records the time since the last mark. Do it at each change of activity.
    - `nci time <run> --kind build --what "<text>" -- <command>` records a command. Lap first, so your own work isn't lost.
-     Let a long command finish: each time you ask how it's going, your whole context is read again.
+     Let a long command finish: each check reads your whole context again. Fill in the form meanwhile, then wait in one long go.
    - A **pass** ends when reviewers have looked at it. Your own rounds of looking and fixing are steps. Never set anything
      in `meta`: `nci` keeps it, and seat 0 starts the next pass.
 5. **Leave a gift.** The next seat knows nothing you learned. When something slows you down, fix it for everyone after you. Best is something that does the work (a command, a faster preview, a check, a
@@ -28,7 +28,7 @@ about 1,000 pixels before you look.
    (`lg` works for a new row in any list here; ddocs names any field you left out)
    - `work`: what you did (seat 0 fills in `focus_from`); `against_best` (`better`, `same`, `worse`, `first`, or `unchanged`) and
      where you see it; `commit`, the last one, or `none: <why>`. Being worse is fine; hiding it isn't. `done`: `yes` only if, looking at
-     the result, nothing more is worth doing here. Tired or stuck isn't done, and most makers say `yes` too early.
+     the result, nothing more is worth doing here. Tired isn't done, and most makers say `yes` too early.
    - `artefacts`: every picture, video and file, saved in your generation's folder. Delete nothing. Before is how it was when you
      started, never your own first pass. After a later pass, make every standard view again.
    - `inherited`: each tool and instruction you were handed, from whom, and whether it `helped`, went `unused` or `hurt`, and how.

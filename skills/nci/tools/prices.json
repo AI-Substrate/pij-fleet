@@ -1,0 +1,20 @@
+{
+	"from": "OpenRouter's list prices, dollars per million tokens",
+	"date": "2027-01-02",
+	"models": {
+		"claude-opus-5-6": {
+			"input": 4,
+			"cache_write_5m": 5,
+			"cache_write_1h": 8,
+			"cache_read": 0.2,
+			"output": 20
+		},
+		"gpt-6.3-astra": {
+			"input": 8,
+			"cache_write_5m": 10,
+			"cache_read": 0.4,
+			"output": 40,
+			"dearer_from": 272000
+		}
+	}
+}

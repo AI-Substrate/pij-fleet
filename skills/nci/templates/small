@@ -1,0 +1,9 @@
+#!/bin/sh
+# Makes a copy of each picture with at most a million pixels and prints its path: that one is to look at.
+# A large picture costs an agent three times as much to see. The picture itself stays as it is, for the human.
+#   small front.png side.png
+for picture; do
+	ffmpeg -nostdin -v error -y -i "$picture" -frames:v 1 -update 1 \
+		-vf "scale=w='trunc(iw*min(1,sqrt(1000000/(iw*ih)))/2)*2':h=-2" "$picture.small.jpg" || exit 1
+	echo "$picture.small.jpg"
+done
