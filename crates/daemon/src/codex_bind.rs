@@ -327,7 +327,11 @@ impl CodexBinder {
         if files.parent != Some(child.wrapper_pid) {
             return Ok(false);
         }
-        let Some(thread) = held_thread(&files.open) else {
+        // Several held threads are told apart by reading their session files.
+        let thread = tokio::task::spawn_blocking(move || held_thread(&files.open))
+            .await
+            .map_err(join_error)?;
+        let Some(thread) = thread else {
             return Ok(false);
         };
         // A revived seat already names its conversation; another thread in the

@@ -28,7 +28,8 @@ const THREAD_LOCK_DIR: &str = "thread-writer-locks";
 /// another seat's conversation. A subagent is not a second conversation: Codex
 /// keeps its lock open in the parent's process after it finishes, so a held
 /// thread whose own rollout names another held thread as its parent is not
-/// counted. A rollout that cannot be read proves nothing, and the thread counts.
+/// counted. With several held, the answer must be a thread whose rollout was
+/// read and names no parent; an unreadable rollout answers `None`.
 #[must_use]
 pub fn held_thread(open: &[PathBuf]) -> Option<String> {
     let held: BTreeMap<String, &Path> = open
@@ -38,16 +39,25 @@ pub fn held_thread(open: &[PathBuf]) -> Option<String> {
     if held.len() < 2 {
         return held.into_keys().next();
     }
-    let mut own = held.iter().filter(|(thread, home)| {
-        !parent_thread(home, thread).is_some_and(|parent| held.contains_key(&parent))
-    });
-    let (thread, _) = own.next()?;
-    own.next().is_none().then(|| thread.clone())
+    let mut roots = Vec::new();
+    for (thread, home) in &held {
+        match parent_thread(home, thread)? {
+            Some(parent) if held.contains_key(&parent) => {}
+            Some(_) => return None,
+            None => roots.push(thread),
+        }
+    }
+    match roots[..] {
+        [thread] => Some(thread.clone()),
+        _ => None,
+    }
 }
 
-/// The thread that started `thread` as a subagent, from the first line of its
-/// rollout, `<codex home>/sessions/<year>/<month>/<day>/rollout-<time>-<thread>.jsonl`.
-fn parent_thread(codex_home: &Path, thread: &str) -> Option<String> {
+/// The thread that started `thread` as a subagent (`Some(None)`: no thread did),
+/// from the first line of its rollout,
+/// `<codex home>/sessions/<year>/<month>/<day>/rollout-<time>-<thread>.jsonl`.
+/// `None` when that line cannot be read.
+fn parent_thread(codex_home: &Path, thread: &str) -> Option<Option<String>> {
     let suffix = format!("-{thread}.jsonl");
     let mut dirs = vec![codex_home.join("sessions")];
     for _ in 0..3 {
@@ -67,7 +77,10 @@ fn parent_thread(codex_home: &Path, thread: &str) -> Option<String> {
     if payload.get("id")?.as_str()? != thread {
         return None;
     }
-    Some(payload.get("parent_thread_id")?.as_str()?.to_string())
+    match payload.get("parent_thread_id") {
+        None | Some(serde_json::Value::Null) => Some(None),
+        Some(parent) => Some(Some(parent.as_str()?.to_string())),
+    }
 }
 
 fn entries(dir: &Path) -> Vec<PathBuf> {
@@ -300,6 +313,11 @@ mod tests {
             held_thread(&[lock(OTHER), lock(CHILD)]),
             None,
             "a subagent of a thread this process does not hold is not its own"
+        );
+        assert_eq!(
+            held_thread(&[lock(CHILD), lock(GRANDCHILD)]),
+            None,
+            "the last one left is itself a subagent"
         );
         let _ = std::fs::remove_dir_all(home);
     }
