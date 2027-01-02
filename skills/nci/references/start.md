@@ -30,7 +30,10 @@ You are seat 0, and you live for the whole run. Set up just enough; generations 
    - `Right now`, the handover, replaced whole for every generation.
    - `Always`, what any generation needs. It changes only when a lesson will still be true ten generations from now.
 
-To change what a generation must fill in, edit `.dd/schemas/nci/generation/` in the work's repository: `template.json` is the
+The run keeps its own copy of these pages, the helper and the form, in `<run>/skill/` and `.dd/schemas/nci-<run name>/`. A newer nci changes
+nothing until you run `nci update <run>`, between generations.
+
+To change what a generation must fill in, edit `.dd/schemas/nci-<run name>/generation/`: `template.json` is the
 starting form with its checks, `schema.json` says what is required. `nci close` follows both.
 
 Then open g001: [`run`](run.md).

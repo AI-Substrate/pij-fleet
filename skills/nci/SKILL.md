@@ -42,6 +42,7 @@ The helper is `node <this skill's folder>/tools/nci.mjs`, written `nci` in the p
   history/            the instructions as each generation got them
   generations/g001/   the form, and everything that generation made
   tools/              tools made for this run
+  skill/              the nci this run started with; its pages and helper are the ones to use
 ```
 
 Only the run's records live here; the thing being made stays in its normal place. Git keeps text and tools. Pictures and

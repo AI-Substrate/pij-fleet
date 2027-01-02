@@ -1,12 +1,14 @@
 import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +34,9 @@ beforeEach(() => {
 	mkdirSync(bin);
 	writeFileSync(join(bin, "ddocs"), "#!/bin/sh\nexit 0\n");
 	chmodSync(join(bin, "ddocs"), 0o755);
+	// The nci this machine has installed, as a run's own copy looks for it.
+	mkdirSync(join(repo, ".agents/skills"), { recursive: true });
+	symlinkSync(resolve(import.meta.dirname, ".."), join(repo, ".agents/skills/nci"));
 	path = [bin, process.env.PATH ?? ""].join(delimiter);
 	git("init", "-q");
 	git(
@@ -57,7 +62,7 @@ function nci(...args: string[]): { code: number | null; text: string } {
 	const result = spawnSync(process.execPath, [NCI, ...args], {
 		cwd: repo,
 		encoding: "utf8",
-		env: { ...process.env, PATH: path },
+		env: { ...process.env, PATH: path, HOME: repo },
 	});
 	return { code: result.status, text: result.stdout + result.stderr };
 }
@@ -393,6 +398,57 @@ describe("nci", () => {
 		const passed = nci("pass", run, "--todo", "the ears");
 		expect(passed.code).toBe(0);
 		expect(passed.text).toContain("index.html was not made");
+	});
+
+	it("keeps the nci a run started with until it is moved, between generations", () => {
+		nci("init", run, "--goal", "x");
+		const own = join(run, "skill/references/make.md");
+		const opened = nci("open", run, "--seat", "maker-g001");
+		expect(opened.text).toContain("/face/skill/references/make.md");
+		expect(nci("status", run).text).not.toContain("different version");
+
+		writeFileSync(own, "an older page");
+		expect(nci("status", run).text).toContain("different version");
+		expect(nci("update", run).text).toContain("g001 is open");
+		fill("g001", ["seat-0"]);
+		expect(nci("close", run).text).toContain("g001 closed");
+		expect(readFileSync(own, "utf8")).toBe("an older page");
+
+		const form = join(repo, ".dd/schemas/nci-face/generation/template.json");
+		const original = readFileSync(form, "utf8");
+		writeFileSync(
+			form,
+			original.replace("Nothing in locked changed", "Nothing locked was touched"),
+		);
+		expect(nci("update", run).text).toContain("this run's form was changed");
+		writeFileSync(form, original);
+		expect(nci("update", run).text).toContain("now has the installed nci");
+		expect(readFileSync(own, "utf8")).toContain("# Make");
+		expect(nci("update", run).text).toContain("already has the installed nci");
+	});
+
+	it("gives each run its own form, and moves a run from before that", () => {
+		nci("init", run, "--goal", "x");
+		nci("init", "walk", "--goal", "x");
+		const form = (name: string) => join(repo, `.dd/schemas/nci-${name}/generation/template.json`);
+		writeFileSync(
+			form("walk"),
+			readFileSync(form("walk"), "utf8").replace("Nothing in locked", "No"),
+		);
+		expect(readFileSync(form("face"), "utf8")).toContain("Nothing in locked");
+
+		const file = join(run, "run.dd.json");
+		writeFileSync(file, readFileSync(file, "utf8").replace("nci-face/run", "nci/run"));
+		cpSync(join(repo, ".dd/schemas/nci-face"), join(repo, ".dd/schemas/nci"), { recursive: true });
+		rmSync(join(repo, ".dd/schemas/nci-face"), { recursive: true });
+		rmSync(join(run, "skill"), { recursive: true });
+		rmSync(join(run, "report.md"));
+		expect(nci("status", run).text).toContain("face: 0 of 10");
+		expect(nci("update", run).text).toContain("now has the installed nci");
+		runGeneration("g001", ["seat-0"]);
+		expect(readFileSync(join(run, "generations/g001/generation.dd.json"), "utf8")).toContain(
+			"nci-face/generation",
+		);
 	});
 
 	it("times a command, keeps its exit code and records the failure", () => {

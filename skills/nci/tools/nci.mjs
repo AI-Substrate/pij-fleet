@@ -8,9 +8,11 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { writePage } from "./telemetry.mjs";
@@ -19,7 +21,7 @@ const SKILL = resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..
 const USAGE = `nci: run a creative task as a chain of small-context generations
 
   nci init <run> --goal "<the human's words>" [--generations N | --minutes N] [--previous N] [--passes N] [--seat <seat 0>]
-           [--maker <harness>[:<model>[:<rounds>[:<effort>]]]]... [--refresh-templates]
+           [--maker <harness>[:<model>[:<rounds>[:<effort>]]]]...
   nci open <run> --seat <seat>     start the next generation
   nci lap <run> --kind <kind> --what "<text>"           record the time since the last mark
   nci time <run> --kind <kind> --what "<text>" -- <cmd>  run a command and record how long it took
@@ -29,6 +31,7 @@ const USAGE = `nci: run a creative task as a chain of small-context generations
   nci finish <run> --why done|budget|stopped --look "<what the last look at the whole showed>" --judge "<what the human still has to judge>"
                                    end the run, or list everything still missing
   nci status <run>                 budget, who is next, timings by generation and model
+  nci update <run>                 move the run to the installed nci; until then it keeps the version it started with
   nci page <run>                   make index.html again: every generation, its numbers, tools, pictures and films
 
   <run> is a name, kept in nci/<name>/ at the top of the repository, or a path to a run anywhere else.
@@ -41,6 +44,47 @@ const refuse = (message) => {
 
 /** The page whoever acts next should read, so nobody has to choose. */
 const page = (name) => join(SKILL, "references", `${name}.md`);
+
+/** The files of a skill folder that a run keeps, without the tests. */
+const skillFiles = (folder) =>
+	readdirSync(folder, { recursive: true, withFileTypes: true })
+		.filter((entry) => entry.isFile() && !entry.name.includes(".test."))
+		.map((entry) => relative(folder, join(entry.parentPath, entry.name)))
+		.sort();
+
+/** Whether two skill folders hold the same version. */
+const sameSkill = (one, other) =>
+	skillFiles(one).join() === skillFiles(other).join() &&
+	skillFiles(one).every((file) =>
+		readFileSync(join(one, file)).equals(readFileSync(join(other, file))),
+	);
+
+/** The nci this machine has installed: this one, unless this is a run's own copy. */
+function installedSkill(dir) {
+	if (SKILL !== ownSkill(dir)) return SKILL;
+	return [".agents", ".claude"]
+		.map((home) => join(homedir(), home, "skills/nci"))
+		.filter((folder) => existsSync(join(folder, "tools/nci.mjs")))
+		.map((folder) => realpathSync(folder))[0];
+}
+
+/** Where a run keeps its own pages, helper and templates, so that a newer nci never changes it halfway. */
+const ownSkill = (dir) => join(existsSync(dir) ? realpathSync(dir) : dir, "skill");
+
+/** The form a run uses. ddocs finds it by name, so every run has a package of its own. */
+const formFolder = (dir, run) => join(gitRoot(dir), ".dd/schemas", run.doc.dd.schema.split("/")[0]);
+
+/** Gives a run its own copy of `skill`, and of the form. */
+function pin(dir, skill, doc) {
+	const own = ownSkill(dir);
+	rmSync(own, { recursive: true, force: true });
+	for (const file of skillFiles(skill)) cpSync(join(skill, file), join(own, file));
+	doc.dd.schema = `nci-${section(doc, "meta").name}/run`;
+	const forms = formFolder(dir, { doc });
+	rmSync(forms, { recursive: true, force: true });
+	cpSync(join(skill, "schemas/nci"), forms, { recursive: true });
+	return forms;
+}
 
 /** A bare name is a run in the repository's nci folder; anything with a slash is a path. */
 function runDir(target) {
@@ -178,9 +222,9 @@ function record(dir, options, minutes) {
 }
 
 function checkStep(dir, options) {
-	const generation = openGeneration(loadRun(dir));
-	const kinds = readJson(join(gitRoot(dir), ".dd/schemas/nci/generation/schema.json")).enums.step
-		.values;
+	const run = loadRun(dir);
+	const generation = openGeneration(run);
+	const kinds = readJson(join(formFolder(dir, run), "generation/schema.json")).enums.step.values;
 	if (!kinds.includes(options.kind)) refuse(`--kind must be one of: ${kinds.join(", ")}`);
 	if (isBlank(options.what)) refuse('give --what "<what this time went on>"');
 	return generation;
@@ -413,10 +457,7 @@ function init(dir, options) {
 			`this repository already has tags for a run named "${meta.name}"; give the run folder another name`,
 		);
 	}
-	const schemas = join(root, ".dd/schemas/nci");
-	if (!existsSync(schemas) || options["refresh-templates"]) {
-		cpSync(join(SKILL, "schemas/nci"), schemas, { recursive: true });
-	}
+	const schemas = pin(dir, SKILL, doc);
 	mkdirSync(join(dir, "generations"), { recursive: true });
 	mkdirSync(join(dir, "history"), { recursive: true });
 	mkdirSync(join(dir, "tools"), { recursive: true });
@@ -427,7 +468,7 @@ function init(dir, options) {
 	cpSync(join(SKILL, "templates/instructions.md"), join(dir, "instructions.md"));
 	cpSync(join(SKILL, "templates/report.md"), join(dir, "report.md"));
 	writeDoc(join(dir, "run.dd.json"), doc);
-	return `run ready: ${dir}\ntemplates: ${schemas}\nnext: fill run.dd.json and write instructions.md (${page("start")}), then open g001 (${page("run")})`;
+	return `run ready: ${dir}\nits form: ${schemas}\nits own nci: ${ownSkill(dir)}\nnext: fill run.dd.json and write instructions.md (${page("start")}), then open g001 (${page("run")})`;
 }
 
 function open(dir, options) {
@@ -442,7 +483,8 @@ function open(dir, options) {
 	const index = run.generations.length;
 	const name = genId(index + 1);
 	const maker = makerFor(run, index);
-	const doc = readJson(join(gitRoot(dir), ".dd/schemas/nci/generation/template.json"));
+	const doc = readJson(join(formFolder(dir, run), "generation/template.json"));
+	doc.dd.schema = run.doc.dd.schema.replace(/run$/, "generation");
 	Object.assign(section(doc, "meta"), {
 		run: run.meta.name,
 		generation: name,
@@ -494,7 +536,7 @@ function close(dir) {
 	const index = run.generations.length - 1;
 	const meta = metaOf(generation);
 	const root = gitRoot(dir);
-	const schema = readJson(join(root, ".dd/schemas/nci/generation/schema.json"));
+	const schema = readJson(join(formFolder(dir, run), "generation/schema.json"));
 	const problems = blanks(generation.doc, schema);
 
 	const invalid = ddocs("validate", generation.file);
@@ -663,6 +705,54 @@ function finish(dir, options) {
 	return `${run.meta.name} finished (${options.why}) after ${budget.text}\nclose these seats: ${seats.join(", ")}\nnow commit run.dd.json, run.dd.md and index.html, then send the human ${report} and what they still have to judge`;
 }
 
+function update(dir) {
+	const run = loadRun(dir);
+	const last = run.generations.at(-1);
+	if (last && isBlank(metaOf(last).closed))
+		refuse(`${last.name} is open; move the run between generations`);
+	const skill = installedSkill(dir);
+	const own = ownSkill(dir);
+	if (!skill) refuse("no nci is installed on this machine");
+	if (existsSync(own)) {
+		if (sameSkill(own, skill)) return `${run.meta.name} already has the installed nci`;
+		// The form is the project's to change, and git may not hold the change yet.
+		const changed = [
+			"generation/schema.json",
+			"generation/template.json",
+			"run/schema.json",
+		].filter(
+			(file) =>
+				!readFileSync(join(own, "schemas/nci", file)).equals(
+					readFileSync(join(formFolder(dir, run), file)),
+				),
+		);
+		const loose = command("git", ["diff", "--name-only", "HEAD", "--", own], dir).out;
+		refuseWith("moving would lose changes", [
+			...changed.map(
+				(file) =>
+					`this run's form was changed: ${join(formFolder(dir, run), file)}; bring that to the skill first`,
+			),
+			...(loose ? [`not committed: ${loose.replaceAll("\n", ", ")}`] : []),
+		]);
+	}
+	pin(dir, skill, run.doc);
+	if (!existsSync(join(dir, "report.md")))
+		cpSync(join(skill, "templates/report.md"), join(dir, "report.md"));
+	writeDoc(run.path, run.doc);
+	return `${run.meta.name} now has the installed nci; commit its folder and ${formFolder(dir, run)}, and tell every open seat to read its page again`;
+}
+
+/** Hands a command to the run's own nci, if this isn't it. */
+function handOver(dir) {
+	const own = join(ownSkill(dir), "tools/nci.mjs");
+	if (SKILL === ownSkill(dir) || !existsSync(own)) return false;
+	const args = [...process.execArgv, own, ...process.argv.slice(2)];
+	const result = spawnSync(process.execPath, args, { stdio: "inherit" });
+	if (result.error) refuse(`the run's own nci could not run: ${result.error.message}`);
+	process.exitCode = result.status ?? 1;
+	return true;
+}
+
 const remakePage = (dir) => `made ${writePage(dir, loadRun(dir))}`;
 
 function makerText(run, index) {
@@ -677,6 +767,11 @@ function status(dir) {
 	];
 	const byMaker = new Map();
 	const byFocus = new Map();
+	const installed = installedSkill(dir);
+	if (existsSync(ownSkill(dir)) && installed && !sameSkill(ownSkill(dir), installed))
+		lines.push(
+			"the installed nci is a different version; between generations, nci update moves this run to it",
+		);
 	const ended = section(run.doc, "finish");
 	if (ended) lines.push(`finished (${ended.why}); still to judge: ${ended.judge}`);
 	for (const generation of run.generations) {
@@ -748,17 +843,30 @@ try {
 			why: { type: "string" },
 			look: { type: "string" },
 			judge: { type: "string" },
-			"refresh-templates": { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
 	const [verb, target] = positionals;
-	const run = { init, open, lap, time, ready, pass, close, finish, status, page: remakePage }[verb];
+	const run = {
+		init,
+		open,
+		lap,
+		time,
+		ready,
+		pass,
+		close,
+		finish,
+		status,
+		update,
+		page: remakePage,
+	}[verb];
 	if (values.help || !run || !target) {
 		console.log(USAGE);
 		process.exitCode = values.help ? 0 : 2;
 	} else {
-		console.log(run(runDir(target), values, split < 0 ? [] : argv.slice(split + 1)));
+		const dir = runDir(target);
+		if (verb === "init" || verb === "update" || !handOver(dir))
+			console.log(run(dir, values, split < 0 ? [] : argv.slice(split + 1)));
 	}
 } catch (error) {
 	if (!(error instanceof Refusal) && !String(error.code).startsWith("ERR_PARSE_ARGS")) throw error;
