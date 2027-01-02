@@ -724,7 +724,7 @@ describe("nci", () => {
 		nci("open", run, "--seat", "a");
 		const job = join(repo, "job");
 		stub("pij", `[ "$1" = bg ] || exit 1; for last; do :; done; printf '%s' "$last" >${job}`);
-		const args = ["time", run, "--kind", "build", "--what", "Inara's film", "--wake", "--"];
+		const args = ["time", run, "--kind", "build", "--what", "the robot's film", "--wake", "--"];
 		const handed = nci(...args, "sh", "-c", `echo "it's $1"; exit 3`, "sh", "a  $HOME");
 		expect(handed.text).toContain("end your turn");
 		expect(nci("status", run).text).not.toContain("build");
@@ -736,7 +736,7 @@ describe("nci", () => {
 		});
 		expect(done.status).toBe(3);
 		expect(done.stdout).toContain("it's a  $HOME\n");
-		expect(done.stdout).toContain("Inara's film (failed: exit 3)");
+		expect(done.stdout).toContain("the robot's film (failed: exit 3)");
 		expect(nci("status", run).text).toContain("build");
 
 		stub("pij", "echo no such seat >&2; exit 4");
@@ -774,15 +774,15 @@ describe("nci", () => {
 		});
 
 		it.each([
-			["creek path 0-450", "Creek path 400 - 800 m", true],
-			["creek path 0-450", "creek path 450-800", false],
-			["creek path 0-450", "creek path", true],
-			["creek path 800-450", "creek path 500-600", true],
-			["creek path 0-450", "forest path 0-450", false],
-			["Inara", "inara/hair", true],
-			["Inara/hair", "Inara/hands", false],
-			["Inara", "Inarasson", false],
-			["game/Scripts/*.py", "./game/Scripts/forest/", true],
+			["river road 0-450", "River road 400 - 800 m", true],
+			["river road 0-450", "river road 450-800", false],
+			["river road 0-450", "river road", true],
+			["river road 800-450", "river road 500-600", true],
+			["river road 0-450", "hill road 0-450", false],
+			["Robot", "robot/hair", true],
+			["Robot/hair", "Robot/hands", false],
+			["Robot", "Robotics", false],
+			["game/Scripts/*.py", "./game/Scripts/trees/", true],
 			["*", "anything", true],
 		])("%s against %s: overlap %s", (one, other, overlaps) => {
 			start("east", [["changes", one]]);
@@ -796,22 +796,22 @@ describe("nci", () => {
 
 		it("says when one run looks at what the other changes", () => {
 			start("east", [
-				["changes", "creek path 0-400"],
-				["reads", "creek path 400-900"],
+				["changes", "river road 0-400"],
+				["reads", "river road 400-900"],
 			]);
 			const second = start("west", [
-				["changes", "creek path 450-900"],
-				["reads", "creek path 300-450"],
+				["changes", "river road 450-900"],
+				["reads", "river road 300-450"],
 				["decides", "the prime"],
 			]);
 			expect(second.code).toBe(0);
-			expect(second.text).toContain('NOTE: east looks at "creek path 400-900"');
-			expect(second.text).toContain('NOTE: east changes "creek path 0-400"');
+			expect(second.text).toContain('NOTE: east looks at "river road 400-900"');
+			expect(second.text).toContain('NOTE: east changes "river road 0-400"');
 		});
 
 		it("lets others in while a run is on hold, and starts it again only on the human's words", () => {
 			start("east", [
-				["changes", "creek path"],
+				["changes", "river road"],
 				["decides", "the prime"],
 			]);
 			expect(nci("pause", "east", "--why", "later").text).toContain("g001 is open");
@@ -820,10 +820,10 @@ describe("nci", () => {
 			const meta = doc.sections.find((entry) => entry.name === "meta")?.value as Row;
 			Object.assign(meta, { closed: new Date().toISOString(), minutes: 1 });
 			writeFileSync(file, JSON.stringify(doc));
-			expect(nci("pause", "east", "--why", "waits for Jordan").code).toBe(0);
-			expect(nci("status", "east").text).toContain("waits for Jordan");
+			expect(nci("pause", "east", "--why", "waits for the owner").code).toBe(0);
+			expect(nci("status", "east").text).toContain("waits for the owner");
 
-			expect(start("west", [["changes", "creek path"]]).code).toBe(0);
+			expect(start("west", [["changes", "river road"]]).code).toBe(0);
 			const next = [
 				"open",
 				"east",
@@ -836,14 +836,14 @@ describe("nci", () => {
 				"--leave",
 				"x",
 			];
-			expect(nci(...next).text).toContain("on hold (waits for Jordan)");
+			expect(nci(...next).text).toContain("on hold (waits for the owner)");
 			expect(nci(...next, "--said", "go on").text).toContain("both change it");
 
 			rmSync(join(repo, "nci/west"), { recursive: true });
-			expect(nci(...next, "--said", "go on with the creek").code).toBe(0);
+			expect(nci(...next, "--said", "go on with the river").code).toBe(0);
 			const run = readFileSync(join(repo, "nci/east/run.dd.json"), "utf8");
-			expect(run).toContain("go on with the creek");
-			expect(run).not.toContain("waits for Jordan");
+			expect(run).toContain("go on with the river");
+			expect(run).not.toContain("waits for the owner");
 		});
 	});
 

@@ -2,7 +2,7 @@
 
 Each run has a card: rows in `scope` of its `run.dd.json`. `nci open` refuses while two runs at work change the same thing.
 
-`ddocs add "<run>/run.dd.json#scope" '{"kind":"changes","what":"creek path 0-450"}' --mint lg`
+`ddocs add "<run>/run.dd.json#scope" '{"kind":"changes","what":"river road 0-450"}' --mint lg`
 
 | Kind | What goes in it |
 |---|---|
