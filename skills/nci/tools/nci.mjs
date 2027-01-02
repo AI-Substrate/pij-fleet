@@ -539,11 +539,11 @@ function slowestAnswer(last, options, run) {
 	};
 }
 
-function budgetSpent(run) {
+function budgetSpent(run, made = nextNumber(run) - 1) {
 	const { budget_kind: kind, budget } = run.meta;
 	if (kind === "generations") {
 		const tools = run.generations.filter(isTool).length;
-		const used = nextNumber(run) - 1 - tools;
+		const used = made - tools;
 		return {
 			spent: used >= budget,
 			text: `${used} of ${budget} generations${tools > 0 ? `, and ${tools} on tools` : ""}`,
@@ -558,15 +558,24 @@ function budgetSpent(run) {
 }
 
 /** Who must review generation `index`: the last N makers, each reviewing special seat, and seat 0. */
-function expectedReviewers(run, index) {
-	const from = Math.max(0, index - run.meta.previous_seat_reviewers);
-	return [
-		...run.generations.slice(from, index).map((generation) => generation.name),
-		...(section(run.doc, "special_seats") ?? [])
-			.filter((seat) => seat.reviews === "yes")
-			.map((seat) => seat.id),
-		"seat-0",
-	];
+/**
+ * Who reviews the generation at `index`: the last ones before it, the standing reviewers and seat 0. In a part
+ * it is the last ones of that part, who know it. A part that has none yet takes the last of the whole run, but
+ * only when nobody stands ready who sees everything.
+ */
+function expectedReviewers(
+	run,
+	index,
+	part = run.generations[index] && partOf(run.generations[index]),
+) {
+	const standing = (section(run.doc, "special_seats") ?? [])
+		.filter((seat) => seat.reviews === "yes")
+		.map((seat) => seat.id);
+	const before = run.generations.slice(0, index);
+	const own = part ? before.filter((generation) => partOf(generation) === part) : before;
+	const pool = own.length > 0 || standing.length > 0 ? own : before;
+	const from = Math.max(0, pool.length - run.meta.previous_seat_reviewers);
+	return [...pool.slice(from).map((generation) => generation.name), ...standing, "seat-0"];
 }
 
 function init(dir, options) {
@@ -655,7 +664,7 @@ function open(dir, options) {
 	const number = Number(options.number ?? nextNumber(run));
 	if (!Number.isInteger(number) || number < nextNumber(run))
 		refuse(`--number must be a whole number, ${nextNumber(run)} or more`);
-	const budget = budgetSpent(run);
+	const budget = budgetSpent(run, number - 1);
 	// A tool for work that is over helps nobody, so a spent budget stops a tool generation too.
 	if (budget.spent)
 		refuse(`the budget is used up (${budget.text}); raise meta/budget in run.dd.json to go on`);
@@ -735,7 +744,7 @@ function open(dir, options) {
 	mkdirSync(folder);
 	cpSync(join(dir, "instructions.md"), join(dir, "history", `instructions-${name}.md`));
 	writeDoc(join(folder, "generation.dd.json"), doc);
-	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}${isBlank(run.meta.commit_prefix) ? "" : `\ntell the seat: every commit begins with "${run.meta.commit_prefix.trim()} ${run.meta.name} ${name}"`}\nthe seat reads: ${page("make")}${options.tool ? ` and ${page("tool")}` : ""}\nits reviewers read: ${page("review")}${options.tool ? ` and ${page("tool")}` : ""}${notes.map((note) => `\nNOTE: ${note}`).join("")}`;
+	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index, part).join(", ")}\nbudget before this one: ${budget.text}${isBlank(run.meta.commit_prefix) ? "" : `\ntell the seat: every commit begins with "${run.meta.commit_prefix.trim()} ${run.meta.name} ${name}"`}\nthe seat reads: ${page("make")}${options.tool ? ` and ${page("tool")}` : ""}\nits reviewers read: ${page("review")}${options.tool ? ` and ${page("tool")}` : ""}${notes.map((note) => `\nNOTE: ${note}`).join("")}`;
 }
 
 function pause(dir, options) {
@@ -1105,9 +1114,11 @@ function accept(dir, options) {
 /** The generations whose seats an open one, or the next, still needs as reviewers. */
 function stillReviewing(run) {
 	const needing = run.generations.flatMap((entry, index) => (isOpen(entry) ? [index] : []));
-	return new Set(
-		[...needing, run.generations.length].flatMap((index) => expectedReviewers(run, index)),
-	);
+	const parts = new Set(run.generations.map(partOf));
+	return new Set([
+		...needing.flatMap((index) => expectedReviewers(run, index)),
+		...[...parts].flatMap((part) => expectedReviewers(run, run.generations.length, part)),
+	]);
 }
 
 function close(dir, options) {

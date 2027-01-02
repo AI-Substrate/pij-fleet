@@ -1019,7 +1019,10 @@ describe("nci", () => {
 			nci("wait", run, "--why", "the game");
 			const open = ["open", run, "--seat", "z", ...next];
 			expect(nci(...open, "--number", "1").text).toContain("2 or more");
-			expect(nci(...open, "--number", "4").text).toContain("g004 open");
+			expect(nci(...open, "--number", "5").text).toContain("budget is used up (4 of 4");
+			const fourth = nci(...open, "--number", "4");
+			expect(fourth.text).toContain("g004 open");
+			expect(fourth.text).toContain("budget before this one: 3 of 4");
 			expect(nci("status", run).text).toContain("4 of 4 generations");
 		});
 	});
@@ -1042,6 +1045,7 @@ describe("nci", () => {
 			expect(open("leap")).toContain("g001 is still open");
 			expect(nci("open", run, "--seat", "z", ...next).text).toContain("Both need --part");
 			expect(open("hands")).toContain("g002 open for maker-g002 (claude a)");
+			// Nobody stands ready and the part is new, so the last of the whole run looks at it.
 			fill("g002", ["g001", "seat-0"]);
 			const closed = nci("close", run, "--gen", "g002");
 			expect(closed.text).toContain("next in hands: g003 on codex b");
@@ -1053,6 +1057,29 @@ describe("nci", () => {
 				"part leap: 1 generations; accepted: nothing yet; next on codex b",
 			);
 			expect(nci("show", run, "--gen", "g003").text).toContain("number one slowdown before it: x");
+		});
+
+		it("asks the makers of the same part to review, and the standing ones where a part is new", () => {
+			nci("init", run, "--goal", "x");
+			const file = join(run, "run.dd.json");
+			const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+			const seats = doc.sections.find(({ name }) => name === "special_seats");
+			if (seats)
+				seats.value = [{ id: "watcher", job: "sees all", lives: "run", reviews: "yes", seat: "w" }];
+			writeFileSync(file, JSON.stringify(doc));
+			const open = (part: string, number: string) => {
+				const opened = nci("open", run, "--seat", `s${number}`, "--part", part, "--number", number);
+				edit(`g00${number}`, (section) => {
+					// Closed before the next one starts, so nobody is asked about slowdowns here.
+					const at = "2027-01-01T00:00:00Z";
+					Object.assign(section("meta") as Row, { closed: at, minutes: 1 });
+				});
+				return opened.text;
+			};
+			expect(open("leap", "1")).toContain("reviewers: watcher, seat-0");
+			expect(open("hands", "2")).toContain("reviewers: watcher, seat-0");
+			expect(open("leap", "3")).toContain("reviewers: g001, watcher, seat-0");
+			expect(open("leap", "4")).toContain("reviewers: g001, g003, watcher, seat-0");
 		});
 
 		it("locks what the human accepted, with their words, and notices when it changes", () => {
