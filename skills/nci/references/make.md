@@ -38,9 +38,9 @@ about 1,000 pixels before you look.
      `next`: the one thing you'd look at next, why, and whether you checked it or are guessing.
    - `instruction_changes`: lessons that stay true: add, change or **retire** a line, and why, or one `none` row saying why none.
    - `checks`: settle each one.
-7. **Write down what you learned** in `<run>/report.md`, for somebody on a different place or face: one entry for each real fix, in the form it shows.
+7. **Write down what you learned** in `<run>/report.md`, for a different place or face: one entry for each real fix, in the form it shows.
    Name the type, not the thing; it's a guess until a reviewer saw it work. Correct your own entry if it proves wrong; beside somebody
    else's, say what you found. No fix, no entry.
-8. Commit your work, tell seat 0 it's ready, and stay open: you fix what reviewers find, then review the next ones.
+8. Commit your work, run `nci ready <run>`, tell seat 0, and stay open: you fix what reviewers find, then review the next ones.
 
 Never spend money, use outside services or touch other people's files unless the instructions say you may.

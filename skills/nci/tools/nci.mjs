@@ -13,6 +13,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { writePage } from "./telemetry.mjs";
 
 const SKILL = resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..");
 const USAGE = `nci: run a creative task as a chain of small-context generations
@@ -22,11 +23,13 @@ const USAGE = `nci: run a creative task as a chain of small-context generations
   nci open <run> --seat <seat>     start the next generation
   nci lap <run> --kind <kind> --what "<text>"           record the time since the last mark
   nci time <run> --kind <kind> --what "<text>" -- <cmd>  run a command and record how long it took
+  nci ready <run>                  the maker says this pass is ready to review
   nci pass <run> --todo "<what, by name, is still worth doing>"  another reviewed pass in the same generation
   nci close <run>                  close it, or list everything still missing
   nci finish <run> --why done|budget|stopped --look "<what the last look at the whole showed>" --judge "<what the human still has to judge>"
                                    end the run, or list everything still missing
   nci status <run>                 budget, who is next, timings by generation and model
+  nci page <run>                   make index.html again: every generation, its numbers, tools, pictures and films
 
   <run> is a name, kept in nci/<name>/ at the top of the repository, or a path to a run anywhere else.
   kinds: make look fix (hands-on) | build test tooling review wait other`;
@@ -243,15 +246,52 @@ const refuseWith = (what, problems) => {
 		refuse(`${what}:\n${problems.map((problem) => `  - ${problem}`).join("\n")}`);
 };
 
-/** Notes when a pass began or ended. Forms from before this section existed are left alone. */
+/** Notes when a pass was reviewed and the next began. Forms from before this section existed are left alone. */
 function markPass(doc, { start, todo }) {
 	const passes = section(doc, "passes");
 	if (!passes) return;
 	const now = new Date().toISOString();
 	const last = passes.at(-1);
-	if (last && !last.ended) last.ended = now;
+	if (last && !last.reviewed) last.reviewed = now;
 	if (start)
 		passes.push({ id: `ps-${String(start).padStart(4, "0")}`, n: start, started: now, todo });
+}
+
+/** The harness's own id for the seat's session, by which its log is found later. */
+function noteSession(doc) {
+	const meta = section(doc, "meta");
+	if (!("session" in meta) || !isBlank(meta.session)) return;
+	const { stdout, status } = spawnSync(
+		"pij",
+		["sessions", "--history", "--seat", meta.seat, "--json"],
+		{ encoding: "utf8", timeout: 5000 },
+	);
+	if (status !== 0) return;
+	try {
+		meta.session = JSON.parse(stdout).data.history[0]?.sessions[0]?.session ?? "";
+	} catch {
+		// Not knowing it must never stop a generation; the page then says unknown.
+	}
+}
+
+/** Makes the page again. It is there to help, so a fault in it is said and never stops the run. */
+function refreshPage(dir) {
+	try {
+		writePage(dir, loadRun(dir));
+	} catch (error) {
+		console.error(`nci: index.html was not made: ${error.message}`);
+	}
+}
+
+function ready(dir) {
+	const { doc, file, name } = openGeneration(loadRun(dir));
+	const late = unrecordedTime({ doc });
+	if (late) refuse(late);
+	const current = section(doc, "passes")?.at(-1);
+	if (current) current.made = new Date().toISOString();
+	noteSession(doc);
+	writeDoc(file, doc);
+	return `${name}, pass ${section(doc, "meta").passes} is ready; tell seat 0`;
 }
 
 function pass(dir, options) {
@@ -283,7 +323,9 @@ function pass(dir, options) {
 	]);
 	meta.passes += 1;
 	markPass(generation.doc, { start: meta.passes, todo: options.todo });
+	noteSession(generation.doc);
 	writeDoc(generation.file, generation.doc);
+	refreshPage(dir);
 	return `${generation.name} is on pass ${meta.passes} of ${run.meta.max_passes}; its reviewers review this pass too: ${page("review")}`;
 }
 
@@ -552,9 +594,11 @@ function close(dir) {
 		if (!tagged.ok && !same()) refuse(`could not tag ${commit} as ${tag}: ${tagged.err}`);
 	}
 	markPass(generation.doc, {});
+	noteSession(generation.doc);
 	meta.closed = new Date().toISOString();
 	meta.minutes = minutesSince(meta.started);
 	writeDoc(generation.file, generation.doc);
+	refreshPage(dir);
 	const retired = run.generations[index - run.meta.previous_seat_reviewers];
 	const budget = budgetSpent(run);
 	return [
@@ -607,6 +651,7 @@ function finish(dir, options) {
 	if (before) Object.assign(before, finished);
 	else run.doc.sections.push({ name: "finish", value: finished });
 	writeDoc(run.path, run.doc);
+	refreshPage(dir);
 	const seats = [
 		...run.generations
 			.slice(-Math.max(1, run.meta.previous_seat_reviewers))
@@ -615,8 +660,10 @@ function finish(dir, options) {
 			.map((seat) => seat.seat)
 			.filter((seat) => !isBlank(seat)),
 	];
-	return `${run.meta.name} finished (${options.why}) after ${budget.text}\nclose these seats: ${seats.join(", ")}\nnow commit run.dd.json and run.dd.md, then send the human ${report} and what they still have to judge`;
+	return `${run.meta.name} finished (${options.why}) after ${budget.text}\nclose these seats: ${seats.join(", ")}\nnow commit run.dd.json, run.dd.md and index.html, then send the human ${report} and what they still have to judge`;
 }
+
+const remakePage = (dir) => `made ${writePage(dir, loadRun(dir))}`;
 
 function makerText(run, index) {
 	const maker = makerFor(run, index);
@@ -706,7 +753,7 @@ try {
 		},
 	});
 	const [verb, target] = positionals;
-	const run = { init, open, lap, time, pass, close, finish, status }[verb];
+	const run = { init, open, lap, time, ready, pass, close, finish, status, page: remakePage }[verb];
 	if (values.help || !run || !target) {
 		console.log(USAGE);
 		process.exitCode = values.help ? 0 : 2;

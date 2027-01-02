@@ -269,8 +269,8 @@ describe("nci", () => {
 		expect(nci("close", run).text).toContain("g001 closed");
 		edit("g001", (section) => {
 			expect(section("passes")).toMatchObject([
-				{ n: 1, ended: expect.any(String) },
-				{ n: 2, todo: "the ears", ended: expect.any(String) },
+				{ n: 1, reviewed: expect.any(String) },
+				{ n: 2, todo: "the ears", reviewed: expect.any(String) },
 			]);
 		});
 	});
@@ -331,6 +331,68 @@ describe("nci", () => {
 		expect(nci("status", run).text).toContain("finished (done); still to judge: the jaw");
 		nci("open", run, "--seat", "b");
 		expect(nci("status", run).text).not.toContain("finished (done)");
+	});
+
+	it("makes a page from the forms and telemetry.json, and never shows a missing number as zero", () => {
+		nci("init", run, "--goal", "a <b>jaw</b>");
+		nci("open", run, "--seat", "maker-g001");
+		fill("g001", []);
+		edit("g001", (section) => {
+			(section("tools_made") as Row[]).push({
+				id: "tm-1",
+				path: "tools/look.py",
+				what: "x",
+				run: "x",
+			});
+		});
+		writeFileSync(join(run, "tools/look.py"), "");
+		expect(nci("ready", run).code).toBe(0);
+		review("g001", "seat-0");
+		expect(nci("close", run).text).toContain("g001 closed");
+		const page = () => readFileSync(join(run, "index.html"), "utf8");
+		expect(page()).toContain("a &lt;b&gt;jaw&lt;/b&gt;");
+		expect(page()).toContain("generations/g001/front.png");
+		expect(page()).toContain("No tool runs have been measured yet");
+		expect(page()).toContain("unknown");
+
+		nci("open", run, "--seat", "maker-g002");
+		edit("g002", (section) => {
+			(section("inherited") as Row[]).push({
+				id: "in-9",
+				from: "g001",
+				what: "tools/look.py",
+				result: "unused",
+				note: "",
+			});
+		});
+		const window = {
+			tool_calls: 1234,
+			by_kind: { shell: 1200, picture: 34 },
+			failed: 0,
+			context_at_end: 245739,
+			tokens: { uncached_input: 9000, cache_write: 216611, cache_read: 5920000, output: 37000 },
+			run_tools: { look: 3 },
+		};
+		const measured = {
+			g001: { own: window, passes: [{ form_pass: 1, ...window }] },
+			g002: { own: { ...window, failed: null } },
+		};
+		writeFileSync(join(run, "telemetry.json"), JSON.stringify({ generations: measured }));
+		expect(nci("page", run).text).toContain("index.html");
+		for (const shown of ["1,234", "246k", "226k", "5.9M", "37k", "shell&nbsp;1,200", "1 of 1"])
+			expect(page()).toContain(shown);
+		expect(page()).toContain("g002 says look.py went unused, but the log shows it ran (3).");
+		const row =
+			page()
+				.split("\n")
+				.find((line) => line.includes('href="#g002"')) ?? "";
+		expect(row).toContain('<td>1,234</td><td><span class="unknown">unknown</span></td>');
+
+		writeFileSync(join(run, "telemetry.json"), "{");
+		review("g002", "seat-0");
+		const passed = nci("pass", run, "--todo", "the ears");
+		expect(passed.code).toBe(0);
+		expect(passed.text).toContain("index.html was not made");
 	});
 
 	it("times a command, keeps its exit code and records the failure", () => {
