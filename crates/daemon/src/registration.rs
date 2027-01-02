@@ -1329,9 +1329,19 @@ impl RegistrationService {
         // new seat (F149: a closed id never returns); its retired row is not
         // a parent to be a subagent of.
         let human = Harness::parse(&claim.harness) == Some(Harness::Human);
+        // Nor is a row this same process left at an earlier conversation
+        // switch: counting it refused every switch after the first.
+        let left_behind = |seat: &SeatDescriptor| {
+            seat.tombstoned_at.is_some()
+                && seat
+                    .tombstone_reason
+                    .as_deref()
+                    .is_some_and(|reason| crate::carry::boundary_successor(reason).is_some())
+        };
         let collision = proc.and_then(|identity| {
             seats.iter().find(|seat| {
                 seat.proc == Some(identity)
+                    && !left_behind(seat)
                     && (!(native || paneless.is_some() || human) || seat.tombstoned_at.is_none())
                     && seat.id != claimed_id
                     && predecessor.as_ref().is_none_or(|prev| prev.id != seat.id)

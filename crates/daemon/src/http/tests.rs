@@ -6991,6 +6991,37 @@ async fn a_native_session_boundary_supersedes_its_own_seat_but_never_another() {
     );
     assert!(seats.iter().any(|seat| seat.id.as_str() == "pij-second"));
 
+    // The process switches again. `pij-first`'s retired row still records it,
+    // and is not a parent (a second `/resume` in one Codex was refused so).
+    let register = |id: &str, supersedes: Option<&str>| {
+        client
+            .post(&url)
+            .bearer_auth("key")
+            .json(&serde_json::json!({
+                "id": id,
+                "harness": "omp",
+                "folder": "/abs/tree",
+                "pid": pid,
+                "proc_start": proc_start,
+                "supersedes": supersedes,
+            }))
+            .send()
+    };
+    let response = register("pij-third", Some("pij-second"))
+        .await
+        .expect("second switch");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let response = register("pij-alias", None).await.expect("alias");
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        response
+            .text()
+            .await
+            .expect("body")
+            .contains("a subagent of pij-third"),
+        "a claim that supersedes nothing is still the live seat's subagent"
+    );
+
     // A predecessor that does not EXIST is refused by name. Review round 2 found
     // this arm returning `None` — a silent downgrade to a plain registration,
     // which the PM's round-1 commit message claimed to have fixed and had not.
