@@ -311,6 +311,9 @@
 						"id": {
 							"type": "string"
 						},
+						"name": {
+							"type": "string"
+						},
 						"what": {
 							"type": "text"
 						},
