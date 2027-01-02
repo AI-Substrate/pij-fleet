@@ -412,6 +412,32 @@
 					}
 				}
 			}
+		},
+		"parts": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "name"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"name": {
+							"type": "string"
+						},
+						"generation": {
+							"type": "string"
+						},
+						"artefact": {
+							"type": "string"
+						},
+						"why": {
+							"type": "text"
+						}
+					}
+				}
+			}
 		}
 	}
 }

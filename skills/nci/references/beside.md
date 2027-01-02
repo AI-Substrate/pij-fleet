@@ -1,4 +1,15 @@
-# Beside: several runs in one repository
+# Beside: several things at once
+
+## Several parts in one run
+
+One goal, several pieces, such as four moves of one figure? Name the part when you open: `nci open <run> --part leap ...`. Within a part it's one generation at a time, and makers take turns; parts go side by side.
+Each part keeps its own accepted state (`nci accept`). Everything else is shared: what the human said, instructions, tools and reviewers, who see all parts and so notice when one breaks the rule of another.
+
+- A tool or piece that several parts use has **one owner at a time**: say in `Right now` who. Others wait for it or write a wish.
+- Start with one part. Add another only when a maker would otherwise stand idle: each open part costs seat 0 and the reviewers attention.
+- Parts that share no words, tools or reviewers are better as runs of their own.
+
+## Several runs in one repository
 
 Each run has a card: rows in `scope` of its `run.dd.json`. `nci open` refuses while two runs at work change the same thing.
 
