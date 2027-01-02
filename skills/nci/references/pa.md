@@ -23,6 +23,8 @@ ask seat 0 for one when your context passes 250k.
 Films, sheets and timings are yours to run: the slow ones with `nci time --wake`, then end your turn.
 A maker that ended its turn may be waiting for such a command. Make sheets small with `tools/small`. Tools aren't yours to build or mend: a generation does that.
 
+If a generation waits for something outside, `nci wait` and `nci resume` are yours to run; two open at once means `--gen g00N`.
+
 If a seat dies or sticks, start another and set the generation's `meta/seat` to it. If a reviewer is gone, record that with verdict `gone`; don't bring it back.
 
 **Makers and reviewers may always write to seat 0 directly,** above all when they doubt the goal. Never stand in that door. What the human says to you goes to seat 0 at

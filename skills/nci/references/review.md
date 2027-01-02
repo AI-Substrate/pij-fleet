@@ -16,6 +16,9 @@ or your special seat's id), your `seat`, the `pass`, and a `verdict` of `accept`
 - `instructions`: what did you learn that this seat didn't know? Which line misled it, or is no longer needed? Add a row to
   `instruction_changes` for each, with your seat in `by` and `outcome` `pending`; seat 0 settles it.
 
+**Something that moves is never judged from stills alone:** watch it at play speed, then step through the moments that matter. Two of you? One watches it move, the other measures,
+and next time you swap: each way finds faults the other misses. Write your verdict before you read the other's.
+
 After a fix, look again and add a **new** row for the same pass.
 
 Add rows from the repository's top folder:

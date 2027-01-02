@@ -439,15 +439,22 @@ describe("nci", () => {
 		expect(nci("close", run).text).toContain("g001 closed");
 		expect(readFileSync(own, "utf8")).toBe("an older page");
 
+		// The run has a check of its own, and the older form lacked a line the newer one has.
 		const form = join(repo, ".dd/schemas/nci-face/generation/template.json");
-		const original = readFileSync(form, "utf8");
-		writeFileSync(
-			form,
-			original.replace("Nothing in locked changed", "Nothing locked was touched"),
-		);
-		expect(nci("update", run).text).toContain("this run's form was changed");
-		writeFileSync(form, original);
+		const start = join(run, "skill/schemas/nci/generation/template.json");
+		const original = readFileSync(start, "utf8");
+		const older = original.replace("everything in human_said and", "what the human said and");
+		expect(older).not.toBe(original);
+		writeFileSync(start, older);
+		const last = older.lastIndexOf('"claim": "');
+		const mine = `${older.slice(0, last)}"claim": "Every film is on the page. ${older.slice(last + 10)}`;
+		writeFileSync(form, older.replace("what the human said and", "all of it and"));
+		expect(nci("update", run).text).toContain("both changed");
+		expect(readFileSync(own, "utf8")).toBe("an older page");
+		writeFileSync(form, mine);
 		expect(nci("update", run).text).toContain("now has the installed nci");
+		expect(readFileSync(form, "utf8")).toContain("Every film is on the page.");
+		expect(readFileSync(form, "utf8")).toContain("everything in human_said and");
 		expect(readFileSync(own, "utf8")).toContain("# Make");
 		expect(nci("update", run).text).toContain("already has the installed nci");
 	});
@@ -905,6 +912,126 @@ describe("nci", () => {
 		const opened = nci("open", run, "--seat", "a");
 		expect(opened.code).toBe(0);
 		expect(opened.text.includes("checks commit messages")).toBe(warns);
+	});
+
+	describe("a generation that waits for something outside", () => {
+		const next = ["--slowest", "x", "--costs", "1m", "--leave", "x"];
+		const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+		const meta = (generation: string) => {
+			const file = join(run, "generations", generation, "generation.dd.json");
+			const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+			return doc.sections.find(({ name }) => name === "meta")?.value as Row;
+		};
+		const as = (seat: string, ...args: string[]) => {
+			const previous = process.env.PIJ_SESSION_ID;
+			process.env.PIJ_SESSION_ID = seat;
+			try {
+				return nci(...args);
+			} finally {
+				if (previous === undefined) delete process.env.PIJ_SESSION_ID;
+				else process.env.PIJ_SESSION_ID = previous;
+			}
+		};
+		beforeEach(() => {
+			nci("init", run, "--goal", "x", "--generations", "4");
+			nci("open", run, "--seat", "maker-g001");
+		});
+
+		it("lets the next one open and close, then goes on and closes itself", () => {
+			expect(nci("open", run, "--seat", "maker-g002", ...next).text).toContain("nci wait");
+			expect(nci("wait", run).code).toBe(1);
+			expect(nci("wait", run, "--why", "its turn in the game").code).toBe(0);
+			expect(nci("status", run).text).toContain("(its turn in the game)");
+			expect(nci("finish", run, "--why", "done").text).toContain("g001 is still open");
+			expect(nci("open", run, "--seat", "maker-g002", ...next).code).toBe(0);
+
+			// A command without --gen means the one at work, or the caller's own.
+			expect(nci("lap", run, "--kind", "make", "--what", "second").code).toBe(0);
+			const own = as("maker-g001", "lap", run, "--kind", "make", "--what", "first");
+			expect(own.text).toContain("g001 waits (its turn in the game)");
+			fill("g002", ["g001", "seat-0"]);
+			const second = nci("close", run);
+			expect(second.text).toContain("g002 closed");
+			// g001 is still to be reviewed by nobody new, but g002's seat stays.
+			expect(second.text).not.toContain("no longer needed");
+
+			edit("g001", (section) => {
+				Object.assign(section("meta") as Row, { started: ago(100), waiting_since: ago(90) });
+			});
+			expect(nci("resume", run).text).toMatch(/g001 goes on after 90/);
+			fill("g001", ["seat-0"]);
+			const first = nci("close", run);
+			expect(first.text).toMatch(
+				/g001 closed after 100[.\d]* minutes \(90[.\d]* of them waiting\)/,
+			);
+			expect(first.text).toContain("next: g003");
+			// Standing in line isn't a slow build.
+			expect(first.text).not.toContain("WARNING");
+			expect(meta("g001")).not.toHaveProperty("waiting");
+		});
+
+		it("counts time it had waited before anybody said so as waiting, never more than there was", () => {
+			edit("g001", (section) => {
+				Object.assign(section("meta") as Row, { started: ago(100) });
+				(section("steps") as Row[]).push({
+					...{ id: "st-1", pass: 1, what: "made", kind: "make" },
+					...{ minutes: 10, at: ago(90) },
+				});
+			});
+			expect(nci("wait", run, "--why", "the game").text).toContain("--already 90");
+			expect(nci("wait", run, "--why", "the game", "--already", "95").code).toBe(1);
+			expect(nci("wait", run, "--why", "the game", "--already", "90").code).toBe(0);
+			expect(nci("resume", run).text).toMatch(/after 90/);
+			expect(meta("g001").waited_minutes).toBeCloseTo(90, 0);
+		});
+
+		it("asks which one is meant when two are at work, and keeps each step in its own", () => {
+			nci("wait", run, "--why", "the game");
+			nci("open", run, "--seat", "maker-g002", ...next);
+			nci("resume", run);
+			const lap = ["lap", run, "--kind", "make", "--what", "x"];
+			expect(nci(...lap).text).toContain("g001, g002 are open; say which with --gen");
+			expect(nci(...lap, "--gen", "g009").code).toBe(1);
+			expect(nci(...lap, "--gen", "g001").code).toBe(0);
+			expect(as("maker-g002", ...lap).code).toBe(0);
+			const timed = [
+				"time",
+				run,
+				"--kind",
+				"build",
+				"--what",
+				"slow",
+				"--gen",
+				"g001",
+				"--",
+				"true",
+			];
+			expect(nci(...timed).code).toBe(0);
+			const steps = (generation: string) => {
+				const file = join(run, "generations", generation, "generation.dd.json");
+				const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+				return (doc.sections.find(({ name }) => name === "steps")?.value as Row[]).length;
+			};
+			expect([steps("g001"), steps("g002")]).toEqual([3, 1]);
+		});
+
+		it("goes on with the right number after generations that are only in notes", () => {
+			nci("wait", run, "--why", "the game");
+			const open = ["open", run, "--seat", "z", ...next];
+			expect(nci(...open, "--number", "1").text).toContain("2 or more");
+			expect(nci(...open, "--number", "4").text).toContain("g004 open");
+			expect(nci("status", run).text).toContain("4 of 4 generations");
+		});
+	});
+
+	it("moves a run with a generation at work only when somebody says why that is safe", () => {
+		nci("init", run, "--goal", "x");
+		writeFileSync(join(run, "skill/SKILL.md"), "an older nci");
+		git("add", "-A");
+		git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "older");
+		nci("open", run, "--seat", "a");
+		expect(nci("update", run).text).toContain("--why");
+		expect(nci("update", run, "--why", "it only waits").code).toBe(0);
 	});
 
 	it("doesn't count the time on hold against a budget in minutes", () => {

@@ -18,6 +18,11 @@ waits for the human between generations. Change `run.dd.json` with `ddocs`, from
 **Every five generations,** reread the goal and the human's words, and look at the whole. Are we still making the right thing? `nci open` asks for the answer in one line
 (`--on-track`). If you doubt it, ask the human: one run worked on the wrong path for a whole night, and nobody asked.
 
+**Made, but waiting for something you can't hurry,** such as its turn in the game? `nci wait <run> --why "..."`, and open the next one on something that doesn't need this result. `nci resume` when it can go on:
+it still gets its proof, its reviews and its close. Don't keep generations in notes: they lose their times and their cost.
+
+**What the human accepted is left alone** until somebody sees a fault in it the way it's really used, such as at play speed.
+
 ## Short, sharp, and worth it
 
 Aim for short generations. `nci close` and `nci status` **warn when building, testing and waiting far outweigh the
