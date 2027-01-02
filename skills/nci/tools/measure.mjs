@@ -253,19 +253,13 @@ function measureWindow({ calls, requests }, start, end, tools) {
 	if (!calls) return numbers;
 	const made = calls.filter((call) => call.start >= start && call.start < end);
 	const shell = made.filter(({ command }) => command);
-	const often = Object.entries(tally(shell, ({ command }) => programs(command)))
-		.sort(([, a], [, b]) => b - a)
-		.slice(0, 12)
-		.map(([name, count]) => [
-			name,
-			{
-				calls: count,
-				busy_s: busy(
-					shell.filter(({ command }) => programs(command).includes(name)),
-					end,
-				),
-			},
-		]);
+	const longest = Object.entries(tally(shell, ({ command }) => programs(command)))
+		.map(([name, count]) => {
+			const ran = shell.filter(({ command }) => programs(command).includes(name));
+			return [name, { calls: count, busy_s: busy(ran, end) }];
+		})
+		.sort(([, a], [, b]) => b.busy_s - a.busy_s)
+		.slice(0, 12);
 	return {
 		...numbers,
 		tool_calls: made.length,
@@ -273,7 +267,7 @@ function measureWindow({ calls, requests }, start, end, tools) {
 		failed: made.filter(({ failed }) => failed).length,
 		tool_busy_s: busy(made, end),
 		run_tools: tally(shell, ({ command }) => toolsRun(command, tools)),
-		commands: Object.fromEntries(often),
+		commands: Object.fromEntries(longest),
 	};
 }
 
@@ -404,7 +398,9 @@ export function measure(dir, { meta, generations }, recent = generations.length)
 			const calls = callsOf(file);
 			if (!calls) missing.push(`${file.seat}: its tool calls could not be read`);
 			logs.set(file.seat, {
-				calls: calls && before?.calls !== null ? [...(before?.calls ?? []), ...calls] : undefined,
+				// One log that can't be read leaves the whole count unknown, not too low.
+				calls:
+					calls && (!before || before.calls) ? [...(before?.calls ?? []), ...calls] : undefined,
 				requests: [...(before?.requests ?? []), ...(requests.get(basename(file.path)) ?? [])].sort(
 					(a, b) => a.at - b.at,
 				),

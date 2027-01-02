@@ -668,6 +668,32 @@ describe("nci", () => {
 		expect(readFileSync(join(run, "generations/g001/commands.jsonl"), "utf8")).toContain("/secret");
 		expect(git("status", "--porcelain", "-uall")).not.toContain("commands.jsonl");
 
+		// Two logs, one of them unreadable: an unknown count, not half of one.
+		const second = join(repo, "session-2.jsonl");
+		writeFileSync(second, "{}");
+		const session = (id: string, transcript: string) => ({
+			harness: "claude",
+			session: id,
+			transcript,
+		});
+		for (const order of [
+			[log, second],
+			[second, log],
+		]) {
+			answer("sessions.json", {
+				data: { history: [{ sessions: order.map((path, index) => session(`${index}`, path)) }] },
+			});
+			stub(
+				"unisphere",
+				`case "$*" in --version*) echo '{"data":{"version":"0.2.0"}}';; prep*) mkdir -p "$3"; echo '{}';; *session-2*) echo '{"ok":false}';; *) cat ${join(repo, "calls.json")};; esac`,
+			);
+			expect(nci("measure", run).text).toContain("its tool calls could not be read");
+			const again = JSON.parse(readFileSync(join(run, "telemetry.json"), "utf8"));
+			expect(again.generations.g001.own).not.toHaveProperty("tool_calls");
+			expect(again.generations.g001.own.context_at_end).toBe(515);
+		}
+		writeFileSync(join(run, "telemetry.json"), kept[0] ?? "");
+
 		// A log that is gone later takes nothing away.
 		stub("pij", "exit 1");
 		expect(nci("measure", run).text).toContain("g001: no session log was found");
