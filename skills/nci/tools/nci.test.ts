@@ -719,6 +719,32 @@ describe("nci", () => {
 		expect(timed.text).toContain("game (failed: exit 3)");
 	});
 
+	it("hands a slow command to pij whole, which then records it and says how it ended", () => {
+		nci("init", run, "--goal", "x");
+		nci("open", run, "--seat", "a");
+		const job = join(repo, "job");
+		stub("pij", `[ "$1" = bg ] || exit 1; for last; do :; done; printf '%s' "$last" >${job}`);
+		const args = ["time", run, "--kind", "build", "--what", "Inara's film", "--wake", "--"];
+		const handed = nci(...args, "sh", "-c", `echo "it's $1"; exit 3`, "sh", "a  $HOME");
+		expect(handed.text).toContain("end your turn");
+		expect(nci("status", run).text).not.toContain("build");
+
+		const done = spawnSync("/bin/sh", ["-c", readFileSync(job, "utf8")], {
+			cwd: repo,
+			encoding: "utf8",
+			env: { PATH: "/usr/bin:/bin" },
+		});
+		expect(done.status).toBe(3);
+		expect(done.stdout).toContain("it's a  $HOME\n");
+		expect(done.stdout).toContain("Inara's film (failed: exit 3)");
+		expect(nci("status", run).text).toContain("build");
+
+		stub("pij", "echo no such seat >&2; exit 4");
+		const refused = nci(...args, "true");
+		expect(refused.code).toBe(1);
+		expect(refused.text).toContain("run it without --wake: no such seat");
+	});
+
 	it("prices each kind of token, and leaves the cost unknown where a price isn't", () => {
 		nci("init", run, "--goal", "x");
 		const million = { uncached_input: 1e6, cache_read: 1e6, cache_write: 1e6, output: 1e6 };

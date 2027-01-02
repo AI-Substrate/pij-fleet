@@ -31,6 +31,7 @@ const USAGE = `nci: run a creative task as a chain of small-context generations
   nci show <run>                   the last generation in one look: what changed, reviews, what is missing, what it cost
   nci lap <run> --kind <kind> --what "<text>"           record the time since the last mark
   nci time <run> --kind <kind> --what "<text>" -- <cmd>  run a command and record how long it took
+           with --wake pij runs it: end your turn, and a message with the result wakes you
   nci ready <run>                  the maker says this pass is ready to review
   nci pass <run> --todo "<what, by name, is still worth doing>"  another reviewed pass in the same generation
   nci close <run>                  close it, or list everything still missing
@@ -249,6 +250,7 @@ function lap(dir, options) {
 function time(dir, options, words) {
 	if (words.length === 0) refuse("give the command after --");
 	checkStep(dir, options);
+	if (options.wake) return handToPij(dir, options, words);
 	const started = new Date().toISOString();
 	const result = spawnSync(words[0], words.slice(1), { stdio: "inherit" });
 	if (result.error) refuse(`${words[0]} could not run: ${result.error.message}`);
@@ -256,6 +258,33 @@ function time(dir, options, words) {
 	const outcome =
 		result.status === 0 ? "" : ` (failed: ${result.signal ?? `exit ${result.status}`})`;
 	return record(dir, { ...options, what: `${options.what}${outcome}` }, minutesSince(started));
+}
+
+/** A command that hangs must still wake its seat in the end. */
+const WAKE_LIMIT = "60m";
+const quoted = (word) => `'${word.replaceAll("'", "'\\''")}'`;
+
+/**
+ * Lets pij run a slow command. A seat that waits asks again and again how it goes, and each time its whole
+ * context is read; one that has ended its turn costs nothing until pij wakes it.
+ */
+function handToPij(dir, options, words) {
+	const again = ["time", dir, "--kind", options.kind, "--what", options.what, "--", ...words];
+	// pij runs it with the daemon's surroundings, where the seat's programs may not be found.
+	const line = [
+		"env",
+		`PATH=${process.env.PATH}`,
+		process.execPath,
+		...process.execArgv,
+		join(SKILL, "tools/nci.mjs"),
+		...again,
+	];
+	const { ok, out, err } = command("pij", [
+		...["bg", "create", "--title", options.what, "--timeout", WAKE_LIMIT],
+		...["--cwd", process.cwd(), "--command", line.map(quoted).join(" ")],
+	]);
+	if (!ok) refuse(`pij could not run it, so run it without --wake: ${err || out}`);
+	return `running: ${options.what}\nNow end your turn, or do other work. Don't check on it: a message with the result wakes you.`;
 }
 
 /** Time nobody recorded, if it is too much to let go. */
@@ -1061,6 +1090,7 @@ try {
 			why: { type: "string" },
 			look: { type: "string" },
 			judge: { type: "string" },
+			wake: { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 		},
 	});

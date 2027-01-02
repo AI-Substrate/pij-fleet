@@ -18,7 +18,8 @@ ask seat 0 for one when your context passes 250k.
 5. **Carry it out.** Pass its list to the maker word for word, or do the paperwork of [`close`](close.md): times, `nci close`, the commit, closing the seat it names. Start the
    next one without waiting. Is it a tool generation? You start that seat too, and report the number before and after.
 
-Films, sheets and timings are yours to run. Make sheets small with `tools/small`. Tools aren't yours to build or mend: a generation does that.
+Films, sheets and timings are yours to run: the slow ones with `nci time --wake`, then end your turn.
+A maker that ended its turn may be waiting for such a command. Make sheets small with `tools/small`. Tools aren't yours to build or mend: a generation does that.
 
 If a seat dies or sticks, start another and set the generation's `meta/seat` to it. If a reviewer is gone, record that with verdict `gone`; don't bring it back.
 
