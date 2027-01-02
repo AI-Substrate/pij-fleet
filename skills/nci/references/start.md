@@ -25,7 +25,8 @@ You are seat 0, and you live for the whole run. Set up just enough; generations 
 5. **Check the target can be reached.** Put it beside the starting point. If they differ in something no small change can fix
    (a smiling picture against a face at rest), sort that out first.
 6. Make sure a generation can **see its result where it will finally be used**, with the same views each time, and save those views
-   now, before any change. Every before/now picture uses these, never the round before. A rough command is enough.
+   now, before any change. Every before/now picture uses these, never the round before. Make that **one command** early: it makes every
+   view, in the background, and reports once; short and rough while trying ideas, full quality for the last look. You or g001 writes it.
 7. Write `instructions.md`: one page for someone who knows nothing about the task. It has two parts:
    - `Right now`, the handover, replaced whole for every generation.
    - `Always`, what any generation needs. It changes only when a lesson will still be true ten generations from now.
@@ -36,4 +37,10 @@ nothing until you run `nci update <run>`, between generations.
 To change what a generation must fill in, edit `.dd/schemas/nci-<run name>/generation/`: `template.json` is the
 starting form with its checks, `schema.json` says what is required. `nci close` follows both.
 
-Then open g001: [`run`](run.md).
+## Get a PA
+
+For about five generations or more, start a seat to run the chain, always with `--role worker`; a cheaper model may do. Make it a
+Claude Code or Codex seat: nci can measure only those. Put its id in `meta/pa` and send it the run folder and
+[`pa`](pa.md). You keep the goal, it does the rest. Write what matters into the run folder, not only into messages: a fresh PA must be able to take over.
+
+Then the first focus: [`run`](run.md).

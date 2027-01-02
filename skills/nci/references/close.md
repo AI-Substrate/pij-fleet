@@ -1,6 +1,6 @@
 # Close out: a pass, a generation, a run
 
-You are seat 0. Every close-out begins with **is it done?** and ends with what comes next. `nci` lists what is missing and never judges the work: people who looked at it do.
+Every close-out begins with **is it done?** and ends with what comes next. Seat 0 decides that; the PA, if there is one, does the rest. `nci` lists what is missing and never judges the work: people who looked at it do.
 
 ## Is it done?
 
@@ -22,17 +22,16 @@ It ends when every reviewer has answered.
 
 ## A generation
 
-1. **The gift works:** run the tool yourself, or read the line as someone new. If two generations were slowed by the same thing, nobody fixed it: make
-   that the next one's first job, in a tool if a tool can prevent it.
+1. **The gift works:** run the tool yourself, or read the line as someone new.
 2. **The page:** settle every instruction change. Put it into `Always` or decline it, then mark the row. New lines push out old ones.
 3. **The lists:** if this is the best so far, update `best` in `run.dd.json` (work in parts: keep a best for each part). Add what failed to `tried`,
    with a picture and the reason.
-4. Record the time (`nci lap <run> --kind review --what "..."`), add your own review row (`as: seat-0`), then `nci close <run>`.
+4. Record the time (`nci lap <run> --kind review --what "..."`), add seat 0's review row (`as: seat-0`) in its own words, then `nci close <run>`.
    **It refuses until everything is there, and lists what isn't. Don't work around it.** Send the list to whoever owes it.
 5. Only once it has said yes: commit the run folder. Then tell the human, with the new pictures, what is still wrong and no question.
 6. Close the seat it names with `pij close <seat> --stop`, and any special seat that lives for one generation.
 
-**Next:** this part is done, or still weak. In a run with parts a weak part gets another generation, now or later; no part has a set number. When none is weak,
+**Next:** name the number one slowdown: [`slowest`](slowest.md). Then: this part is done, or still weak. In a run with parts a weak part gets another generation, now or later; no part has a set number. When none is weak,
 look at the whole once more.
 
 ## A run

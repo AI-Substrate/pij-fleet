@@ -60,6 +60,9 @@
 					"seat_0": {
 						"type": "string"
 					},
+					"pa": {
+						"type": "string"
+					},
 					"prime": {
 						"type": "string"
 					},

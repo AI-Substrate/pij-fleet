@@ -44,6 +44,15 @@
 					"session": {
 						"type": "string"
 					},
+					"seat_0": {
+						"type": "string"
+					},
+					"pa": {
+						"type": "string"
+					},
+					"on_track": {
+						"type": "text"
+					},
 					"run": {
 						"type": "string"
 					},
@@ -148,6 +157,50 @@
 						"enum": "focus_from"
 					},
 					"done": {
+						"type": "enum",
+						"enum": "done"
+					}
+				}
+			}
+		},
+		"slowest": {
+			"shape": {
+				"type": "object",
+				"required": ["what", "costs", "answer"],
+				"fields": {
+					"what": {
+						"type": "string"
+					},
+					"costs": {
+						"type": "text"
+					},
+					"answer": {
+						"type": "text"
+					},
+					"said": {
+						"type": "text"
+					}
+				}
+			}
+		},
+		"tool": {
+			"shape": {
+				"type": "object",
+				"required": ["must", "now", "beat", "after", "met"],
+				"fields": {
+					"must": {
+						"type": "text"
+					},
+					"now": {
+						"type": "text"
+					},
+					"beat": {
+						"type": "text"
+					},
+					"after": {
+						"type": "text"
+					},
+					"met": {
 						"type": "enum",
 						"enum": "done"
 					}
