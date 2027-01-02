@@ -1,12 +1,14 @@
 import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +34,9 @@ beforeEach(() => {
 	mkdirSync(bin);
 	writeFileSync(join(bin, "ddocs"), "#!/bin/sh\nexit 0\n");
 	chmodSync(join(bin, "ddocs"), 0o755);
+	// The nci this machine has installed, as a run's own copy looks for it.
+	mkdirSync(join(repo, ".agents/skills"), { recursive: true });
+	symlinkSync(resolve(import.meta.dirname, ".."), join(repo, ".agents/skills/nci"));
 	path = [bin, process.env.PATH ?? ""].join(delimiter);
 	git("init", "-q");
 	git(
@@ -57,7 +62,7 @@ function nci(...args: string[]): { code: number | null; text: string } {
 	const result = spawnSync(process.execPath, [NCI, ...args], {
 		cwd: repo,
 		encoding: "utf8",
-		env: { ...process.env, PATH: path },
+		env: { ...process.env, PATH: path, HOME: repo },
 	});
 	return { code: result.status, text: result.stdout + result.stderr };
 }
@@ -85,6 +90,14 @@ function review(generation: string, as: string, pass = 1, verdict = "accept"): v
 
 function fill(generation: string, reviewers: string[]): void {
 	writeFileSync(join(run, "generations", generation, "front.png"), "");
+	const report = join(run, "report.md");
+	writeFileSync(
+		report,
+		readFileSync(report, "utf8").replace(
+			"## Good ideas",
+			`### A flat cheek (${generation}, pass 1; guess)\n- **Why:** no bone\n\n## Good ideas`,
+		),
+	);
 	edit(generation, (section) => {
 		Object.assign(section("start_from") as Row, { kind: "git", ref: "HEAD", why: "best" });
 		Object.assign(section("work") as Row, {
@@ -250,13 +263,192 @@ describe("nci", () => {
 			"inherited: 1 helped, 0 unused, 0 hurt; gift: a faster preview",
 		);
 		expect(nci("status", run).text).toContain("WARNING: 0.1m hands-on against 20m");
-		expect(nci("pass", run).text).toContain("nobody has reviewed pass 1 of g001");
+		const pass = () => nci("pass", run, "--todo", "the ears");
+		expect(pass().text).toContain("nobody has reviewed pass 1 of g001");
 		review("g001", "seat-0");
-		expect(nci("pass", run).code).toBe(0);
+		expect(nci("pass", run).text).toContain("nothing to name means it is done");
+		expect(pass().code).toBe(0);
 		expect(nci("close", run).text).toContain("no review of pass 2 from seat-0");
-		expect(nci("pass", run).text).toContain("has used its 2 passes");
+		expect(pass().text).toContain("has used its 2 passes");
 		review("g001", "seat-0", 2);
 		expect(nci("close", run).text).toContain("g001 closed");
+		edit("g001", (section) => {
+			expect(section("passes")).toMatchObject([
+				{ n: 1, reviewed: expect.any(String) },
+				{ n: 2, todo: "the ears", reviewed: expect.any(String) },
+			]);
+		});
+	});
+
+	it("checks what a form says against the files, the page and the report", () => {
+		nci("init", run, "--goal", "x");
+		nci("open", run, "--seat", "a");
+		fill("g001", ["seat-0"]);
+		const report = join(run, "report.md");
+		const good = readFileSync(report, "utf8");
+		writeFileSync(
+			report,
+			good.replace("### A flat cheek (g001", "![x](gone.jpg)\n### A flat cheek (g0011"),
+		);
+		edit("g001", (section) => {
+			(section("tools_made") as Row[]).push({
+				id: "tm-1",
+				path: "tools/no.py",
+				what: "x",
+				run: "x",
+			});
+			Object.assign((section("instruction_changes") as Row[])[0] ?? {}, { action: "add" });
+		});
+		const refused = nci("close", run).text;
+		expect(refused).toContain("tool tm-1 is missing: tools/no.py");
+		expect(refused).toContain("picture that is missing: gone.jpg");
+		expect(refused).toContain("report.md has no entry from g001");
+		expect(refused).toContain("instructions.md hasn't changed");
+
+		writeFileSync(report, good);
+		writeFileSync(join(run, "tools/no.py"), "");
+		writeFileSync(join(run, "instructions.md"), "sink the foot");
+		expect(nci("close", run).text).toContain("g001 closed");
+	});
+
+	it("finishes a run only when it is closed, committed and written up, and can go on afterwards", () => {
+		nci("init", run, "--goal", "x");
+		nci("open", run, "--seat", "maker-g001");
+		const early = nci("finish", run, "--why", "budget").text;
+		expect(early).toContain("the budget isn't used up");
+		expect(early).toContain("g001 is still open");
+		expect(early).toContain('report.md says nothing under "The short version"');
+		expect(early).toContain("give --look");
+		expect(early).toContain("not committed yet");
+
+		fill("g001", ["seat-0"]);
+		expect(nci("close", run).text).toContain("g001 closed");
+		const report = join(run, "report.md");
+		writeFileSync(report, readFileSync(report, "utf8").replace(/^## .*$/gm, "$&\nNone."));
+		const finish = () =>
+			nci("finish", run, "--why", "done", "--look", "holds", "--judge", "the jaw");
+		expect(finish().text).toContain("not committed yet");
+		git("add", "face");
+		git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "run");
+		const done = finish();
+		expect(done.code).toBe(0);
+		expect(done.text).toContain("close these seats: maker-g001");
+		expect(nci("status", run).text).toContain("finished (done); still to judge: the jaw");
+		nci("open", run, "--seat", "b");
+		expect(nci("status", run).text).not.toContain("finished (done)");
+	});
+
+	it("makes a page from the forms and telemetry.json, and never shows a missing number as zero", () => {
+		nci("init", run, "--goal", "a <b>jaw</b>");
+		nci("open", run, "--seat", "maker-g001");
+		fill("g001", []);
+		edit("g001", (section) => {
+			(section("tools_made") as Row[]).push({
+				id: "tm-1",
+				path: "tools/look.py",
+				what: "x",
+				run: "x",
+			});
+		});
+		writeFileSync(join(run, "tools/look.py"), "");
+		expect(nci("ready", run).code).toBe(0);
+		review("g001", "seat-0");
+		expect(nci("close", run).text).toContain("g001 closed");
+		const page = () => readFileSync(join(run, "index.html"), "utf8");
+		expect(page()).toContain("a &lt;b&gt;jaw&lt;/b&gt;");
+		expect(page()).toContain("generations/g001/front.png");
+		expect(page()).toContain("No tool runs have been measured yet");
+		expect(page()).toContain("unknown");
+
+		nci("open", run, "--seat", "maker-g002");
+		edit("g002", (section) => {
+			(section("inherited") as Row[]).push({
+				id: "in-9",
+				from: "g001",
+				what: "tools/look.py",
+				result: "unused",
+				note: "",
+			});
+		});
+		const window = {
+			tool_calls: 1234,
+			by_kind: { shell: 1200, picture: 34 },
+			failed: 0,
+			context_at_end: 245739,
+			tokens: { uncached_input: 9000, cache_write: 216611, cache_read: 5920000, output: 37000 },
+			run_tools: { look: 3 },
+		};
+		const measured = {
+			g001: { own: window, passes: [{ form_pass: 1, ...window }] },
+			g002: { own: { ...window, failed: null } },
+		};
+		writeFileSync(join(run, "telemetry.json"), JSON.stringify({ generations: measured }));
+		expect(nci("page", run).text).toContain("index.html");
+		for (const shown of ["1,234", "246k", "226k", "5.9M", "37k", "shell&nbsp;1,200", "1 of 1"])
+			expect(page()).toContain(shown);
+		expect(page()).toContain("g002 says look.py went unused, but the log shows it ran (3).");
+		const row =
+			page()
+				.split("\n")
+				.find((line) => line.includes('href="#g002"')) ?? "";
+		expect(row).toContain('<td>1,234</td><td><span class="unknown">unknown</span></td>');
+
+		writeFileSync(join(run, "telemetry.json"), "{");
+		review("g002", "seat-0");
+		const passed = nci("pass", run, "--todo", "the ears");
+		expect(passed.code).toBe(0);
+		expect(passed.text).toContain("index.html was not made");
+	});
+
+	it("keeps the nci a run started with until it is moved, between generations", () => {
+		nci("init", run, "--goal", "x");
+		const own = join(run, "skill/references/make.md");
+		const opened = nci("open", run, "--seat", "maker-g001");
+		expect(opened.text).toContain("/face/skill/references/make.md");
+		expect(nci("status", run).text).not.toContain("different version");
+
+		writeFileSync(own, "an older page");
+		expect(nci("status", run).text).toContain("different version");
+		expect(nci("update", run).text).toContain("g001 is open");
+		fill("g001", ["seat-0"]);
+		expect(nci("close", run).text).toContain("g001 closed");
+		expect(readFileSync(own, "utf8")).toBe("an older page");
+
+		const form = join(repo, ".dd/schemas/nci-face/generation/template.json");
+		const original = readFileSync(form, "utf8");
+		writeFileSync(
+			form,
+			original.replace("Nothing in locked changed", "Nothing locked was touched"),
+		);
+		expect(nci("update", run).text).toContain("this run's form was changed");
+		writeFileSync(form, original);
+		expect(nci("update", run).text).toContain("now has the installed nci");
+		expect(readFileSync(own, "utf8")).toContain("# Make");
+		expect(nci("update", run).text).toContain("already has the installed nci");
+	});
+
+	it("gives each run its own form, and moves a run from before that", () => {
+		nci("init", run, "--goal", "x");
+		nci("init", "walk", "--goal", "x");
+		const form = (name: string) => join(repo, `.dd/schemas/nci-${name}/generation/template.json`);
+		writeFileSync(
+			form("walk"),
+			readFileSync(form("walk"), "utf8").replace("Nothing in locked", "No"),
+		);
+		expect(readFileSync(form("face"), "utf8")).toContain("Nothing in locked");
+
+		const file = join(run, "run.dd.json");
+		writeFileSync(file, readFileSync(file, "utf8").replace("nci-face/run", "nci/run"));
+		cpSync(join(repo, ".dd/schemas/nci-face"), join(repo, ".dd/schemas/nci"), { recursive: true });
+		rmSync(join(repo, ".dd/schemas/nci-face"), { recursive: true });
+		rmSync(join(run, "skill"), { recursive: true });
+		rmSync(join(run, "report.md"));
+		expect(nci("status", run).text).toContain("face: 0 of 10");
+		expect(nci("update", run).text).toContain("now has the installed nci");
+		runGeneration("g001", ["seat-0"]);
+		expect(readFileSync(join(run, "generations/g001/generation.dd.json"), "utf8")).toContain(
+			"nci-face/generation",
+		);
 	});
 
 	it("times a command, keeps its exit code and records the failure", () => {
@@ -323,7 +515,7 @@ describe("nci", () => {
 describe("the skill's pages", () => {
 	// Words, not lines: very long lines get past a line count. Every job loads the front page.
 	const SKILL = resolve(import.meta.dirname, "..");
-	const LIMITS: Record<string, number> = { "SKILL.md": 500, "references/run.md": 1000 };
+	const LIMITS: Record<string, number> = { "SKILL.md": 500 };
 	const pages = [
 		"SKILL.md",
 		...readdirSync(join(SKILL, "references")).map((name) => `references/${name}`),

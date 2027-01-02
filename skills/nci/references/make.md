@@ -1,43 +1,46 @@
 # Make: do one generation
 
-`nci` below means `node <this skill's folder>/tools/nci.mjs`. Keep what you read small.
+`nci` below means `node <this skill's folder>/tools/nci.mjs`.
+
+**Start small:** aim to begin the work under 80k of context. Read this page, the two in step 1 and your own part of any plan.
+From an earlier form or script take only the lines you need; of a tool read the help, not the source. Shrink pictures to
+about 1,000 pixels before you look.
 
 1. Read `<run>/run.dd.md` (the goal, **everything in human_said**, locked, tried, best) and `<run>/instructions.md`.
-   Stuck or unsure? Ask seat 0 or an earlier seat with `pij send`.
+   Unsure? Ask seat 0 or an earlier seat with `pij send`.
 2. Choose where to start: the previous generation, an earlier one, an old commit or from nothing. Look at `best` first;
-   the latest isn't always the best. Record the exact file or commit and why in `start_from`. Each closed generation is
-   tagged `nci/<run>/g00N` in git. If the file you were told to use is missing, stop and ask; don't use another.
+   the latest isn't always the best. Record the exact file or commit and why in `start_from`. Git has each closed generation
+   as `nci/<run>/g00N`. If the file you were told to use is missing, stop and ask.
 3. Do **one** thing, short and sharp. Look at every standard view: fixing one thing often breaks the next.
-   **Already good? Say so, show it, change nothing.** That is a full result. Don't go on for the sake of it.
+   **Already good? Say so, show it, change nothing.** That is a full result.
+   **Show the idea before you finish it:** send seat 0 quick pictures first. The slow part (save, build, film) waits until the idea holds.
 4. Time it as you go, and never guess afterwards:
    - `nci lap <run> --kind make --what "<text>"` records the time since the last mark. Do it at each change of activity.
    - `nci time <run> --kind build --what "<text>" -- <command>` records a command. Lap first, so your own work isn't lost.
-   - A **pass** ends when reviewers have looked at it. Your own rounds of looking and fixing are steps, not passes. Seat 0
-     starts the next pass; `nci` keeps everything in `meta`, so never set it yourself.
-5. **Leave a gift.** The next seat starts knowing nothing you learned. When something slows you down, don't just work
-   round it: fix it for everyone after you. Best is something that does the work (a command, a faster preview, a check, a
-   clearer error); next best is one line in the instructions. List tools in `tools_made` with the command to run them.
-   If an inherited tool or line is wrong, fix it where it lives, don't route around it.
+     Let a long command finish: each time you ask how it's going, your whole context is read again.
+   - A **pass** ends when reviewers have looked at it. Your own rounds of looking and fixing are steps. Never set anything
+     in `meta`: `nci` keeps it, and seat 0 starts the next pass.
+5. **Leave a gift.** The next seat knows nothing you learned. When something slows you down, fix it for everyone after you. Best is something that does the work (a command, a faster preview, a check, a
+   clearer error). If a tool could prevent the mistake, change the tool: a line in the instructions gets missed. List tools in `tools_made` with the command to run them.
+   If an inherited tool or line is wrong, fix it where it lives.
 6. Fill in `generations/<you>/generation.dd.json` with `ddocs`, from the repository's top folder:
    `ddocs set "<file>#work/did" "<text>"`, `ddocs add "<file>#artefacts" '{"path":"front.png","what":"front view"}' --mint lg`
-   (`lg` works for a new row in any list here; ddocs only accepts its own prefixes, and names any field you left out)
-   - `work`: what you did (seat 0 fills in `focus_from`); `against_best` (`better`, `same`, `worse`, `first`, or `unchanged` if
-     you left it as it was) and where you see it; `commit` (the last one, if there are several), or `none: <why>` if git can't hold it or nothing changed. Being
-     worse is fine; hiding it isn't. `done`: `yes` if, looking at the result, nothing more is worth doing here; otherwise
-     `no`. Tired or stuck isn't done.
-   - `artefacts`: every picture, video and file, saved in your generation's folder, also when you changed nothing. Delete nothing.
-     For before and now, before is how it was when you started, never your own first pass. After a later pass, make every
-     standard view again, so reviewers judge what is there.
-   - `inherited`: the tools and instructions you were handed, from whom, and whether each `helped`, went `unused` or
-     `hurt`, and how. Be honest: it tells the seats after you what to keep.
-   - `experience`: what helped, what slowed you, the one thing you `wished` you'd had, and the `gift` you left. If you can
-     build what you wished for in a few minutes, build it now: that is the gift. "None: <why>" is a fair answer.
-     `handover`: what the next seat must know about **right now**: what you just changed, what is half done or fragile.
-     Lessons that stay true go in `instruction_changes` instead. `next`: the one thing you'd look at next, and why, or
-     "None: <why>" if it's done. It stays in the form; seat 0 reads it there.
-   - `instruction_changes`: add, change or **retire** a line, and why, or one `none` row saying why none. Ask what would
-     have made your start easier.
+   (`lg` works for a new row in any list here; ddocs names any field you left out)
+   - `work`: what you did (seat 0 fills in `focus_from`); `against_best` (`better`, `same`, `worse`, `first`, or `unchanged`) and
+     where you see it; `commit`, the last one, or `none: <why>`. Being worse is fine; hiding it isn't. `done`: `yes` only if, looking at
+     the result, nothing more is worth doing here. Tired or stuck isn't done, and most makers say `yes` too early.
+   - `artefacts`: every picture, video and file, saved in your generation's folder. Delete nothing. Before is how it was when you
+     started, never your own first pass. After a later pass, make every standard view again.
+   - `inherited`: each tool and instruction you were handed, from whom, and whether it `helped`, went `unused` or `hurt`, and how.
+   - `experience`: what helped, what slowed you, what you `wished` you'd had, and the `gift` you left. If you can build what
+     you wished for in a few minutes, do: that is the gift. "None: <why>" is a fair answer.
+     `handover`: what the next seat must know **right now**: what you just changed, what is half done or fragile.
+     `next`: the one thing you'd look at next, why, and whether you checked it or are guessing.
+   - `instruction_changes`: lessons that stay true: add, change or **retire** a line, and why, or one `none` row saying why none.
    - `checks`: settle each one.
-7. Commit your work, tell seat 0, and stay open. Fix what reviewers find with seat 0. You will review the next ones; seat 0 asks you when it is time.
+7. **Write down what you learned** in `<run>/report.md`, for a different place or face: one entry for each real fix, in the form it shows.
+   Name the type, not the thing; it's a guess until a reviewer saw it work. Correct your own entry if it proves wrong; beside somebody
+   else's, say what you found. No fix, no entry.
+8. Commit your work, run `nci ready <run>`, tell seat 0, and stay open: you fix what reviewers find, then review the next ones.
 
 Never spend money, use outside services or touch other people's files unless the instructions say you may.

@@ -41,6 +41,9 @@
 				"type": "object",
 				"required": ["run", "generation", "seat", "harness", "started", "passes"],
 				"fields": {
+					"session": {
+						"type": "string"
+					},
 					"run": {
 						"type": "string"
 					},
@@ -147,6 +150,35 @@
 					"done": {
 						"type": "enum",
 						"enum": "done"
+					}
+				}
+			}
+		},
+		"passes": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "n", "started"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"n": {
+							"type": "number"
+						},
+						"started": {
+							"type": "string"
+						},
+						"made": {
+							"type": "string"
+						},
+						"reviewed": {
+							"type": "string"
+						},
+						"todo": {
+							"type": "text"
+						}
 					}
 				}
 			}
@@ -336,6 +368,9 @@
 							"type": "text"
 						},
 						"instructions": {
+							"type": "text"
+						},
+						"gift": {
 							"type": "text"
 						},
 						"fixed": {

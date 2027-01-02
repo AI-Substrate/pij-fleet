@@ -8,6 +8,9 @@
 		"lives": {
 			"values": ["run", "generation"]
 		},
+		"finish": {
+			"values": ["done", "budget", "stopped"]
+		},
 		"yes_no": {
 			"values": ["yes", "no"]
 		}
@@ -261,6 +264,27 @@
 					},
 					"why": {
 						"type": "text"
+					}
+				}
+			}
+		},
+		"finish": {
+			"shape": {
+				"type": "object",
+				"required": ["why", "look", "judge", "at"],
+				"fields": {
+					"why": {
+						"type": "enum",
+						"enum": "finish"
+					},
+					"look": {
+						"type": "text"
+					},
+					"judge": {
+						"type": "text"
+					},
+					"at": {
+						"type": "string"
 					}
 				}
 			}

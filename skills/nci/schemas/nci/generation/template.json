@@ -9,6 +9,7 @@
 				"run": "",
 				"generation": "",
 				"seat": "",
+				"session": "",
 				"harness": "",
 				"model": "",
 				"started": "",
@@ -38,6 +39,10 @@
 				"focus_from": "pending",
 				"done": "pending"
 			}
+		},
+		{
+			"name": "passes",
+			"value": []
 		},
 		{
 			"name": "steps",
