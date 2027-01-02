@@ -7,13 +7,12 @@ description: Run a creative or fuzzy task as a chain of short generations, each 
 
 One agent grinding at a creative task fills its context and loses the plot. Here each **generation** is a fresh seat
 that reads one page, does one short piece of work and hands on. A run makes two things: the work, and instructions and
-tools that get better each time. Agents don't do the second
-unprompted, so **every generation leaves a gift for the next one**, and says whether what it was handed helped.
+tools that get better each time. Agents don't do the second unprompted, so **every generation leaves a gift for the next one**, and says whether what it was handed helped.
 
 ## Who does what
 
-- **Seat 0** is the PM for the whole run. It talks to the human and the prime, chooses each focus, and judges. It doesn't do the work.
-- **A PA** runs the chain for it: starts seats, collects reviews, closes generations. It decides nothing about the work.
+- **Seat 0** is the PM for the whole run. It talks to the human and the prime, chooses each focus and judges.
+- **A PA** runs the chain for it: starts seats, collects reviews, closes generations.
 - **A generation's seat** does the work, in one or more reviewed **passes**, and fixes what its reviewers find.
 - **Previous seats** stay open to review the next ones, two by default.
 - **Special seats** are optional, with one job each, such as an outside eye that sees every generation.
