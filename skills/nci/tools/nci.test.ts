@@ -180,6 +180,15 @@ describe("nci", () => {
 		expect(seen).not.toContain("ride.mp4");
 	});
 
+	it("warns at the start about makers it can't measure, and only about those", () => {
+		const makers = ["--maker", "claude:opus", "--maker", "copilot:x"];
+		expect(nci("init", "walk", "--goal", "x", ...makers).text).toContain(
+			"can't measure seats on copilot;",
+		);
+		const measured = nci("init", "jaw", "--goal", "x", "--maker", "claude", "--maker", "codex");
+		expect(measured.text).not.toContain("WARNING");
+	});
+
 	it("never takes an ordinary folder of the same name for the run", () => {
 		mkdirSync(join(repo, "walk"));
 		nci("init", "walk", "--goal", "x");
@@ -661,6 +670,8 @@ describe("nci", () => {
 		expect(numbers.seat_0.g001).toMatchObject({ seat: "pm", tool_calls: 3 });
 		expect(own.commands).toMatchObject({ "look.py": { calls: 1 }, "git commit": { calls: 1 } });
 
+		// The command that chains look.py twice is one command, and its time is not split.
+		expect(nci("show", run).text).toMatch(/these overlap\): .*1 with look\.py 2m/);
 		const kept = ["telemetry.json", "index.html"].map((file) =>
 			readFileSync(join(run, file), "utf8"),
 		);

@@ -39,7 +39,8 @@ starting form with its checks, `schema.json` says what is required. `nci close` 
 
 ## Get a PA
 
-For about five generations or more, start a seat to run the chain, always with `--role worker`; a cheaper model may do. Put its id in `meta/pa` and send it the run folder and
+For about five generations or more, start a seat to run the chain, always with `--role worker`; a cheaper model may do. Make it a
+Claude Code or Codex seat: nci can measure only those. Put its id in `meta/pa` and send it the run folder and
 [`pa`](pa.md). You keep the goal, it does the rest. Write what matters into the run folder, not only into messages: a fresh PA must be able to take over.
 
 Then the first focus: [`run`](run.md).

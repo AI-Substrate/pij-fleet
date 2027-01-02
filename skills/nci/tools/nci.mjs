@@ -15,7 +15,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { measure } from "./measure.mjs";
+import { canMeasure, measure } from "./measure.mjs";
 import { writePage } from "./telemetry.mjs";
 
 const SKILL = resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..");
@@ -534,7 +534,14 @@ function init(dir, options) {
 	cpSync(join(SKILL, "templates/instructions.md"), join(dir, "instructions.md"));
 	cpSync(join(SKILL, "templates/report.md"), join(dir, "report.md"));
 	writeDoc(join(dir, "run.dd.json"), doc);
-	return `run ready: ${dir}\nits form: ${schemas}\nits own nci: ${ownSkill(dir)}\nnext: fill run.dd.json and write instructions.md (${page("start")}), then open g001 (${page("run")})`;
+	const unmeasured = section(doc, "makers")
+		.map(({ harness }) => harness)
+		.filter((harness) => !canMeasure(harness));
+	const warning =
+		unmeasured.length > 0
+			? `\nWARNING: nci can't measure seats on ${[...new Set(unmeasured)].join(", ")}; their calls, context and tokens will be unknown`
+			: "";
+	return `run ready: ${dir}\nits form: ${schemas}\nits own nci: ${ownSkill(dir)}\nnext: fill run.dd.json and write instructions.md (${page("start")}), then open g001 (${page("run")})${warning}`;
 }
 
 function open(dir, options) {
@@ -757,11 +764,15 @@ function costs(dir, generation) {
 	const commands = Object.entries(numbers?.commands ?? {})
 		.sort(([, a], [, b]) => b.busy_s - a.busy_s)
 		.slice(0, 5)
-		.map(([name, { calls, busy_s }]) => `${name} ${round(busy_s / 60)}m in ${calls}`);
+		.map(([name, { calls, busy_s }]) => `${calls} with ${name} ${round(busy_s / 60)}m`);
 	return [
 		`cost most, by kind: ${list([...byKind])}`,
 		`longest steps: ${list(steps.map((step) => [step.what.slice(0, 80), step.minutes]))}`,
-		...(commands.length > 0 ? [`commands that ran longest: ${commands.join(", ")}`] : []),
+		...(commands.length > 0
+			? [
+					`minutes in commands with each program (one command can hold several, so these overlap): ${commands.join(", ")}`,
+				]
+			: []),
 	];
 }
 

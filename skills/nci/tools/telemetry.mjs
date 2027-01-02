@@ -264,11 +264,14 @@ ${slowest ? `<p><b>Number one slowdown before it:</b> ${html(slowest.what)}, ${h
 ${tool ? `<p><b>The tool:</b> ${html(tool.now)} before, ${html(tool.beat)} wanted, ${show(tool.after)} after.</p>` : ""}
 ${
 	numbers?.own?.commands
-		? `<p><b>Commands that ran longest:</b> ${Object.entries(numbers.own.commands)
+		? `<p><b>Minutes in commands with each program</b> (one command can hold several, so these overlap): ${Object.entries(
+				numbers.own.commands,
+			)
 				.sort(([, a], [, b]) => b.busy_s - a.busy_s)
 				.slice(0, 6)
 				.map(
-					([command, { calls, busy_s }]) => `${html(command)}&nbsp;${minutes(busy_s)} in ${calls}`,
+					([command, { calls, busy_s }]) =>
+						`${calls} with ${html(command)}&nbsp;${minutes(busy_s)}`,
 				)
 				.join(", ")}</p>`
 		: ""

@@ -1,6 +1,7 @@
 # The number one slowdown: name it, then have it fixed
 
-You are seat 0. After every close, before opening the next generation, look at what the last one cost. `nci close` and `nci show <run>` list it; `index.html` has more.
+You are seat 0. After every close, before opening the next generation, look at what the last one cost. `nci close` and `nci show <run>` list it; `index.html` has more. Minutes per program overlap: a command that films
+and saves counts for both.
 
 **Name one slowdown, not a list,** with its cost in minutes and repeated commands: "filming: 4 minutes and 6 commands a round". Look for:
 

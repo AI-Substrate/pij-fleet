@@ -34,6 +34,9 @@ const section = (doc, name) => doc.sections.find((entry) => entry.name === name)
 const sum = (rows, key) => rows.reduce((total, row) => total + (row[key] ?? 0), 0);
 const iso = (at) => new Date(at).toISOString();
 
+/** Whether Unisphere can tell nci what a seat on this harness did. */
+export const canMeasure = (harness) => harness in ADAPTERS;
+
 class Unmeasured extends Error {}
 
 function run(bin, args, cwd) {
