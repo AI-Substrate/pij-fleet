@@ -587,7 +587,9 @@ ambiguous. Wait for the recorded thread before issuing seat commands.
 **How a Codex seat knows who it is.** A caller that sends `CODEX_THREAD_ID`
 (`pij` verbs routed through the shim, `whoami`, `adopt --harness codex`) must be
 the seat it resolves to: the thread the seat records, or, while it records none,
-the thread the Codex process in its pane holds. Otherwise the request is refused
+the thread the Codex process in its pane holds. A subagent Codex started keeps
+its own lock in that process, finished or not; it is not counted when its session
+file names a parent the process also holds. Otherwise the request is refused
 with `E-RS-CODEX-IDENTITY`, naming the thread, the seat or pane it claimed and
 what the daemon observed instead, and nothing is written. The refusal
 never advises `pij adopt`: adopting the inherited pane is how a Codex seat was

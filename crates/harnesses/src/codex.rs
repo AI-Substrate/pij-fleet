@@ -9,7 +9,9 @@
 //! thread starts, before the first turn writes a rollout. A daemon-hosted TUI
 //! holds no lock, and then the pane's thread cannot be derived.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,12 +25,71 @@ const THREAD_LOCK_DIR: &str = "thread-writer-locks";
 ///
 /// `open` is the list of paths one process holds open. Two different threads
 /// answer `None`: the pane's thread is then ambiguous, and a guess could bind
-/// another seat's conversation.
+/// another seat's conversation. A subagent is not a second conversation: Codex
+/// keeps its lock open in the parent's process after it finishes, so a held
+/// thread whose own rollout names another held thread as its parent is not
+/// counted. With several held, the answer must be a thread whose rollout was
+/// read and names no parent; an unreadable rollout answers `None`.
 #[must_use]
 pub fn held_thread(open: &[PathBuf]) -> Option<String> {
-    let mut threads = open.iter().filter_map(|path| thread_of_lock(path));
-    let first = threads.next()?;
-    threads.all(|other| other == first).then_some(first)
+    let held: BTreeMap<String, &Path> = open
+        .iter()
+        .filter_map(|path| Some((thread_of_lock(path)?, path.parent()?.parent()?)))
+        .collect();
+    if held.len() < 2 {
+        return held.into_keys().next();
+    }
+    let mut roots = Vec::new();
+    for (thread, home) in &held {
+        match parent_thread(home, thread)? {
+            Some(parent) if held.contains_key(&parent) => {}
+            Some(_) => return None,
+            None => roots.push(thread),
+        }
+    }
+    match roots[..] {
+        [thread] => Some(thread.clone()),
+        _ => None,
+    }
+}
+
+/// The thread that started `thread` as a subagent (`Some(None)`: no thread did),
+/// from the first line of its rollout,
+/// `<codex home>/sessions/<year>/<month>/<day>/rollout-<time>-<thread>.jsonl`.
+/// `None` when that line cannot be read.
+fn parent_thread(codex_home: &Path, thread: &str) -> Option<Option<String>> {
+    let suffix = format!("-{thread}.jsonl");
+    let mut dirs = vec![codex_home.join("sessions")];
+    for _ in 0..3 {
+        dirs = dirs.iter().flat_map(|dir| entries(dir)).collect();
+    }
+    let rollout = dirs.iter().flat_map(|dir| entries(dir)).find(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(&suffix))
+    })?;
+    let mut line = String::new();
+    BufReader::new(File::open(rollout).ok()?)
+        .read_line(&mut line)
+        .ok()?;
+    let meta: serde_json::Value = serde_json::from_str(&line).ok()?;
+    let payload = meta.get("payload")?;
+    if payload.get("id")?.as_str()? != thread {
+        return None;
+    }
+    match payload.get("parent_thread_id") {
+        None | Some(serde_json::Value::Null) => Some(None),
+        Some(parent) => Some(Some(parent.as_str()?.to_string())),
+    }
+}
+
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .collect()
 }
 
 fn thread_of_lock(path: &Path) -> Option<String> {
@@ -199,6 +260,66 @@ mod tests {
             held_thread(&recorded(&["/c/thread-writer-locks/not-a-thread.lock"])),
             None
         );
+    }
+
+    /// Recorded 2027-01-02: a Codex 0.180 TUI held its own thread's lock and that
+    /// of a subagent that had finished the night before.
+    #[test]
+    fn a_subagent_of_the_held_thread_is_not_a_second_conversation() {
+        const MAIN: &str = "01a2b081-cea5-7570-b0c8-7dc1fe5b319b";
+        const CHILD: &str = "01a2d140-f720-7040-8568-65893bee635e";
+        const GRANDCHILD: &str = "01a2d141-0000-7040-8568-65893bee635e";
+        const OTHER: &str = "01a2cb23-93e1-7b00-bd3c-133790792792";
+        let home = pij_testkit::fresh_dir("pij-codex-subagent");
+        let lock = |thread: &str| {
+            home.join("thread-writer-locks")
+                .join(format!("{thread}.lock"))
+        };
+        let rollout = |day: &str, thread: &str, parent: Option<&str>| {
+            let dir = home.join("sessions").join(day);
+            std::fs::create_dir_all(&dir).expect("day dir");
+            let meta = serde_json::json!({
+                "type": "session_meta",
+                "payload": {"id": thread, "parent_thread_id": parent},
+            });
+            std::fs::write(
+                dir.join(format!("rollout-2027-01-01T22-37-05-{thread}.jsonl")),
+                format!("{meta}\n{{}}\n"),
+            )
+            .expect("rollout");
+        };
+        assert_eq!(
+            held_thread(&[lock(MAIN), lock(CHILD)]),
+            None,
+            "no rollout says which is the subagent"
+        );
+        rollout("2026/12/26", MAIN, None);
+        rollout("2027/01/01", CHILD, Some(MAIN));
+        rollout("2027/01/01", GRANDCHILD, Some(CHILD));
+        rollout("2026/12/31", OTHER, None);
+        for open in [
+            vec![lock(MAIN), lock(CHILD)],
+            vec![lock(CHILD), lock(MAIN)],
+            vec![lock(GRANDCHILD), lock(CHILD), lock(MAIN)],
+        ] {
+            assert_eq!(held_thread(&open).as_deref(), Some(MAIN));
+        }
+        assert_eq!(
+            held_thread(&[lock(MAIN), lock(CHILD), lock(OTHER)]),
+            None,
+            "two conversations stay ambiguous"
+        );
+        assert_eq!(
+            held_thread(&[lock(OTHER), lock(CHILD)]),
+            None,
+            "a subagent of a thread this process does not hold is not its own"
+        );
+        assert_eq!(
+            held_thread(&[lock(CHILD), lock(GRANDCHILD)]),
+            None,
+            "the last one left is itself a subagent"
+        );
+        let _ = std::fs::remove_dir_all(home);
     }
 
     /// The real reader sees a file this very process holds open, and its parent.
