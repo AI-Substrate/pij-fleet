@@ -25,7 +25,7 @@ const USAGE = `nci: run a creative task as a chain of small-context generations
 
   nci init <run> --goal "<the human's words>" [--generations N | --minutes N] [--previous N] [--passes N] [--seat <seat 0>]
            [--maker <harness>[:<model>[:<rounds>[:<effort>]]]]...
-  nci open <run> --seat <seat>     start the next generation; from the second on, also:
+  nci open <run> --seat <seat>     start the next generation (--number N, if earlier ones are only in notes); from the second on, also:
            --slowest "<the number one slowdown>" --costs "<minutes and commands>"
            and --leave "<why not fix it now>", or --tool "<what a tool must do>" --beat "<the number to beat>"
            every fifth also: --on-track "<are we still making the right thing?>"
@@ -36,15 +36,20 @@ const USAGE = `nci: run a creative task as a chain of small-context generations
            with --wake pij runs it: end your turn, and a message with the result wakes you
   nci ready <run>                  the maker says this pass is ready to review
   nci pass <run> --todo "<what, by name, is still worth doing>"  another reviewed pass in the same generation
+  nci wait <run> --why "<text>"    it waits for something outside, such as its turn in the game: the next one may open meanwhile
+                                   (--already <minutes>, when it has waited for a while)
+  nci resume <run>                 it goes on; the time it waited is recorded
   nci close <run>                  close it, or list everything still missing
   nci finish <run> --why done|budget|stopped --look "<what the last look at the whole showed>" --judge "<what the human still has to judge>"
                                    end the run, or list everything still missing
   nci pause <run> --why "<text>"   put it on hold between generations; nci open starts it again with --said "<the human's words>"
   nci status <run>                 budget, who is next, timings by generation and model
   nci update <run>                 move the run to the installed nci; until then it keeps the version it started with
+                                   (with a generation open: --why "<what makes it safe now>")
   nci measure <run>                measure every generation again through Unisphere, then make the page
   nci page <run>                   make index.html again: every generation, its numbers, tools, pictures and films
 
+  More than one open? nci takes your own, or the one that isn't waiting; --gen g005 names it.
   <run> is a name, kept in nci/<name>/ at the top of the repository, or a path to a run anywhere else.
   kinds: make look fix (hands-on) | build test tooling review wait other`;
 
@@ -191,9 +196,33 @@ const WAIT_RATIO = 3;
 /** Minutes, and share of the generation, that may go unrecorded at close. */
 const UNRECORDED = { minutes: 2, share: 0.2 };
 
-function openGeneration(run) {
-	const generation = run.generations.at(-1);
-	if (!generation || !isBlank(metaOf(generation).closed)) refuse("no generation is open");
+const isOpen = (generation) => isBlank(metaOf(generation).closed);
+const isWaiting = (generation) => isOpen(generation) && !isBlank(metaOf(generation).waiting);
+
+/** The number the next generation gets. Names can skip, when a run kept some of its generations in notes. */
+const nextNumber = (run) => Number(run.generations.at(-1)?.name.slice(1) ?? 0) + 1;
+
+/** The open generation a command means: the one named, the only one, the caller's own, or the only one at work. */
+function openGeneration(run, { gen } = {}) {
+	const open = run.generations.filter(isOpen);
+	if (gen)
+		return open.find(({ name }) => name === gen) ?? refuse(`${gen} is not an open generation`);
+	if (open.length === 0) refuse("no generation is open");
+	if (open.length === 1) return open[0];
+	const own = open.filter((generation) => metaOf(generation).seat === process.env.PIJ_SESSION_ID);
+	if (own.length === 1) return own[0];
+	const atWork = open.filter((generation) => !isWaiting(generation));
+	if (atWork.length === 1) return atWork[0];
+	return refuse(`${open.map(({ name }) => name).join(", ")} are open; say which with --gen`);
+}
+
+/** The same, for everything that goes on with it. */
+function workingGeneration(run, options) {
+	const generation = openGeneration(run, options);
+	if (isWaiting(generation))
+		refuse(
+			`${generation.name} waits (${metaOf(generation).waiting}); first: nci resume <run> --gen ${generation.name}`,
+		);
 	return generation;
 }
 
@@ -210,7 +239,9 @@ function timing(generation) {
 
 /** The warning seat 0 acts on: too little work for the building and waiting around it. */
 function worthWarning(run, generation) {
-	const { handsOn, waiting } = timing(generation);
+	const { handsOn, waiting: all } = timing(generation);
+	// A slow build is the run's to mend; standing in line for something outside isn't.
+	const waiting = round(all - (metaOf(generation).waited_minutes ?? 0));
 	if (isTool(generation) || waiting < 1 || waiting < handsOn * WAIT_RATIO) return undefined;
 	const { against_best: result, done } = section(generation.doc, "work") ?? {};
 	// Looking and changing nothing is all wait and no work, and that is fine.
@@ -221,7 +252,7 @@ function worthWarning(run, generation) {
 }
 
 function record(dir, options, minutes) {
-	const { doc, file } = openGeneration(loadRun(dir));
+	const { doc, file } = openGeneration(loadRun(dir), options);
 	const steps = section(doc, "steps");
 	steps.push({
 		id: `st-${String(steps.length + 1).padStart(4, "0")}`,
@@ -237,7 +268,7 @@ function record(dir, options, minutes) {
 
 function checkStep(dir, options) {
 	const run = loadRun(dir);
-	const generation = openGeneration(run);
+	const generation = workingGeneration(run, options);
 	const kinds = readJson(join(formFolder(dir, run), "generation/schema.json")).enums.step.values;
 	if (!kinds.includes(options.kind)) refuse(`--kind must be one of: ${kinds.join(", ")}`);
 	if (isBlank(options.what)) refuse('give --what "<what this time went on>"');
@@ -247,20 +278,21 @@ function checkStep(dir, options) {
 function lap(dir, options) {
 	const generation = checkStep(dir, options);
 	const mark = section(generation.doc, "steps").at(-1)?.at ?? metaOf(generation).started;
-	return record(dir, options, minutesSince(mark));
+	return record(dir, { ...options, gen: generation.name }, minutesSince(mark));
 }
 
 function time(dir, options, words) {
 	if (words.length === 0) refuse("give the command after --");
-	checkStep(dir, options);
-	if (options.wake) return handToPij(dir, options, words);
+	// Another one may be open by the time a slow command ends.
+	const gen = checkStep(dir, options).name;
+	if (options.wake) return handToPij(dir, { ...options, gen }, words);
 	const started = new Date().toISOString();
 	const result = spawnSync(words[0], words.slice(1), { stdio: "inherit" });
 	if (result.error) refuse(`${words[0]} could not run: ${result.error.message}`);
 	process.exitCode = result.status ?? 1;
 	const outcome =
 		result.status === 0 ? "" : ` (failed: ${result.signal ?? `exit ${result.status}`})`;
-	return record(dir, { ...options, what: `${options.what}${outcome}` }, minutesSince(started));
+	return record(dir, { ...options, gen, what: `${options.what}${outcome}` }, minutesSince(started));
 }
 
 /** A command that hangs must still wake its seat in the end. */
@@ -272,7 +304,18 @@ const quoted = (word) => `'${word.replaceAll("'", "'\\''")}'`;
  * context is read; one that has ended its turn costs nothing until pij wakes it.
  */
 function handToPij(dir, options, words) {
-	const again = ["time", dir, "--kind", options.kind, "--what", options.what, "--", ...words];
+	const again = [
+		"time",
+		dir,
+		"--kind",
+		options.kind,
+		"--what",
+		options.what,
+		"--gen",
+		options.gen,
+		"--",
+		...words,
+	];
 	// pij runs it with the daemon's surroundings, where the seat's programs may not be found.
 	const line = [
 		"env",
@@ -292,7 +335,8 @@ function handToPij(dir, options, words) {
 
 /** Time nobody recorded, if it is too much to let go. */
 function unrecordedTime(generation) {
-	const total = minutesSince(metaOf(generation).started);
+	const { started, waiting_since: waits } = metaOf(generation);
+	const total = round(minutesSince(started) - (waits ? minutesSince(waits) : 0));
 	const unrecorded = round(total - timing(generation).recorded);
 	return unrecorded > UNRECORDED.minutes && unrecorded > total * UNRECORDED.share
 		? `${unrecorded} of ${total} minutes are not in steps; record them with nci lap`
@@ -384,8 +428,8 @@ function refreshPage(dir, recent) {
 	}
 }
 
-function ready(dir) {
-	const { doc, file, name } = openGeneration(loadRun(dir));
+function ready(dir, options) {
+	const { doc, file, name } = workingGeneration(loadRun(dir), options);
 	const late = unrecordedTime({ doc });
 	if (late) refuse(late);
 	const current = section(doc, "passes")?.at(-1);
@@ -397,7 +441,7 @@ function ready(dir) {
 
 function pass(dir, options) {
 	const run = loadRun(dir);
-	const generation = openGeneration(run);
+	const generation = workingGeneration(run, options);
 	const meta = metaOf(generation);
 	if (meta.passes >= run.meta.max_passes) {
 		refuse(
@@ -426,7 +470,7 @@ function pass(dir, options) {
 	markPass(generation.doc, { start: meta.passes, todo: options.todo });
 	noteSession(generation.doc);
 	writeDoc(generation.file, generation.doc);
-	refreshPage(dir, 1);
+	refreshPage(dir, run.generations.length - run.generations.indexOf(generation));
 	return `${generation.name} is on pass ${meta.passes} of ${run.meta.max_passes}; its reviewers review this pass too: ${page("review")}`;
 }
 
@@ -482,7 +526,7 @@ function budgetSpent(run) {
 	const { budget_kind: kind, budget } = run.meta;
 	if (kind === "generations") {
 		const tools = run.generations.filter(isTool).length;
-		const used = run.generations.length - tools;
+		const used = nextNumber(run) - 1 - tools;
 		return {
 			spent: used >= budget,
 			text: `${used} of ${budget} generations${tools > 0 ? `, and ${tools} on tools` : ""}`,
@@ -584,7 +628,14 @@ function open(dir, options) {
 	if (isBlank(options.seat)) refuse("open needs --seat <seat>");
 	const run = loadRun(dir);
 	const last = run.generations.at(-1);
-	if (last && isBlank(metaOf(last).closed)) refuse(`${last.name} is still open; close it first`);
+	const atWork = run.generations.filter((entry) => isOpen(entry) && !isWaiting(entry));
+	if (atWork.length > 0)
+		refuse(
+			`${atWork[0].name} is still open; close it first. Is it only waiting for something outside? nci wait`,
+		);
+	const number = Number(options.number ?? nextNumber(run));
+	if (!Number.isInteger(number) || number < nextNumber(run))
+		refuse(`--number must be a whole number, ${nextNumber(run)} or more`);
 	const budget = budgetSpent(run);
 	// A tool for work that is over helps nobody, so a spent budget stops a tool generation too.
 	if (budget.spent)
@@ -606,13 +657,14 @@ function open(dir, options) {
 		refuse("the first generation does the work; nothing has been slow yet");
 
 	const index = run.generations.length;
-	const looksBack = index > 0 && index % LOOK_BACK === 0;
+	const before = number - 1;
+	const looksBack = before > 0 && before % LOOK_BACK === 0;
 	if (looksBack && isBlank(options["on-track"]))
 		refuse(
-			`${index} generations are made: seat 0 rereads the goal and the human's words, looks at the whole, and gives --on-track "<are we still making the right thing?>"`,
+			`${before} generations are made: seat 0 rereads the goal and the human's words, looks at the whole, and gives --on-track "<are we still making the right thing?>"`,
 		);
-	const name = genId(index + 1);
-	const maker = makerFor(run, index);
+	const name = genId(number);
+	const maker = makerFor(run, before);
 	const doc = readJson(join(formFolder(dir, run), "generation/template.json"));
 	doc.dd.schema = run.doc.dd.schema.replace(/run$/, "generation");
 	Object.assign(section(doc, "meta"), {
@@ -665,8 +717,8 @@ function open(dir, options) {
 function pause(dir, options) {
 	if (isBlank(options.why)) refuse('give --why "<why it waits, and for whom>"');
 	const run = loadRun(dir);
-	const last = run.generations.at(-1);
-	if (last && isBlank(metaOf(last).closed)) refuse(`${last.name} is open; close it first`);
+	const atWork = run.generations.find((entry) => isOpen(entry) && !isWaiting(entry));
+	if (atWork) refuse(`${atWork.name} is open; close it first`);
 	const paused = section(run.doc, "paused");
 	if (paused) paused.why = options.why;
 	else
@@ -676,6 +728,51 @@ function pause(dir, options) {
 		});
 	writeDoc(run.path, run.doc);
 	return `${run.meta.name} is on hold; other runs may now change what it changed. Commit run.dd.json and run.dd.md${commitAs(run, "on hold")}.`;
+}
+
+/** Lets the run go on while a generation stands in line for something it can't hurry. */
+function wait(dir, options) {
+	if (isBlank(options.why)) refuse('give --why "<what it waits for>"');
+	const run = loadRun(dir);
+	const generation = workingGeneration(run, options);
+	const mark = section(generation.doc, "steps").at(-1)?.at ?? metaOf(generation).started;
+	const already = Number(options.already ?? 0);
+	if (!(already >= 0 && already <= minutesSince(mark)))
+		refuse(`--already is at most ${minutesSince(mark)} minutes: the last step ended then`);
+	Object.assign(metaOf(generation), {
+		waiting: options.why,
+		waiting_since: new Date(Date.now() - already * 60_000).toISOString(),
+	});
+	const late = unrecordedTime(generation);
+	if (late)
+		refuse(`${late}; or has it waited since then? --already ${Math.floor(minutesSince(mark))}`);
+	writeDoc(generation.file, generation.doc);
+	return `${generation.name} waits: ${options.why}\nIts seat stays open. The next generation may open now, on something that doesn't need this one's result.\nwhen it can go on: nci resume <run> --gen ${generation.name}`;
+}
+
+function resume(dir, options) {
+	const run = loadRun(dir);
+	const waiting = run.generations.filter(isWaiting);
+	const generation = options.gen
+		? waiting.find(({ name }) => name === options.gen)
+		: waiting.length === 1
+			? waiting[0]
+			: undefined;
+	if (!generation)
+		refuse(
+			waiting.length === 0
+				? "no generation waits"
+				: `say which with --gen: ${waiting.map(({ name }) => name).join(", ")}`,
+		);
+	const meta = metaOf(generation);
+	const { waiting: why, waiting_since: since } = meta;
+	const minutes = minutesSince(since);
+	delete meta.waiting;
+	delete meta.waiting_since;
+	meta.waited_minutes = round((meta.waited_minutes ?? 0) + minutes);
+	writeDoc(generation.file, generation.doc);
+	record(dir, { gen: generation.name, kind: "wait", what: `waited: ${why}` }, minutes);
+	return `${generation.name} goes on after ${minutes} minutes; tell ${meta.seat}`;
 }
 
 /** Everything the schema marks required that is still empty or pending. */
@@ -725,7 +822,7 @@ const commitOf = (generation) => {
 
 /** Everything that still keeps a generation from closing. */
 function closeProblems(dir, run, generation) {
-	const index = run.generations.length - 1;
+	const index = run.generations.indexOf(generation);
 	const meta = metaOf(generation);
 	const root = gitRoot(dir);
 	const schema = readJson(join(formFolder(dir, run), "generation/schema.json"));
@@ -867,18 +964,27 @@ function costs(dir, generation) {
 }
 
 /** What seat 0 decides from: the state of the pass, and every verdict word for word. */
-function brief(dir) {
-	const generation = loadRun(dir).generations.at(-1);
+/** The generation to look at: an open one if there is, else the last. */
+const shownGeneration = (run, options) =>
+	options.gen
+		? run.generations.find(({ name }) => name === options.gen)
+		: run.generations.some(isOpen)
+			? openGeneration(run)
+			: run.generations.at(-1);
+
+function brief(dir, options) {
+	const generation = shownGeneration(loadRun(dir), options);
 	const said = (section(generation?.doc ?? { sections: [] }, "reviews") ?? [])
 		.filter((review) => review.pass === metaOf(generation).passes)
 		.map((review) => `\n${review.as}: ${review.verdict}\n${review.work}`);
-	return [show(dir), ...said].join("\n");
+	return [show(dir, options), ...said].join("\n");
 }
 
-function show(dir) {
+function show(dir, options) {
 	const run = loadRun(dir);
-	const generation = run.generations.at(-1);
-	if (!generation) refuse("no generation was ever opened");
+	const generation = shownGeneration(run, options);
+	if (!generation)
+		refuse(options.gen ? `there is no ${options.gen}` : "no generation was ever opened");
 	const meta = metaOf(generation);
 	const work = section(generation.doc, "work") ?? {};
 	const root = gitRoot(dir);
@@ -911,11 +1017,19 @@ function show(dir) {
 	].join("\n");
 }
 
-function close(dir) {
+/** The generations whose seats an open one, or the next, still needs as reviewers. */
+function stillReviewing(run) {
+	const needing = run.generations.flatMap((entry, index) => (isOpen(entry) ? [index] : []));
+	return new Set(
+		[...needing, run.generations.length].flatMap((index) => expectedReviewers(run, index)),
+	);
+}
+
+function close(dir, options) {
 	const run = loadRun(dir);
-	const generation = openGeneration(run);
+	const generation = workingGeneration(run, options);
 	refuseWith(`${generation.name} cannot close yet`, closeProblems(dir, run, generation));
-	const index = run.generations.length - 1;
+	const neededBefore = stillReviewing(run);
 	const meta = metaOf(generation);
 	const root = gitRoot(dir);
 	const commit = commitOf(generation);
@@ -935,17 +1049,23 @@ function close(dir) {
 	meta.minutes = minutesSince(meta.started);
 	writeDoc(generation.file, generation.doc);
 	// Its reviewers worked too since they were last measured.
-	refreshPage(dir, run.meta.previous_seat_reviewers + 1);
-	const retired = run.generations[index - run.meta.previous_seat_reviewers];
+	const age = run.generations.length - run.generations.indexOf(generation);
+	refreshPage(dir, age + run.meta.previous_seat_reviewers);
+	const neededNow = stillReviewing(run);
+	const retired = run.generations.filter(
+		(entry) => neededBefore.has(entry.name) && !neededNow.has(entry.name),
+	);
 	const budget = budgetSpent(run);
 	return [
 		worthWarning(run, generation),
 		wishText(run),
-		`${generation.name} closed after ${meta.minutes} minutes${inGit ? `, tagged ${tag}` : ", not in git"}; now commit the run folder${commitAs(run, `${generation.name} closed`)}`,
-		retired ? `no longer needed for review: ${metaOf(retired).seat} (${retired.name})` : undefined,
+		`${generation.name} closed after ${meta.minutes} minutes${meta.waited_minutes ? ` (${meta.waited_minutes} of them waiting)` : ""}${inGit ? `, tagged ${tag}` : ", not in git"}; now commit the run folder${commitAs(run, `${generation.name} closed`)}`,
+		retired.length > 0
+			? `no longer needed for review: ${retired.map((entry) => `${metaOf(entry).seat} (${entry.name})`).join(", ")}`
+			: undefined,
 		budget.spent
 			? `budget used up (${budget.text}): look at the whole once more, then finish the run: ${page("close")}`
-			: `is it done, or is something still weak? ${page("close")}\n${costs(dir, generation).join("\n")}\nnumber one slowdown: name it, and have a new seat fix it now, or say why not: ${page("slowest")}\nnext: ${genId(index + 2)} on ${makerText(run, index + 1)} (${budget.text} used)`,
+			: `is it done, or is something still weak? ${page("close")}\n${costs(dir, generation).join("\n")}\nnumber one slowdown: name it, and have a new seat fix it now, or say why not: ${page("slowest")}\nnext: ${genId(nextNumber(run))} on ${makerText(run, nextNumber(run) - 1)} (${budget.text} used)`,
 	]
 		.filter(Boolean)
 		.join("\n");
@@ -963,10 +1083,9 @@ function finish(dir, options) {
 		problems.push('give --look "<what the last look at the whole showed, and what is still weak>"');
 	if (isBlank(options.judge)) problems.push('give --judge "<what the human still has to judge>"');
 
-	const last = run.generations.at(-1);
-	if (!last) problems.push("no generation was ever opened");
-	else if (isBlank(metaOf(last).closed))
-		problems.push(`${last.name} is still open; close it first`);
+	if (run.generations.length === 0) problems.push("no generation was ever opened");
+	for (const { name } of run.generations.filter(isOpen))
+		problems.push(`${name} is still open; close it first`);
 
 	problems.push(...reportProblems(dir));
 	const report = join(dir, "report.md");
@@ -1002,37 +1121,56 @@ function finish(dir, options) {
 	return `${run.meta.name} finished (${options.why}) after ${budget.text}\nclose these seats: ${seats.join(", ")}\nnow commit run.dd.json, run.dd.md and index.html${commitAs(run, "finished")}, then send the human ${report} and what they still have to judge${wishes ? `\nsend the prime what is still open, so that it outlives this run; ${wishes}` : ""}`;
 }
 
-function update(dir) {
+/**
+ * The form is the run's to change, and such a change goes along: what the run changed since it got its form,
+ * put into the newer one. Only when both changed the same lines does somebody have to look.
+ */
+function mergedForms(own, skill, forms) {
+	return ["generation/schema.json", "generation/template.json", "run/schema.json"].flatMap(
+		(file) => {
+			const path = join(forms, file);
+			const start = join(own, "schemas/nci", file);
+			if (readFileSync(path).equals(readFileSync(start))) return [];
+			const { ok, out } = command(
+				"git",
+				["merge-file", "-p", path, start, join(skill, "schemas/nci", file)],
+				forms,
+			);
+			try {
+				if (ok) return [{ path, text: `${JSON.stringify(JSON.parse(out), null, "\t")}\n` }];
+			} catch {
+				// Merged line by line it can stop being JSON; then it is a clash too.
+			}
+			return [
+				{
+					clash: `this run and the new nci both changed ${path} in the same place; make the two agree first`,
+				},
+			];
+		},
+	);
+}
+
+function update(dir, options) {
 	const run = loadRun(dir);
-	const last = run.generations.at(-1);
-	if (last && isBlank(metaOf(last).closed))
-		refuse(`${last.name} is open; move the run between generations`);
+	const atWork = run.generations.find((entry) => isOpen(entry) && !isWaiting(entry));
+	if (atWork && isBlank(options.why))
+		refuse(
+			`${atWork.name} is open; move the run between generations, or say with --why what makes it safe now`,
+		);
 	const skill = installedSkill(dir);
 	const own = ownSkill(dir);
 	if (!skill) refuse("no nci is installed on this machine");
+	const merged = existsSync(own) ? mergedForms(own, skill, formFolder(dir, run)) : [];
 	if (existsSync(own)) {
 		if (sameSkill(own, skill)) return `${run.meta.name} already has the installed nci`;
-		// The form is the project's to change, and git may not hold the change yet.
-		const changed = [
-			"generation/schema.json",
-			"generation/template.json",
-			"run/schema.json",
-		].filter(
-			(file) =>
-				!readFileSync(join(own, "schemas/nci", file)).equals(
-					readFileSync(join(formFolder(dir, run), file)),
-				),
-		);
 		const loose = command("git", ["diff", "--name-only", "HEAD", "--", own], dir).out;
 		refuseWith("moving would lose changes", [
-			...changed.map(
-				(file) =>
-					`this run's form was changed: ${join(formFolder(dir, run), file)}; bring that to the skill first`,
-			),
+			...merged.filter(({ clash }) => clash).map(({ clash }) => clash),
 			...(loose ? [`not committed: ${loose.replaceAll("\n", ", ")}`] : []),
 		]);
 	}
 	pin(dir, skill, run.doc);
+	for (const { path, text } of merged) writeFileSync(path, text);
 	// ddocs can't add a row to a list the document never had, so a newer form's lists start here, empty.
 	for (const { name, value } of readJson(join(skill, "templates/run.json")).sections)
 		if (Array.isArray(value) && !section(run.doc, name)) run.doc.sections.push({ name, value });
@@ -1121,7 +1259,7 @@ function status(dir) {
 		const maker = [meta.harness, meta.model].filter(Boolean).join(" ");
 		const split = [...byKind].map(([kind, minutes]) => `${kind} ${round(minutes)}m`).join(", ");
 		lines.push(
-			`${generation.name}  ${meta.closed ? `${meta.minutes}m` : "open"}  ${isTool(generation) ? `a tool, number ${{ yes: "met", no: "not met" }[section(generation.doc, "tool").met] ?? "not measured yet"}` : `${result}${done}`}  ${maker}  ${meta.seat}  ${meta.passes} pass${meta.passes === 1 ? "" : "es"}  ${split}`,
+			`${generation.name}  ${meta.closed ? `${meta.minutes}m` : isWaiting(generation) ? `waits ${minutesSince(meta.waiting_since)}m (${meta.waiting})` : "open"}  ${isTool(generation) ? `a tool, number ${{ yes: "met", no: "not met" }[section(generation.doc, "tool").met] ?? "not measured yet"}` : `${result}${done}`}  ${maker}  ${meta.seat}  ${meta.passes} pass${meta.passes === 1 ? "" : "es"}  ${split}`,
 		);
 		const inherited = section(generation.doc, "inherited") ?? [];
 		const count = (result) => inherited.filter((entry) => entry.result === result).length;
@@ -1154,7 +1292,7 @@ function status(dir) {
 	for (const [from, total] of byFocus) {
 		lines.push(`focus chosen by ${from}: ${total.count} closed, ${results(total)}`);
 	}
-	lines.push(`next generation runs on: ${makerText(run, run.generations.length)}`);
+	lines.push(`next generation runs on: ${makerText(run, nextNumber(run) - 1)}`);
 	return lines.join("\n");
 }
 
@@ -1182,6 +1320,9 @@ try {
 			tool: { type: "string" },
 			beat: { type: "string" },
 			said: { type: "string" },
+			gen: { type: "string" },
+			already: { type: "string" },
+			number: { type: "string" },
 			"on-track": { type: "string" },
 			why: { type: "string" },
 			look: { type: "string" },
@@ -1198,6 +1339,8 @@ try {
 		time,
 		ready,
 		pass,
+		wait,
+		resume,
 		close,
 		finish,
 		pause,

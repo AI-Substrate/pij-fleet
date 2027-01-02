@@ -79,6 +79,15 @@
 					},
 					"passes": {
 						"type": "number"
+					},
+					"waiting": {
+						"type": "text"
+					},
+					"waiting_since": {
+						"type": "string"
+					},
+					"waited_minutes": {
+						"type": "number"
 					}
 				}
 			}
