@@ -25,6 +25,8 @@ const USAGE = `nci: run a creative task as a chain of small-context generations
   nci open <run> --seat <seat>     start the next generation; from the second on, also:
            --slowest "<the number one slowdown>" --costs "<minutes and commands>"
            and --leave "<why not fix it now>", or --tool "<what a tool must do>" --beat "<the number to beat>"
+           every fifth also: --on-track "<are we still making the right thing?>"
+  nci brief <run>                  the same, with every verdict in the reviewer's own words
   nci show <run>                   the last generation in one look: what changed, reviews, what is missing, what it cost
   nci lap <run> --kind <kind> --what "<text>"           record the time since the last mark
   nci time <run> --kind <kind> --what "<text>" -- <cmd>  run a command and record how long it took
@@ -306,6 +308,9 @@ function markPass(doc, { start, todo }) {
 		passes.push({ id: `ps-${String(start).padStart(4, "0")}`, n: start, started: now, todo });
 }
 
+/** After this many generations seat 0 looks at the goal and the whole again. */
+const LOOK_BACK = 5;
+
 /** The harness's own id for the seat's session, by which its log is found later. */
 function noteSession(doc) {
 	const meta = section(doc, "meta");
@@ -533,6 +538,11 @@ function open(dir, options) {
 		refuse("the first generation does the work; nothing has been slow yet");
 
 	const index = run.generations.length;
+	const looksBack = index > 0 && index % LOOK_BACK === 0;
+	if (looksBack && isBlank(options["on-track"]))
+		refuse(
+			`${index} generations are made: seat 0 rereads the goal and the human's words, looks at the whole, and gives --on-track "<are we still making the right thing?>"`,
+		);
 	const name = genId(index + 1);
 	const maker = makerFor(run, index);
 	const doc = readJson(join(formFolder(dir, run), "generation/template.json"));
@@ -543,6 +553,10 @@ function open(dir, options) {
 		seat: options.seat,
 		harness: maker.harness,
 		model: maker.model ?? "",
+		// Both can change during a run, so each generation says who they were.
+		...(isBlank(run.meta.seat_0) ? {} : { seat_0: run.meta.seat_0 }),
+		...(isBlank(run.meta.pa) ? {} : { pa: run.meta.pa }),
+		...(looksBack ? { on_track: options["on-track"] } : {}),
 		started: new Date().toISOString(),
 	});
 	markPass(doc, { start: 1 });
@@ -726,6 +740,15 @@ function costs(generation) {
 		`cost most, by kind: ${list([...byKind])}`,
 		`longest steps: ${list(steps.map((step) => [step.what.slice(0, 80), step.minutes]))}`,
 	];
+}
+
+/** What seat 0 decides from: the state of the pass, and every verdict word for word. */
+function brief(dir) {
+	const generation = loadRun(dir).generations.at(-1);
+	const said = (section(generation?.doc ?? { sections: [] }, "reviews") ?? [])
+		.filter((review) => review.pass === metaOf(generation).passes)
+		.map((review) => `\n${review.as}: ${review.verdict}\n${review.work}`);
+	return [show(dir), ...said].join("\n");
 }
 
 function show(dir) {
@@ -993,6 +1016,7 @@ try {
 			tool: { type: "string" },
 			beat: { type: "string" },
 			said: { type: "string" },
+			"on-track": { type: "string" },
 			why: { type: "string" },
 			look: { type: "string" },
 			judge: { type: "string" },
@@ -1011,6 +1035,7 @@ try {
 		finish,
 		status,
 		show,
+		brief,
 		update,
 		page: remakePage,
 	}[verb];

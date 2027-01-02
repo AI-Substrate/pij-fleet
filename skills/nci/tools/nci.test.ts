@@ -517,6 +517,29 @@ describe("nci", () => {
 		expect(text).toContain("2 closed, 2 better, 0 left as it was");
 	});
 
+	it("names who ran each generation, quotes verdicts whole, and looks back after five", () => {
+		nci("init", run, "--goal", "x", "--seat", "pm", "--previous", "0");
+		const file = join(run, "run.dd.json");
+		writeFileSync(file, readFileSync(file, "utf8").replace('"pa": ""', '"pa": "helper"'));
+		for (const number of [1, 2, 3, 4, 5]) {
+			expect(openNext(`maker-${number}`).code).toBe(0);
+			fill(`g00${number}`, []);
+			review(`g00${number}`, "seat-0");
+			edit(`g00${number}`, (section) => {
+				Object.assign((section("reviews") as Row[])[0] ?? {}, {
+					seat: "pm",
+					work: "the jaw, at last",
+				});
+			});
+			expect(nci("brief", run).text).toContain("seat-0: accept\nthe jaw, at last");
+			expect(nci("close", run).text).toContain("closed");
+		}
+		edit("g005", (section) =>
+			expect(section("meta")).toMatchObject({ seat_0: "pm", pa: "helper" }),
+		);
+		expect(openNext("maker-6").text).toContain("--on-track");
+	});
+
 	it("counts a tool's own word on its use, whatever it is written in, for the seat that ran it", () => {
 		nci("init", run, "--goal", "x");
 		nci("open", run, "--seat", "maker-g001");

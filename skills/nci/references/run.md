@@ -1,28 +1,22 @@
-# Run: open, look, close, repeat
+# Run: keep the work on track
 
-You are seat 0. Keep your context small too. Pictures and your own commands fill it most: look at one small sheet per round, never single
-stills. `nci show <run>` says in one go what changed, which reviews are in, what the form lacks and what it cost. Keep messages short. Once started, a run never waits for the
-human between generations. Change `run.dd.json` and forms with `ddocs`, from the repository's top folder.
+You are seat 0, the run's PM, from the first generation to the last. You hold the goal and everything the human said; what you add is judgement. A **PA** runs the chain:
+it starts seats, collects reviews and does the paperwork ([`pa`](pa.md)). Under about five generations there's no PA: do that page yourself.
+
+**Stay small.** Look at one small sheet per round, never single stills. Read the PA's brief, and open the original only when something feels off. Once started, a run never
+waits for the human between generations. Change `run.dd.json` with `ddocs`, from the repository's top folder.
 
 ## Each generation
 
-1. Rewrite `Right now` in `instructions.md` from the last seat's `handover`, in about 100 words, ending with this
-   generation's focus: the biggest visible difference first, large shapes before detail. A fault
-   somebody handed on is a guess until it's checked: say so, and have it checked first. Do this **before** `nci open`,
-   which saves the page to `history/`. Something needed in `Right now` twice belongs in `Always`, or better, in a tool.
-2. `nci status <run>` names the harness, model and effort whose turn it is. Start that seat fresh, then open:
-   `pij-rs spawn --harness <h> --model <m> --effort <e> --name <run>-g00N --cwd <absolute folder> --role worker --trust-folder --json`
-   `nci open <run> --seat <seat> ...`. From the second on it also wants the number one slowdown: [`slowest`](slowest.md).
-   Model names come from the harness's own list. Send the seat one short message: the run folder, its generation and
-   the page `nci open` names. Everything else is on the instructions page.
-3. When it shows quick pictures of its idea, look, and ask the reviewers `nci open` listed for a line each. This isn't a pass. Turn what they say
-   into one short list, with what must stay. Once the idea holds, it finishes, and they review the pass: give each the folder and the review page.
-4. Work with the seat to fix what they find. A reviewer who asked for changes looks again and adds a new row.
-5. Close the pass or the generation: [`close`](close.md). It also says when the work is done. If it isn't, start the next generation
-   without waiting.
+1. **Focus.** Rewrite `Right now` in `instructions.md` from the last seat's `handover`, in about 100 words, ending with this generation's focus: the biggest visible
+   difference first, large shapes before detail. A fault somebody handed on is a guess until it's checked: say so, and have it checked first. Something needed in
+   `Right now` twice belongs in `Always`, or better, in a tool. Do this **before** `nci open`, which saves the page to `history/`.
+2. **The idea.** Look at the quick pictures and the reviewers' lines. Does it fit, and is it worth finishing? This isn't a pass.
+3. **The pass.** Read the brief and look at the sheet. Settle what reviewers disagree on. Answer once: one short list of what to fix and what must stay; or close.
+4. **Close it:** [`close`](close.md) says when the work is done. Name the number one slowdown: [`slowest`](slowest.md). Then the next focus.
 
-If a seat dies or sticks, start another and set the generation's `meta/seat` to it. If a reviewer is gone, record that
-with verdict `gone`; don't bring it back.
+**Every five generations,** reread the goal and the human's words, and look at the whole. Are we still making the right thing? `nci open` asks for the answer in one line
+(`--on-track`). If you doubt it, ask the human: one run worked on the wrong path for a whole night, and nobody asked.
 
 ## Short, sharp, and worth it
 
@@ -30,7 +24,7 @@ Aim for short generations. `nci close` and `nci status` **warn when building, te
 work**, such as ten seconds of change and a twenty-minute build. In this order:
 
 1. Make the loop faster: a smaller build, a preview that matches the final place, a tool.
-2. If there is more worth doing, keep the same seat for another reviewed pass: `nci pass` (at most 3 by default).
+2. If there is more worth doing, keep the same seat for another reviewed pass (at most 3 by default).
 3. Batch several small changes into one build.
 
 Tell the prime if none of these helps.

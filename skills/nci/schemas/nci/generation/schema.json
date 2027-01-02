@@ -44,6 +44,15 @@
 					"session": {
 						"type": "string"
 					},
+					"seat_0": {
+						"type": "string"
+					},
+					"pa": {
+						"type": "string"
+					},
+					"on_track": {
+						"type": "text"
+					},
 					"run": {
 						"type": "string"
 					},

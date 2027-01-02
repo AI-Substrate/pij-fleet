@@ -18,7 +18,7 @@ Named twice running and still there, it gets a tool generation. Only the human c
 
 ## You never build or mend a tool yourself
 
-Not even a small one: it fills your context, and that is the run's scarcest thing. A new seat does it. You say what the tool must do and the number to beat, then check
+Not even a small one: it fills your context, and that is the run's scarcest thing. A new seat does it. The PA starts it. You say what the tool must do and the number to beat, then check
 the result.
 
 ## A tool generation

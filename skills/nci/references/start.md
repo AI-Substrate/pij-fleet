@@ -37,7 +37,9 @@ nothing until you run `nci update <run>`, between generations.
 To change what a generation must fill in, edit `.dd/schemas/nci-<run name>/generation/`: `template.json` is the
 starting form with its checks, `schema.json` says what is required. `nci close` follows both.
 
-## Hand over to a fresh seat 0
+## Get a PA
 
-Setting up fills a context. Write what matters into the run folder, then let a **fresh seat** run it: it reads `run.dd.md`, `instructions.md` and
-[`run`](run.md), nothing else. Put its id in `meta/seat_0`. Aim to open g001 with seat 0 under 100k. Stay open for its questions.
+For about five generations or more, start a seat to run the chain, always with `--role worker`; a cheaper model may do. Put its id in `meta/pa` and send it the run folder and
+[`pa`](pa.md). You keep the goal, it does the rest. Write what matters into the run folder, not only into messages: a fresh PA must be able to take over.
+
+Then the first focus: [`run`](run.md).
