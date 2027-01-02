@@ -6,7 +6,7 @@
 From an earlier form or script take only the lines you need; of a tool read the help, not the source.
 Look at pictures through `<run>/tools/small <picture>...`.
 
-1. Read `<run>/run.dd.md` (the goal, **everything in human_said**, locked, tried, best) and `<run>/instructions.md`.
+1. Read `<run>/run.dd.md` (the goal, `scope`, **everything in human_said**, locked, tried, best) and `<run>/instructions.md`.
    Unsure? Ask seat 0 or an earlier seat with `pij send`.
 2. Choose where to start: the previous generation, an earlier one, an old commit or from nothing. Look at `best` first;
    the latest isn't always the best. Record the exact file or commit and why in `start_from`. Git has each closed generation

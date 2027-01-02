@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { turnsOf } from "./turns.mjs";
 
 /** Older ones count Codex tokens twice and miss its failures. */
 const OLDEST = [0, 2, 0];
@@ -356,6 +357,28 @@ function measureStaff(generations, logs, tools, role, fallback, now) {
 	return measured;
 }
 
+/** The turns with a shared thing, such as the game, under the generation in which a seat of the run asked for them. */
+function measureTurns(generations, meta) {
+	const starts = generations.map(({ doc }) => Date.parse(section(doc, "meta").started));
+	const turns = {};
+	const unread = [];
+	const seats = generations.flatMap(({ doc }) => {
+		const own = section(doc, "meta");
+		return [own.seat, own.seat_0 ?? meta.seat_0, own.pa ?? meta.pa];
+	});
+	for (const seat of new Set(seats.filter(Boolean))) {
+		const found = turnsOf(seat);
+		if (!found) unread.push(`${seat}: its turns could not be read from pij`);
+		for (const { asked, ...turn } of found ?? []) {
+			const index = starts.findLastIndex((start) => start <= asked);
+			if (index < 0) continue;
+			const { name } = generations[index];
+			turns[name] = [...(turns[name] ?? []), { ...turn, asked: iso(asked) }];
+		}
+	}
+	return { turns, unread };
+}
+
 /** The commands themselves can hold private things: for seat 0 to look at, never for git. */
 function keepCommands(dir, generation, log) {
 	const { started, closed } = section(generation.doc, "meta");
@@ -383,7 +406,7 @@ function ignoreCommands(dir) {
  * Measures the last `recent` generations, or all, with seat 0 and its PA, and updates telemetry.json.
  * What was measured before stays when a log is gone. Returns what couldn't be measured, and why.
  */
-export function measure(dir, { meta, generations }, recent = generations.length) {
+export function measure(dir, { doc, meta, generations }, recent = generations.length) {
 	const now = Date.now();
 	const chosen = generations.slice(-recent);
 	const staff = ["seat_0", "pa"];
@@ -433,7 +456,13 @@ export function measure(dir, { meta, generations }, recent = generations.length)
 				},
 			]),
 		);
-		const numbers = { generations: { ...old.generations, ...made }, ...roles };
+		// Only a run that takes turns is worth asking pij about.
+		const shares = (section(doc, "scope") ?? []).some(({ kind }) => kind === "batons");
+		const { turns, unread } = shares
+			? measureTurns(generations, meta)
+			: { turns: old.turns, unread: [] };
+		missing.push(...unread);
+		const numbers = { generations: { ...old.generations, ...made }, ...roles, turns };
 		writeFileSync(path, `${JSON.stringify(numbers, null, 1)}\n`);
 		return missing;
 	} catch (error) {

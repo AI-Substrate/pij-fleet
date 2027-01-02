@@ -745,6 +745,170 @@ describe("nci", () => {
 		expect(refused.text).toContain("run it without --wake: no such seat");
 	});
 
+	describe("several runs in one repository", () => {
+		const scope = (name: string, rows: Array<[string, string]>) => {
+			const file = join(repo, "nci", name, "run.dd.json");
+			const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+			const card = doc.sections.find((entry) => entry.name === "scope");
+			if (card) card.value = rows.map(([kind, what], index) => ({ id: `sc-${index}`, kind, what }));
+			writeFileSync(file, JSON.stringify(doc));
+		};
+		const start = (name: string, rows: Array<[string, string]>) => {
+			nci("init", name, "--goal", "x");
+			scope(name, rows);
+			return nci("open", name, "--seat", `maker-of-${name}`);
+		};
+
+		it("lets a run alone in its repository start without a card", () => {
+			expect(start("east", []).code).toBe(0);
+		});
+
+		it("needs cards from both once a second run starts", () => {
+			start("east", []);
+			const second = start("west", []);
+			expect(second.code).toBe(1);
+			expect(second.text).toContain('needs a "changes" row');
+			expect(second.text).toContain('needs a "decides" row');
+			expect(second.text).toContain('east has no "changes"');
+			expect(existsSync(join(repo, "nci/west/generations/g001"))).toBe(false);
+		});
+
+		it.each([
+			["creek path 0-450", "Creek path 400 - 800 m", true],
+			["creek path 0-450", "creek path 450-800", false],
+			["creek path 0-450", "creek path", true],
+			["creek path 800-450", "creek path 500-600", true],
+			["creek path 0-450", "forest path 0-450", false],
+			["Inara", "inara/hair", true],
+			["Inara/hair", "Inara/hands", false],
+			["Inara", "Inarasson", false],
+			["game/Scripts/*.py", "./game/Scripts/forest/", true],
+			["*", "anything", true],
+		])("%s against %s: overlap %s", (one, other, overlaps) => {
+			start("east", [["changes", one]]);
+			const second = start("west", [
+				["changes", other],
+				["decides", "the prime"],
+			]);
+			expect(second.code).toBe(overlaps ? 1 : 0);
+			expect(second.text.includes("the prime decides")).toBe(overlaps);
+		});
+
+		it("says when one run looks at what the other changes", () => {
+			start("east", [
+				["changes", "creek path 0-400"],
+				["reads", "creek path 400-900"],
+			]);
+			const second = start("west", [
+				["changes", "creek path 450-900"],
+				["reads", "creek path 300-450"],
+				["decides", "the prime"],
+			]);
+			expect(second.code).toBe(0);
+			expect(second.text).toContain('NOTE: east looks at "creek path 400-900"');
+			expect(second.text).toContain('NOTE: east changes "creek path 0-400"');
+		});
+
+		it("lets others in while a run is on hold, and starts it again only on the human's words", () => {
+			start("east", [
+				["changes", "creek path"],
+				["decides", "the prime"],
+			]);
+			expect(nci("pause", "east", "--why", "later").text).toContain("g001 is open");
+			const file = join(repo, "nci/east/generations/g001/generation.dd.json");
+			const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+			const meta = doc.sections.find((entry) => entry.name === "meta")?.value as Row;
+			Object.assign(meta, { closed: new Date().toISOString(), minutes: 1 });
+			writeFileSync(file, JSON.stringify(doc));
+			expect(nci("pause", "east", "--why", "waits for Jordan").code).toBe(0);
+			expect(nci("status", "east").text).toContain("waits for Jordan");
+
+			expect(start("west", [["changes", "creek path"]]).code).toBe(0);
+			const next = [
+				"open",
+				"east",
+				"--seat",
+				"b",
+				"--slowest",
+				"x",
+				"--costs",
+				"1m",
+				"--leave",
+				"x",
+			];
+			expect(nci(...next).text).toContain("on hold (waits for Jordan)");
+			expect(nci(...next, "--said", "go on").text).toContain("both change it");
+
+			rmSync(join(repo, "nci/west"), { recursive: true });
+			expect(nci(...next, "--said", "go on with the creek").code).toBe(0);
+			const run = readFileSync(join(repo, "nci/east/run.dd.json"), "utf8");
+			expect(run).toContain("go on with the creek");
+			expect(run).not.toContain("waits for Jordan");
+		});
+	});
+
+	it("reads how long seats waited for a baton and held it, a page at a time", () => {
+		nci("init", run, "--goal", "x", "--seat", "pm");
+		nci("open", run, "--seat", "maker");
+		const start = Date.parse("2027-01-01T00:00:00Z");
+		edit("g001", (section) => {
+			Object.assign(section("meta") as Row, {
+				started: new Date(start).toISOString(),
+				closed: new Date(start + 600_000).toISOString(),
+				minutes: 10,
+			});
+		});
+		const file = join(run, "run.dd.json");
+		const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+		const card = doc.sections.find((entry) => entry.name === "scope");
+		if (card) card.value = [{ id: "sc-1", kind: "batons", what: "game-level" }];
+		writeFileSync(file, JSON.stringify(doc));
+
+		const log = join(repo, "s.jsonl");
+		writeFileSync(log, "{}");
+		const event = (kind: string, seconds: number, record: Row) => ({
+			at: start + seconds * 1000,
+			kind: `baton.${kind}`,
+			payload: JSON.stringify({ record: { baton: "game-level", ...record } }),
+		});
+		const sessions = [{ harness: "claude", session: "s", transcript: log }];
+		const page = (events: unknown[], more: boolean, cursor: number) =>
+			JSON.stringify({ data: { events, cursor, ...(more ? { more } : {}) } });
+		const first = [
+			event("requested", -60, { id: "before" }),
+			event("requested", 60, { id: "a" }),
+			{ at: 1, kind: "seat.put", payload: "" },
+		];
+		const second = [
+			event("returned", 300, { request_id: "a", acquired_at: start + 180_000 }),
+			event("requested", 400, { id: "b" }),
+		];
+		writeFileSync(
+			join(repo, "sessions.json"),
+			JSON.stringify({ data: { history: [{ sessions }] } }),
+		);
+		writeFileSync(join(repo, "page-0"), page(first, true, 7));
+		writeFileSync(join(repo, "page-7"), page(second, false, 9));
+		writeFileSync(join(repo, "none"), page([], false, 9));
+		stub(
+			"pij",
+			`case "$1 $4" in "spine maker") cat ${repo}/page-$6;; spine*) cat ${repo}/none;; *) cat ${repo}/sessions.json;; esac`,
+		);
+		stub("duckdb", "echo '[]'");
+		stub(
+			"unisphere",
+			`case $1 in --version) echo '{"data":{"version":"0.2.0"}}';; prep) mkdir -p "$3"; echo '{}';; *) echo '{"ok":true,"data":{"schema_version":1,"rows":[]}}';; esac`,
+		);
+		nci("measure", run);
+		const { turns } = JSON.parse(readFileSync(join(run, "telemetry.json"), "utf8"));
+		expect(turns.g001).toHaveLength(2);
+		expect(turns.g001[0]).toMatchObject({ baton: "game-level", waited_s: 120, held_s: 120 });
+		expect(turns.g001[1]).not.toHaveProperty("held_s");
+		const html = readFileSync(join(run, "index.html"), "utf8");
+		expect(html).toContain("<td>2</td><td>2.0m</td><td>2.0m</td><td>1</td>");
+		expect(html).toContain("for 20% of");
+	});
+
 	it("prices each kind of token, and leaves the cost unknown where a price isn't", () => {
 		nci("init", run, "--goal", "x");
 		const million = { uncached_input: 1e6, cache_read: 1e6, cache_write: 1e6, output: 1e6 };

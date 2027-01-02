@@ -16,6 +16,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { canMeasure, measure } from "./measure.mjs";
+import { besideOthers, scopeLines } from "./scope.mjs";
 import { writePage } from "./telemetry.mjs";
 
 const SKILL = resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..");
@@ -37,6 +38,7 @@ const USAGE = `nci: run a creative task as a chain of small-context generations
   nci close <run>                  close it, or list everything still missing
   nci finish <run> --why done|budget|stopped --look "<what the last look at the whole showed>" --judge "<what the human still has to judge>"
                                    end the run, or list everything still missing
+  nci pause <run> --why "<text>"   put it on hold between generations; nci open starts it again with --said "<the human's words>"
   nci status <run>                 budget, who is next, timings by generation and model
   nci update <run>                 move the run to the installed nci; until then it keeps the version it started with
   nci measure <run>                measure every generation again through Unisphere, then make the page
@@ -583,6 +585,13 @@ function open(dir, options) {
 	// A tool for work that is over helps nobody, so a spent budget stops a tool generation too.
 	if (budget.spent)
 		refuse(`the budget is used up (${budget.text}); raise meta/budget in run.dd.json to go on`);
+	const paused = section(run.doc, "paused");
+	if (paused && isBlank(options.said))
+		refuse(
+			`${run.meta.name} is on hold (${paused.why}); to go on give --said "<the human's words>"`,
+		);
+	const { problems, notes } = besideOthers(dir, gitRoot(dir), run.doc);
+	refuseWith(`${run.meta.name} can't run beside the others yet (${page("beside")})`, problems);
 
 	const slowest = last ? slowestAnswer(last, options) : undefined;
 	if (!last && options.tool)
@@ -626,11 +635,36 @@ function open(dir, options) {
 		run.doc.sections = run.doc.sections.filter((entry) => entry.name !== "finish");
 		writeDoc(run.path, run.doc);
 	}
+	if (paused) {
+		run.doc.sections = run.doc.sections.filter((entry) => entry.name !== "paused");
+		const said = section(run.doc, "human_said");
+		said.push({
+			id: `hs-${String(said.length + 1).padStart(4, "0")}`,
+			when: new Date().toISOString(),
+			words: options.said,
+			about: "going on after the hold",
+		});
+		writeDoc(run.path, run.doc);
+	}
 	const folder = join(dir, "generations", name);
 	mkdirSync(folder);
 	cpSync(join(dir, "instructions.md"), join(dir, "history", `instructions-${name}.md`));
 	writeDoc(join(folder, "generation.dd.json"), doc);
-	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}\nthe seat reads: ${page("make")}${options.tool ? ` and ${page("tool")}` : ""}\nits reviewers read: ${page("review")}${options.tool ? ` and ${page("tool")}` : ""}`;
+	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}\nthe seat reads: ${page("make")}${options.tool ? ` and ${page("tool")}` : ""}\nits reviewers read: ${page("review")}${options.tool ? ` and ${page("tool")}` : ""}${notes.map((note) => `\nNOTE: ${note}`).join("")}`;
+}
+
+function pause(dir, options) {
+	if (isBlank(options.why)) refuse('give --why "<why it waits, and for whom>"');
+	const run = loadRun(dir);
+	const last = run.generations.at(-1);
+	if (last && isBlank(metaOf(last).closed)) refuse(`${last.name} is open; close it first`);
+	run.doc.sections = run.doc.sections.filter((entry) => entry.name !== "paused");
+	run.doc.sections.push({
+		name: "paused",
+		value: { why: options.why, at: new Date().toISOString() },
+	});
+	writeDoc(run.path, run.doc);
+	return `${run.meta.name} is on hold; other runs may now change what it changed. Commit run.dd.json and run.dd.md.`;
 }
 
 /** Everything the schema marks required that is still empty or pending. */
@@ -1012,6 +1046,9 @@ function status(dir) {
 		lines.push(
 			"the installed nci is a different version; between generations, nci update moves this run to it",
 		);
+	const hold = section(run.doc, "paused");
+	if (hold) lines.push(`on hold since ${hold.at}: ${hold.why}`);
+	lines.push(...scopeLines(run.doc));
 	const ended = section(run.doc, "finish");
 	if (ended) lines.push(`finished (${ended.why}); still to judge: ${ended.judge}`);
 	for (const generation of run.generations) {
@@ -1104,6 +1141,7 @@ try {
 		pass,
 		close,
 		finish,
+		pause,
 		status,
 		show,
 		brief,

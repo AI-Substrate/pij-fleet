@@ -4,6 +4,8 @@ Seat 0 decides what is made and whether it's good. You do everything else. **You
 is right. `nci show <run>` says at any moment what is in and what is missing. Everything you need is in the run folder, so a fresh PA can take over between generations;
 ask seat 0 for one when your context passes 250k.
 
+**The run shares something?** You ask for the baton and give it back: [`beside`](beside.md).
+
 ## Each generation
 
 1. **Start the seat.** Seat 0 gave you the focus. `nci status <run>` names the harness, model and effort whose turn it is; model names come from the harness's own list:

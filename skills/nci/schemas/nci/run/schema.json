@@ -13,6 +13,9 @@
 		},
 		"yes_no": {
 			"values": ["yes", "no"]
+		},
+		"scope": {
+			"values": ["changes", "reads", "batons", "hands_over", "decides"]
 		}
 	},
 	"sections": {
@@ -308,6 +311,41 @@
 						"command": {
 							"type": "string"
 						}
+					}
+				}
+			}
+		},
+		"scope": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "kind", "what"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"kind": {
+							"type": "enum",
+							"enum": "scope"
+						},
+						"what": {
+							"type": "text"
+						}
+					}
+				}
+			}
+		},
+		"paused": {
+			"shape": {
+				"type": "object",
+				"required": ["why", "at"],
+				"fields": {
+					"why": {
+						"type": "text"
+					},
+					"at": {
+						"type": "string"
 					}
 				}
 			}
