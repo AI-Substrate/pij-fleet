@@ -488,7 +488,10 @@ function budgetSpent(run) {
 		};
 	}
 	const first = run.generations[0];
-	const used = first ? minutesSince(metaOf(first).started) : 0;
+	const paused = section(run.doc, "paused");
+	// Time on hold is nobody's work.
+	const held = (run.meta.held_minutes ?? 0) + (paused ? minutesSince(paused.at) : 0);
+	const used = first ? Math.max(0, round(minutesSince(metaOf(first).started) - held)) : 0;
 	return { spent: used >= budget, text: `${used} of ${budget} minutes` };
 }
 
@@ -636,6 +639,7 @@ function open(dir, options) {
 		writeDoc(run.path, run.doc);
 	}
 	if (paused) {
+		run.meta.held_minutes = round((run.meta.held_minutes ?? 0) + minutesSince(paused.at));
 		run.doc.sections = run.doc.sections.filter((entry) => entry.name !== "paused");
 		const said = section(run.doc, "human_said");
 		said.push({
@@ -658,11 +662,13 @@ function pause(dir, options) {
 	const run = loadRun(dir);
 	const last = run.generations.at(-1);
 	if (last && isBlank(metaOf(last).closed)) refuse(`${last.name} is open; close it first`);
-	run.doc.sections = run.doc.sections.filter((entry) => entry.name !== "paused");
-	run.doc.sections.push({
-		name: "paused",
-		value: { why: options.why, at: new Date().toISOString() },
-	});
+	const paused = section(run.doc, "paused");
+	if (paused) paused.why = options.why;
+	else
+		run.doc.sections.push({
+			name: "paused",
+			value: { why: options.why, at: new Date().toISOString() },
+		});
 	writeDoc(run.path, run.doc);
 	return `${run.meta.name} is on hold; other runs may now change what it changed. Commit run.dd.json and run.dd.md.`;
 }
@@ -914,6 +920,7 @@ function close(dir) {
 	const budget = budgetSpent(run);
 	return [
 		worthWarning(run, generation),
+		wishText(run),
 		`${generation.name} closed after ${meta.minutes} minutes${inGit ? `, tagged ${tag}` : ", not in git"}; now commit the run folder`,
 		retired ? `no longer needed for review: ${metaOf(retired).seat} (${retired.name})` : undefined,
 		budget.spent
@@ -971,7 +978,8 @@ function finish(dir, options) {
 			.map((seat) => seat.seat)
 			.filter((seat) => !isBlank(seat)),
 	];
-	return `${run.meta.name} finished (${options.why}) after ${budget.text}\nclose these seats: ${seats.join(", ")}\nnow commit run.dd.json, run.dd.md and index.html, then send the human ${report} and what they still have to judge`;
+	const wishes = wishText(run);
+	return `${run.meta.name} finished (${options.why}) after ${budget.text}\nclose these seats: ${seats.join(", ")}\nnow commit run.dd.json, run.dd.md and index.html, then send the human ${report} and what they still have to judge${wishes ? `\nsend the prime what is still open, so that it outlives this run; ${wishes}` : ""}`;
 }
 
 function update(dir) {
@@ -1029,6 +1037,32 @@ function measureAll(dir) {
 	return [...missing.map((what) => `not measured: ${what}`), remakePage(dir)].join("\n");
 }
 
+/** What the run asked of tools it doesn't own, and what is still to do about each. None of it ever stops a run. */
+function wishLines(run) {
+	return (section(run.doc, "wishes") ?? []).flatMap((wish) => {
+		const hits = new Set((wish.hit_by ?? "").match(/g\d{3,}/g));
+		const what = `${wish.id} ${wish.kind}, ${wish.tool}: ${wish.needed} (${wish.cost}; ${[...hits].join(", ")})`;
+		if (!isBlank(wish.answer))
+			return isBlank(wish.helped) ? [`${what}\n    answered: ${wish.answer}; did it help?`] : [];
+		if (!isBlank(wish.sent)) {
+			const days = Math.floor(minutesSince(wish.sent) / 1440);
+			return [
+				`${what}\n    no answer yet from ${wish.to || "its owner"}, sent ${days > 0 ? `${days} days ago` : "today"}`,
+			];
+		}
+		return wish.kind === "wish" && hits.size < 2
+			? [`${what}\n    wait: send it when a second generation hits it`]
+			: [`${what}\n    SEND IT: ${wish.kind === "fault" ? "to the tool's owner" : "to the prime"}`];
+	});
+}
+
+const wishText = (run) => {
+	const lines = wishLines(run);
+	return lines.length > 0
+		? `wishes for shared tools (${page("slowest")}):\n${lines.map((line) => `  ${line}`).join("\n")}`
+		: undefined;
+};
+
 function makerText(run, index) {
 	const maker = makerFor(run, index);
 	return [maker.harness, maker.model, maker.effort].filter(Boolean).join(" ");
@@ -1049,6 +1083,8 @@ function status(dir) {
 	const hold = section(run.doc, "paused");
 	if (hold) lines.push(`on hold since ${hold.at}: ${hold.why}`);
 	lines.push(...scopeLines(run.doc));
+	const wishes = wishText(run);
+	if (wishes) lines.push(wishes);
 	const ended = section(run.doc, "finish");
 	if (ended) lines.push(`finished (${ended.why}); still to judge: ${ended.judge}`);
 	for (const generation of run.generations) {

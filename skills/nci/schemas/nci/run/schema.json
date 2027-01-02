@@ -16,6 +16,9 @@
 		},
 		"scope": {
 			"values": ["changes", "reads", "batons", "hands_over", "decides"]
+		},
+		"wish": {
+			"values": ["fault", "wish", "promote"]
 		}
 	},
 	"sections": {
@@ -70,6 +73,9 @@
 						"type": "string"
 					},
 					"max_passes": {
+						"type": "number"
+					},
+					"held_minutes": {
 						"type": "number"
 					}
 				}
@@ -310,6 +316,12 @@
 						},
 						"command": {
 							"type": "string"
+						},
+						"before": {
+							"type": "string"
+						},
+						"dropped": {
+							"type": "text"
 						}
 					}
 				}
@@ -346,6 +358,51 @@
 					},
 					"at": {
 						"type": "string"
+					}
+				}
+			}
+		},
+		"wishes": {
+			"shape": {
+				"type": "array",
+				"items": {
+					"type": "object",
+					"required": ["id", "kind", "tool", "needed", "cost", "hit_by"],
+					"fields": {
+						"id": {
+							"type": "string"
+						},
+						"kind": {
+							"type": "enum",
+							"enum": "wish"
+						},
+						"tool": {
+							"type": "string"
+						},
+						"needed": {
+							"type": "text"
+						},
+						"cost": {
+							"type": "string"
+						},
+						"hit_by": {
+							"type": "string"
+						},
+						"stopgap": {
+							"type": "string"
+						},
+						"sent": {
+							"type": "string"
+						},
+						"to": {
+							"type": "string"
+						},
+						"answer": {
+							"type": "text"
+						},
+						"helped": {
+							"type": "text"
+						}
 					}
 				}
 			}
