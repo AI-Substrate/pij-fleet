@@ -9,6 +9,7 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -594,6 +595,10 @@ function open(dir, options) {
 			`${run.meta.name} is on hold (${paused.why}); to go on give --said "<the human's words>"`,
 		);
 	const { problems, notes } = besideOthers(dir, gitRoot(dir), run.doc);
+	if (isBlank(run.meta.commit_prefix) && checksMessages(gitRoot(dir)))
+		notes.push(
+			"this repository checks commit messages (a commit-msg hook), and the run has no meta/commit_prefix. If commits must name their job, set it now, before the seat commits",
+		);
 	refuseWith(`${run.meta.name} can't run beside the others yet (${page("beside")})`, problems);
 
 	const slowest = last ? slowestAnswer(last, options) : undefined;
@@ -654,7 +659,7 @@ function open(dir, options) {
 	mkdirSync(folder);
 	cpSync(join(dir, "instructions.md"), join(dir, "history", `instructions-${name}.md`));
 	writeDoc(join(folder, "generation.dd.json"), doc);
-	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}\nthe seat reads: ${page("make")}${options.tool ? ` and ${page("tool")}` : ""}\nits reviewers read: ${page("review")}${options.tool ? ` and ${page("tool")}` : ""}${notes.map((note) => `\nNOTE: ${note}`).join("")}`;
+	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}${isBlank(run.meta.commit_prefix) ? "" : `\ntell the seat: every commit begins with "${run.meta.commit_prefix.trim()} ${run.meta.name} ${name}"`}\nthe seat reads: ${page("make")}${options.tool ? ` and ${page("tool")}` : ""}\nits reviewers read: ${page("review")}${options.tool ? ` and ${page("tool")}` : ""}${notes.map((note) => `\nNOTE: ${note}`).join("")}`;
 }
 
 function pause(dir, options) {
@@ -670,7 +675,7 @@ function pause(dir, options) {
 			value: { why: options.why, at: new Date().toISOString() },
 		});
 	writeDoc(run.path, run.doc);
-	return `${run.meta.name} is on hold; other runs may now change what it changed. Commit run.dd.json and run.dd.md.`;
+	return `${run.meta.name} is on hold; other runs may now change what it changed. Commit run.dd.json and run.dd.md${commitAs(run, "on hold")}.`;
 }
 
 /** Everything the schema marks required that is still empty or pending. */
@@ -695,6 +700,21 @@ function blanks(doc, schema) {
 		}
 	}
 	return missing;
+}
+
+/** How a commit of this run begins, in a repository that wants every commit to name its job. */
+const commitAs = (run, what) =>
+	isBlank(run.meta.commit_prefix)
+		? ""
+		: ` as "${run.meta.commit_prefix.trim()} ${run.meta.name} ${what}"`;
+
+/** Git runs a commit-msg hook only when it may be executed; core.hooksPath is already in the path git gives. */
+function checksMessages(root) {
+	const hook = resolve(
+		root,
+		command("git", ["rev-parse", "--git-path", "hooks/commit-msg"], root).out,
+	);
+	return existsSync(hook) && (statSync(hook).mode & 0o111) !== 0;
 }
 
 /** The commit a generation names, or undefined when it says git can't hold the work. */
@@ -921,7 +941,7 @@ function close(dir) {
 	return [
 		worthWarning(run, generation),
 		wishText(run),
-		`${generation.name} closed after ${meta.minutes} minutes${inGit ? `, tagged ${tag}` : ", not in git"}; now commit the run folder`,
+		`${generation.name} closed after ${meta.minutes} minutes${inGit ? `, tagged ${tag}` : ", not in git"}; now commit the run folder${commitAs(run, `${generation.name} closed`)}`,
 		retired ? `no longer needed for review: ${metaOf(retired).seat} (${retired.name})` : undefined,
 		budget.spent
 			? `budget used up (${budget.text}): look at the whole once more, then finish the run: ${page("close")}`
@@ -979,7 +999,7 @@ function finish(dir, options) {
 			.filter((seat) => !isBlank(seat)),
 	];
 	const wishes = wishText(run);
-	return `${run.meta.name} finished (${options.why}) after ${budget.text}\nclose these seats: ${seats.join(", ")}\nnow commit run.dd.json, run.dd.md and index.html, then send the human ${report} and what they still have to judge${wishes ? `\nsend the prime what is still open, so that it outlives this run; ${wishes}` : ""}`;
+	return `${run.meta.name} finished (${options.why}) after ${budget.text}\nclose these seats: ${seats.join(", ")}\nnow commit run.dd.json, run.dd.md and index.html${commitAs(run, "finished")}, then send the human ${report} and what they still have to judge${wishes ? `\nsend the prime what is still open, so that it outlives this run; ${wishes}` : ""}`;
 }
 
 function update(dir) {
@@ -1019,7 +1039,7 @@ function update(dir) {
 	if (!existsSync(join(dir, "report.md")))
 		cpSync(join(skill, "templates/report.md"), join(dir, "report.md"));
 	writeDoc(run.path, run.doc);
-	return `${run.meta.name} now has the installed nci; commit its folder and ${formFolder(dir, run)}, and tell every open seat to read its page again`;
+	return `${run.meta.name} now has the installed nci; commit its folder and ${formFolder(dir, run)}${commitAs(run, "moved to the installed nci")}, and tell every open seat to read its page again`;
 }
 
 /** Hands a command to the run's own nci, if this isn't it. */
