@@ -1,6 +1,6 @@
 // The telemetry page of a run: one static file, made from the forms and telemetry.json.
 // Numbers come from Unisphere by way of telemetry.json. Nothing here reads a session log.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 const UNKNOWN = '<span class="unknown">unknown</span>';
@@ -71,51 +71,97 @@ function windowCells(numbers) {
 		.join("");
 }
 
-/** Tools the form says went unused that ran, and tools it says helped that never ran. */
-export function disagreements(generations, measured) {
-	return generations.flatMap(({ name, doc }) => {
-		const ran = measured[name]?.own?.run_tools;
-		if (!ran) return [];
-		return (section(doc, "inherited") ?? []).flatMap((row) =>
-			[...row.what.matchAll(/([\w-]+)\.py\b/g)].flatMap(([file, tool]) => {
-				if (!row.what.includes(`tools/${file}`)) return [];
-				if (row.result === "unused" && ran[tool])
-					return [`${name} says ${file} went unused, but the log shows it ran (${ran[tool]}).`];
-				if (row.result === "helped" && !ran[tool])
-					return [`${name} says ${file} helped, but no run of it was seen. It may have read it.`];
-				return [];
-			}),
-		);
+const toolName = (path) => basename(path).replace(/\.\w+$/, "");
+
+/**
+ * How often each generation ran each tool, in its own work. A tool that counts its own use is exact;
+ * for the others it is what telemetry saw in the commands. Undefined: nobody knows.
+ */
+function toolRuns(dir, generations, measured) {
+	const path = join(dir, "tools/used.tsv");
+	const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : [];
+	const uses = lines.map((line) => {
+		const [at, seat, tool] = line.split("\t");
+		return { at: Date.parse(at), seat, tool: toolName(tool ?? "") };
 	});
+	const counted = new Set(uses.map(({ tool }) => tool));
+	const runs = new Map(
+		generations.map(({ name, doc }) => {
+			const { seat, started, closed } = section(doc, "meta");
+			// The log has whole seconds, so a use in the first second would seem to come before the start.
+			const from = Math.floor(Date.parse(started) / 1000) * 1000;
+			const to = closed ? Date.parse(closed) : Number.POSITIVE_INFINITY;
+			const own = uses.filter((use) => use.seat === seat && use.at >= from && use.at <= to);
+			const seen = measured[name]?.own?.run_tools;
+			return [
+				name,
+				(tool) =>
+					counted.has(tool)
+						? Math.max(own.filter((use) => use.tool === tool).length, seen?.[tool] ?? 0)
+						: seen && (seen[tool] ?? 0),
+			];
+		}),
+	);
+	const names = new Set(counted);
+	for (const { name } of generations)
+		for (const tool of Object.keys(measured[name]?.own?.run_tools ?? {})) names.add(tool);
+	return { names: [...names], of: (name, tool) => runs.get(name)(tool) };
 }
 
-function toolTable(generations, measured) {
+/** The files of the run's own tools: what is in its folder, and what the forms list there. */
+function toolFiles(dir, generations) {
+	const folder = join(dir, "tools");
+	const there = existsSync(folder) ? readdirSync(folder) : [];
+	const listed = generations
+		.flatMap(({ doc }) => section(doc, "tools_made") ?? [])
+		.filter(({ path }) => /(^|\/)tools\/[^/]+$/.test(path ?? ""))
+		.map(({ path }) => basename(path));
+	return [...new Set([...there, ...listed])].filter(
+		(file) => !["count-use", "used.tsv", "__pycache__"].includes(file),
+	);
+}
+
+/** Tools the form says went unused that ran, and tools it says helped that never ran. */
+function disagreements(dir, generations, runs) {
+	const files = toolFiles(dir, generations);
+	return generations.flatMap(({ name, doc }) =>
+		(section(doc, "inherited") ?? []).flatMap((row) => {
+			const words = row.what.split(/[\s,;()`]+/).map((word) => word.replace(/[.:]+$/, ""));
+			return files
+				.filter((file) => words.some((word) => word.endsWith(`tools/${file}`)))
+				.flatMap((file) => {
+					const ran = runs.of(name, toolName(file));
+					if (row.result === "unused" && ran > 0)
+						return [`${name} says ${file} went unused, but it ran (${ran}).`];
+					if (row.result === "helped" && ran === 0)
+						return [`${name} says ${file} helped, but no run of it was seen. It may have read it.`];
+					return [];
+				});
+		}),
+	);
+}
+
+function toolTable(generations, runs) {
 	const names = generations.map(({ name }) => name);
 	const madeBy = new Map();
 	for (const { name, doc } of generations) {
 		for (const tool of section(doc, "tools_made") ?? []) {
-			const key = basename(tool.path).replace(/\.\w+$/, "");
+			const key = toolName(tool.path);
 			if (!madeBy.has(key)) madeBy.set(key, name);
-		}
-	}
-	const used = new Map();
-	for (const name of names) {
-		for (const [tool, runs] of Object.entries(measured[name]?.own?.run_tools ?? {})) {
-			used.set(tool, { ...used.get(tool), [name]: runs });
 		}
 	}
 	// A later seat lists a tool it only changed; if somebody ran it earlier, that seat didn't make it.
 	for (const [tool, maker] of madeBy) {
-		const first = names.findIndex((name) => used.get(tool)?.[name]);
+		const first = names.findIndex((name) => runs.of(name, tool) > 0);
 		if (first >= 0 && first < names.indexOf(maker)) madeBy.delete(tool);
 	}
-	if (used.size === 0) return "<p>No tool runs have been measured yet.</p>";
+	if (runs.names.length === 0) return "<p>No tool runs have been measured yet.</p>";
 	const later = (tool) => {
 		const from = madeBy.has(tool) ? names.indexOf(madeBy.get(tool)) + 1 : 0;
-		const after = names.slice(from).filter((name) => measured[name]?.own?.run_tools);
-		return [after.filter((name) => used.get(tool)[name]).length, after.length];
+		const after = names.slice(from).filter((name) => runs.of(name, tool) !== undefined);
+		return [after.filter((name) => runs.of(name, tool) > 0).length, after.length];
 	};
-	const rows = [...used.keys()].sort((a, b) => later(b)[0] - later(a)[0] || a.localeCompare(b));
+	const rows = runs.names.sort((a, b) => later(b)[0] - later(a)[0] || a.localeCompare(b));
 	return `<div class="scroll"><table class="grid">
 <thead><tr><th scope="col">Tool</th><th scope="col">Made by</th><th scope="col">Later generations that ran it</th>${names.map((name) => `<th scope="col">${name}</th>`).join("")}</tr></thead>
 <tbody>${rows
@@ -123,9 +169,8 @@ function toolTable(generations, measured) {
 			const [ran, could] = later(tool);
 			return `<tr><th scope="row">${html(tool)}</th><td>${madeBy.get(tool) ?? "there at the start"}</td><td>${ran} of ${could}</td>${names
 				.map((name) => {
-					const runs = used.get(tool)[name];
-					const seen = measured[name]?.own?.run_tools;
-					return `<td${runs ? ' class="ran"' : ""}>${seen ? (runs ?? "") : UNKNOWN}</td>`;
+					const ran = runs.of(name, tool);
+					return `<td${ran ? ' class="ran"' : ""}>${show(ran, (value) => value || "")}</td>`;
 				})
 				.join("")}</tr>`;
 		})
@@ -168,6 +213,8 @@ function details(dir, { name, doc }, measured) {
 	const numbers = measured[name];
 	const work = section(doc, "work") ?? {};
 	const experience = section(doc, "experience") ?? {};
+	const slowest = section(doc, "slowest");
+	const tool = section(doc, "tool");
 	const heads = ["", "Started", "Ready", "Reviewed", "Time", ...WINDOW_HEADS];
 	const row = (label, started, made, reviewed, wall, window) =>
 		`<tr><th scope="row">${label}</th><td>${show(started, clock)}</td><td>${made}</td><td>${show(reviewed, clock)}</td><td>${show(wall, minutes)}</td>${windowCells(window)}</tr>`;
@@ -183,6 +230,8 @@ ${passes
 	.filter((pass) => known(pass.todo))
 	.map((pass) => `<p><b>Pass ${pass.n} was for:</b> ${html(pass.todo)}</p>`)
 	.join("")}
+${slowest ? `<p><b>Number one slowdown before it:</b> ${html(slowest.what)}, ${html(slowest.costs)}. ${html(slowest.answer)}</p>` : ""}
+${tool ? `<p><b>The tool:</b> ${html(tool.now)} before, ${html(tool.beat)} wanted, ${show(tool.after)} after.</p>` : ""}
 ${known(experience.slowed) ? `<p><b>Slowed by:</b> ${html(experience.slowed)}</p>` : ""}
 ${known(experience.gift) ? `<p><b>Left for the next:</b> ${html(experience.gift)}</p>` : ""}
 ${files(dir, name, doc)}
@@ -222,13 +271,16 @@ addEventListener("hashchange",open);open();
 /** Writes index.html for a run, from its forms and, where there is one, its telemetry.json. */
 export function writePage(dir, { doc, meta, generations }) {
 	const path = join(dir, "telemetry.json");
-	const measured = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).generations : {};
+	const { generations: measured = {}, seat_0: seat0 } = existsSync(path)
+		? JSON.parse(readFileSync(path, "utf8"))
+		: {};
 	const largest = Math.max(
 		1,
 		...generations.map(({ name }) => measured[name]?.own?.context_at_end ?? 0),
 	);
 	const closed = generations.filter((generation) => known(section(generation.doc, "meta").closed));
 	const done = closed.filter((generation) => section(generation.doc, "work")?.done === "yes");
+	const tools = closed.filter((generation) => section(generation.doc, "tool"));
 	const total = closed.reduce(
 		(sum, generation) => sum + section(generation.doc, "meta").minutes,
 		0,
@@ -246,7 +298,7 @@ export function writePage(dir, { doc, meta, generations }) {
 		const own = measured[name]?.own;
 		const context = (value) =>
 			`<div class="bar"><i style="width:${((value / largest) * 4).toFixed(2)}rem"></i>${thousands(value)}</div>`;
-		return `<tr><th scope="row"><a href="#${name}">${name}</a></th><td>${html(form.model || form.harness)}</td><td class="focus">${show(work.focus)}</td><td>${known(form.closed) ? `${show(work.against_best)}${work.done === "yes" ? ", done" : ""}` : "open"}</td><td>${show(form.started, clock)}${known(form.closed) ? ` to ${clock(form.closed)}` : ""}</td><td>${known(form.closed) ? minutes(form.minutes * 60) : ""}</td><td>${minutes(handsOn(generation) * 60)}</td><td>${form.passes}</td><td>${show(own?.tool_calls, whole)}</td><td>${show(own?.failed, whole)}</td><td>${show(own?.context_after_5m, thousands)}</td><td>${show(own?.context_at_end, context)}</td></tr>`;
+		return `<tr><th scope="row"><a href="#${name}">${name}</a></th><td>${html(form.model || form.harness)}</td><td class="focus">${section(generation.doc, "tool") ? "<b>A tool.</b> " : ""}${show(work.focus)}</td><td>${known(form.closed) ? `${show(work.against_best)}${work.done === "yes" ? ", done" : ""}` : "open"}</td><td>${show(form.started, clock)}${known(form.closed) ? ` to ${clock(form.closed)}` : ""}</td><td>${known(form.closed) ? minutes(form.minutes * 60) : ""}</td><td>${minutes(handsOn(generation) * 60)}</td><td>${form.passes}</td><td>${show(own?.tool_calls, whole)}</td><td>${show(own?.failed, whole)}</td><td>${show(own?.context_after_5m, thousands)}</td><td>${show(own?.context_at_end, context)}</td></tr>`;
 	});
 	const heads = [
 		"",
@@ -262,7 +314,8 @@ export function writePage(dir, { doc, meta, generations }) {
 		"Context at 5 min",
 		"Context at close",
 	];
-	const wrong = disagreements(generations, measured);
+	const runs = toolRuns(dir, generations, measured);
+	const wrong = disagreements(dir, generations, runs);
 	const title = `${meta.name}: telemetry`;
 	writeFileSync(
 		join(dir, "index.html"),
@@ -270,17 +323,18 @@ export function writePage(dir, { doc, meta, generations }) {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${html(title)}</title><style>${STYLE}</style></head><body>
 <h1>${html(meta.name)}</h1>
 <p>${html(meta.goal)}</p>
-<p>${closed.length} generations closed, ${done.length} called done, ${(total / 60).toFixed(1)} hours in them.${finish ? ` The run is finished (${html(finish.why)}).` : ""} ${existsSync(join(dir, "report.md")) ? '<a href="report.md">What the run found</a>' : ""}</p>
+<p>${closed.length} generations closed, ${tools.length > 0 ? `${tools.length} of them on tools, ` : ""}${done.length} called done, ${(total / 60).toFixed(1)} hours in them.${finish ? ` The run is finished (${html(finish.why)}).` : ""} ${existsSync(join(dir, "report.md")) ? '<a href="report.md">What the run found</a>' : ""}</p>
 ${finish ? `<p><b>Still to judge:</b> ${html(finish.judge)}</p>` : ""}
+<p>Seat 0's context: ${show(seat0?.context_at_start, thousands)} when the first generation opened, ${show(seat0?.context_at_end, thousands)} now.</p>
 <h2>Generations</h2>
 <div class="scroll"><table><thead><tr>${heads.map((head) => `<th scope="col">${head}</th>`).join("")}</tr></thead><tbody>
 ${rows.join("\n")}
 </tbody></table></div>
 <p>Calls and context cover a generation's own work, from start to close. Its later work as a reviewer is listed apart, further down.</p>
 <h2>Are the run's tools used again?</h2>
-${toolTable(generations, measured)}
-<p>Runs seen in the commands. A tool started from inside another script isn't seen, so these can be too low.</p>
-${wrong.length > 0 ? `<h2>Where a form and the log disagree</h2><ul>${wrong.map((line) => `<li>${html(line)}</li>`).join("")}</ul>` : ""}
+${toolTable(generations, runs)}
+<p>Tools that count their own use are exact. For others it is what was seen in the commands: one started from inside another script isn't seen, so these can be too low.</p>
+${wrong.length > 0 ? `<h2>Where a form and the record disagree</h2><ul>${wrong.map((line) => `<li>${html(line)}</li>`).join("")}</ul>` : ""}
 <h2>Each generation</h2>
 ${generations.map((generation) => details(dir, generation, measured)).join("\n")}
 <script>${SCRIPT}</script>

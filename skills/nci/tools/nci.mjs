@@ -22,7 +22,10 @@ const USAGE = `nci: run a creative task as a chain of small-context generations
 
   nci init <run> --goal "<the human's words>" [--generations N | --minutes N] [--previous N] [--passes N] [--seat <seat 0>]
            [--maker <harness>[:<model>[:<rounds>[:<effort>]]]]...
-  nci open <run> --seat <seat>     start the next generation
+  nci open <run> --seat <seat>     start the next generation; from the second on, also:
+           --slowest "<the number one slowdown>" --costs "<minutes and commands>"
+           and --leave "<why not fix it now>", or --tool "<what a tool must do>" --beat "<the number to beat>"
+  nci show <run>                   the last generation in one look: what changed, reviews, what is missing, what it cost
   nci lap <run> --kind <kind> --what "<text>"           record the time since the last mark
   nci time <run> --kind <kind> --what "<text>" -- <cmd>  run a command and record how long it took
   nci ready <run>                  the maker says this pass is ready to review
@@ -80,6 +83,8 @@ function pin(dir, skill, doc) {
 	rmSync(own, { recursive: true, force: true });
 	for (const file of skillFiles(skill)) cpSync(join(skill, file), join(own, file));
 	doc.dd.schema = `nci-${section(doc, "meta").name}/run`;
+	mkdirSync(join(dir, "tools"), { recursive: true });
+	cpSync(join(skill, "templates/count-use"), join(dir, "tools/count-use"));
 	const forms = formFolder(dir, { doc });
 	rmSync(forms, { recursive: true, force: true });
 	cpSync(join(skill, "schemas/nci"), forms, { recursive: true });
@@ -197,7 +202,7 @@ function timing(generation) {
 /** The warning seat 0 acts on: too little work for the building and waiting around it. */
 function worthWarning(run, generation) {
 	const { handsOn, waiting } = timing(generation);
-	if (waiting < 1 || waiting < handsOn * WAIT_RATIO) return undefined;
+	if (isTool(generation) || waiting < 1 || waiting < handsOn * WAIT_RATIO) return undefined;
 	const { against_best: result, done } = section(generation.doc, "work") ?? {};
 	// Looking and changing nothing is all wait and no work, and that is fine.
 	if (result === "unchanged") return undefined;
@@ -380,12 +385,55 @@ function makerFor(run, index) {
 	return turns.length === 0 ? refuse("run.dd.json has no makers") : turns[index % turns.length];
 }
 
+/** A generation that made a tool while the work waited. */
+const isTool = (generation) => section(generation.doc, "tool") !== undefined;
+
+/** What the last generation lost most time to, and what is done about it. Refuses until seat 0 has said. */
+function slowestAnswer(last, options) {
+	const given = (name) => !isBlank(options[name]);
+	const wanted = [
+		...(given("slowest") ? [] : ['--slowest "<the number one slowdown, in a word or two>"']),
+		...(given("costs") ? [] : ['--costs "<minutes and repeated commands>"']),
+		...(given("tool") === given("leave")
+			? ['either --tool "<what a tool must do>" --beat "<the number>", or --leave "<why not now>"']
+			: []),
+		...(given("tool") && !given("beat") ? ['--beat "<the number the tool must beat>"'] : []),
+	];
+	refuseWith(
+		`what slowed ${last.name} most? See nci show and ${page("slowest")}`,
+		wanted.map((want) => `give ${want}`),
+	);
+	if (options.tool && isTool(last) && !given("said"))
+		refuse(
+			`${last.name} made a tool already; the work comes next, unless the human says so: --said "<their words>"`,
+		);
+	const same = (text) => text?.trim().toLowerCase();
+	if (
+		options.leave &&
+		!isTool(last) &&
+		!given("said") &&
+		same(section(last.doc, "slowest")?.what) === same(options.slowest)
+	) {
+		refuse(
+			`"${options.slowest}" was number one last time too, and nobody fixed it: give --tool and --beat, or the human's words with --said`,
+		);
+	}
+	return {
+		what: options.slowest,
+		costs: options.costs,
+		answer: options.tool ? `a tool: ${options.tool}` : options.leave,
+		...(given("said") ? { said: options.said } : {}),
+	};
+}
+
 function budgetSpent(run) {
 	const { budget_kind: kind, budget } = run.meta;
 	if (kind === "generations") {
+		const tools = run.generations.filter(isTool).length;
+		const used = run.generations.length - tools;
 		return {
-			spent: run.generations.length >= budget,
-			text: `${run.generations.length} of ${budget} generations`,
+			spent: used >= budget,
+			text: `${used} of ${budget} generations${tools > 0 ? `, and ${tools} on tools` : ""}`,
 		};
 	}
 	const first = run.generations[0];
@@ -460,7 +508,6 @@ function init(dir, options) {
 	const schemas = pin(dir, SKILL, doc);
 	mkdirSync(join(dir, "generations"), { recursive: true });
 	mkdirSync(join(dir, "history"), { recursive: true });
-	mkdirSync(join(dir, "tools"), { recursive: true });
 	writeFileSync(
 		join(dir, ".gitignore"),
 		`# Pictures and films stay on this machine.\n${KEPT_OUT_OF_GIT.map((type) => `*.${type}\n`).join("")}`,
@@ -477,8 +524,13 @@ function open(dir, options) {
 	const last = run.generations.at(-1);
 	if (last && isBlank(metaOf(last).closed)) refuse(`${last.name} is still open; close it first`);
 	const budget = budgetSpent(run);
+	// A tool for work that is over helps nobody, so a spent budget stops a tool generation too.
 	if (budget.spent)
 		refuse(`the budget is used up (${budget.text}); raise meta/budget in run.dd.json to go on`);
+
+	const slowest = last ? slowestAnswer(last, options) : undefined;
+	if (!last && options.tool)
+		refuse("the first generation does the work; nothing has been slow yet");
 
 	const index = run.generations.length;
 	const name = genId(index + 1);
@@ -494,6 +546,16 @@ function open(dir, options) {
 		started: new Date().toISOString(),
 	});
 	markPass(doc, { start: 1 });
+	if (slowest) doc.sections.push({ name: "slowest", value: slowest });
+	if (options.tool) {
+		const { tool: must, costs: now, beat } = options;
+		doc.sections.push({ name: "tool", value: { must, now, beat, after: "", met: "pending" } });
+		Object.assign(section(doc, "work"), {
+			focus: must,
+			focus_from: "seat-0",
+			against_best: "unchanged",
+		});
+	}
 	if (section(run.doc, "finish")) {
 		// The human asked for another round of a finished run.
 		run.doc.sections = run.doc.sections.filter((entry) => entry.name !== "finish");
@@ -503,7 +565,7 @@ function open(dir, options) {
 	mkdirSync(folder);
 	cpSync(join(dir, "instructions.md"), join(dir, "history", `instructions-${name}.md`));
 	writeDoc(join(folder, "generation.dd.json"), doc);
-	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}\nthe seat reads: ${page("make")}\nits reviewers read: ${page("review")}`;
+	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}\nthe seat reads: ${page("make")}${options.tool ? ` and ${page("tool")}` : ""}\nits reviewers read: ${page("review")}${options.tool ? ` and ${page("tool")}` : ""}`;
 }
 
 /** Everything the schema marks required that is still empty or pending. */
@@ -530,9 +592,14 @@ function blanks(doc, schema) {
 	return missing;
 }
 
-function close(dir) {
-	const run = loadRun(dir);
-	const generation = openGeneration(run);
+/** The commit a generation names, or undefined when it says git can't hold the work. */
+const commitOf = (generation) => {
+	const commit = section(generation.doc, "work")?.commit ?? "";
+	return /^none\b/i.test(commit) ? undefined : commit;
+};
+
+/** Everything that still keeps a generation from closing. */
+function closeProblems(dir, run, generation) {
 	const index = run.generations.length - 1;
 	const meta = metaOf(generation);
 	const root = gitRoot(dir);
@@ -585,7 +652,25 @@ function close(dir) {
 		const places = [root, dir, dirname(generation.file)];
 		if (!isBlank(tool.path) && !places.some((place) => existsSync(resolve(place, tool.path))))
 			problems.push(`tool ${tool.id} is missing: ${tool.path}`);
+		// Only the run's own tools count their use, and only since a run has count-use.
+		const own = places
+			.map((place) => resolve(place, tool.path ?? ""))
+			.find((path) => dirname(path) === resolve(dir, "tools") && existsSync(path));
+		if (
+			own &&
+			existsSync(join(dir, "tools/count-use")) &&
+			!readFileSync(own, "utf8").includes("count-use")
+		) {
+			problems.push(
+				`tool ${tool.id} doesn't count its use: it first runs ${join(dir, "tools/count-use")} ${basename(own).replace(/\.\w+$/, "")}`,
+			);
+		}
 	}
+	if (
+		section(generation.doc, "tool")?.met === "yes" &&
+		isBlank(section(generation.doc, "tools_made"))
+	)
+		problems.push("tool/met is yes, but tools_made lists no tool");
 
 	const late = unrecordedTime(generation);
 	if (late) problems.push(late);
@@ -610,11 +695,9 @@ function close(dir) {
 		);
 	}
 
-	const commit = section(generation.doc, "work")?.commit ?? "";
-	const inGit = !/^none\b/i.test(commit);
+	const commit = commitOf(generation);
 	if (
 		!isBlank(commit) &&
-		inGit &&
 		!command(
 			"git",
 			["rev-parse", "--verify", "--quiet", "--end-of-options", `${commit}^{commit}`],
@@ -625,7 +708,71 @@ function close(dir) {
 			`work/commit "${commit}" is not a commit here (use "none: <why>" when git can't hold the work)`,
 		);
 	}
-	refuseWith(`${generation.name} cannot close yet`, problems);
+	return problems;
+}
+
+/** Where a generation's minutes went, biggest first, from the steps in its form. */
+function costs(generation) {
+	const steps = section(generation.doc, "steps") ?? [];
+	const byKind = new Map();
+	for (const step of steps) byKind.set(step.kind, (byKind.get(step.kind) ?? 0) + step.minutes);
+	const list = (entries) =>
+		entries
+			.sort(([, a], [, b]) => b - a)
+			.slice(0, 3)
+			.map(([what, minutes]) => `${what} ${round(minutes)}m`)
+			.join(", ") || "nothing recorded";
+	return [
+		`cost most, by kind: ${list([...byKind])}`,
+		`longest steps: ${list(steps.map((step) => [step.what.slice(0, 80), step.minutes]))}`,
+	];
+}
+
+function show(dir) {
+	const run = loadRun(dir);
+	const generation = run.generations.at(-1);
+	if (!generation) refuse("no generation was ever opened");
+	const meta = metaOf(generation);
+	const work = section(generation.doc, "work") ?? {};
+	const root = gitRoot(dir);
+	const until = isBlank(meta.closed) ? [] : [`--until=${meta.closed}`];
+	const log = command(
+		"git",
+		["log", "--format=%h %s", `--since=${meta.started}`, ...until],
+		root,
+	).out;
+	const commits = log ? log.split("\n") : [];
+	const reviews = (section(generation.doc, "reviews") ?? []).filter(
+		(review) => review.pass === meta.passes,
+	);
+	const problems = isBlank(meta.closed) ? closeProblems(dir, run, generation) : [];
+	const slowest = section(generation.doc, "slowest");
+	return [
+		`${generation.name}  ${isBlank(meta.closed) ? `open ${minutesSince(meta.started)}m` : `${meta.minutes}m`}  pass ${meta.passes}  ${meta.seat}${isTool(generation) ? "  makes a tool" : ""}`,
+		`focus: ${work.focus || "not written"}`,
+		`against the best: ${work.against_best ?? "pending"}; done: ${work.done ?? "pending"}`,
+		...costs(generation),
+		...(slowest ? [`number one slowdown before it: ${slowest.what} (${slowest.costs})`] : []),
+		`reviews of pass ${meta.passes}: ${reviews.map((review) => `${review.as} ${review.verdict}`).join(", ") || "none"}`,
+		`commits in the repository since it opened: ${commits.length}${commits
+			.slice(0, 5)
+			.map((line) => `\n  ${line.slice(0, 100)}`)
+			.join("")}`,
+		...(problems.length > 0
+			? [`missing before it can close:\n${problems.map((problem) => `  - ${problem}`).join("\n")}`]
+			: []),
+	].join("\n");
+}
+
+function close(dir) {
+	const run = loadRun(dir);
+	const generation = openGeneration(run);
+	refuseWith(`${generation.name} cannot close yet`, closeProblems(dir, run, generation));
+	const index = run.generations.length - 1;
+	const meta = metaOf(generation);
+	const root = gitRoot(dir);
+	const commit = commitOf(generation);
+	const inGit = commit !== undefined;
 
 	const tag = `nci/${run.meta.name}/${generation.name}`;
 	if (inGit) {
@@ -649,7 +796,7 @@ function close(dir) {
 		retired ? `no longer needed for review: ${metaOf(retired).seat} (${retired.name})` : undefined,
 		budget.spent
 			? `budget used up (${budget.text}): look at the whole once more, then finish the run: ${page("close")}`
-			: `is it done, or is something still weak? ${page("close")}\nnext: ${genId(index + 2)} on ${makerText(run, index + 1)} (${budget.text} used)`,
+			: `is it done, or is something still weak? ${page("close")}\n${costs(generation).join("\n")}\nnumber one slowdown: name it, and have a new seat fix it now, or say why not: ${page("slowest")}\nnext: ${genId(index + 2)} on ${makerText(run, index + 1)} (${budget.text} used)`,
 	]
 		.filter(Boolean)
 		.join("\n");
@@ -785,7 +932,7 @@ function status(dir) {
 		const maker = [meta.harness, meta.model].filter(Boolean).join(" ");
 		const split = [...byKind].map(([kind, minutes]) => `${kind} ${round(minutes)}m`).join(", ");
 		lines.push(
-			`${generation.name}  ${meta.closed ? `${meta.minutes}m` : "open"}  ${result}${done}  ${maker}  ${meta.seat}  ${meta.passes} pass${meta.passes === 1 ? "" : "es"}  ${split}`,
+			`${generation.name}  ${meta.closed ? `${meta.minutes}m` : "open"}  ${isTool(generation) ? `a tool, number ${{ yes: "met", no: "not met" }[section(generation.doc, "tool").met] ?? "not measured yet"}` : `${result}${done}`}  ${maker}  ${meta.seat}  ${meta.passes} pass${meta.passes === 1 ? "" : "es"}  ${split}`,
 		);
 		const inherited = section(generation.doc, "inherited") ?? [];
 		const count = (result) => inherited.filter((entry) => entry.result === result).length;
@@ -794,7 +941,7 @@ function status(dir) {
 		);
 		const warning = worthWarning(run, generation);
 		if (warning) lines.push(`  ${warning}`);
-		if (!meta.closed) continue;
+		if (!meta.closed || isTool(generation)) continue;
 		const tally = (totals, key) => {
 			const total = totals.get(key) ?? { count: 0, minutes: 0, better: 0, unchanged: 0, done: 0 };
 			total.count += 1;
@@ -840,6 +987,12 @@ try {
 			what: { type: "string" },
 			seat: { type: "string" },
 			todo: { type: "string" },
+			slowest: { type: "string" },
+			costs: { type: "string" },
+			leave: { type: "string" },
+			tool: { type: "string" },
+			beat: { type: "string" },
+			said: { type: "string" },
 			why: { type: "string" },
 			look: { type: "string" },
 			judge: { type: "string" },
@@ -857,6 +1010,7 @@ try {
 		close,
 		finish,
 		status,
+		show,
 		update,
 		page: remakePage,
 	}[verb];

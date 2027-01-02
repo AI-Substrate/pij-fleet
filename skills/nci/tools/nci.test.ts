@@ -146,8 +146,16 @@ function fill(generation: string, reviewers: string[]): void {
 	for (const as of reviewers) review(generation, as);
 }
 
+/** Opens a generation after the first, with the slowdown named and left for now. */
+function openNext(
+	seat: string,
+	slowest = `thing before ${seat}`,
+): { code: number | null; text: string } {
+	return nci("open", run, "--seat", seat, "--slowest", slowest, "--costs", "4m", "--leave", "rare");
+}
+
 function runGeneration(name: string, reviewers: string[]): void {
-	expect(nci("open", run, "--seat", `maker-${name}`).code).toBe(0);
+	expect(openNext(`maker-${name}`).code).toBe(0);
 	fill(name, reviewers);
 	expect(nci("close", run).text).toContain(`${name} closed`);
 }
@@ -175,12 +183,12 @@ describe("nci", () => {
 		nci("init", run, "--goal", "like the picture", "--previous", "2");
 		runGeneration("g001", ["seat-0"]);
 		runGeneration("g002", ["g001", "seat-0"]);
-		expect(nci("open", run, "--seat", "c").text).toContain("reviewers: g001, g002, seat-0");
+		expect(openNext("c").text).toContain("reviewers: g001, g002, seat-0");
 		fill("g003", ["g002", "seat-0"]);
 		expect(nci("close", run).text).toContain("no review of pass 1 from g001");
 		review("g003", "g001");
 		expect(nci("close", run).text).toContain("no longer needed for review: maker-g001 (g001)");
-		expect(nci("open", run, "--seat", "d").text).toContain("reviewers: g002, g003, seat-0");
+		expect(openNext("d").text).toContain("reviewers: g002, g003, seat-0");
 		expect(git("tag")).toContain("nci/face/g003");
 	});
 
@@ -211,7 +219,7 @@ describe("nci", () => {
 	it("trusts only the seat that made a generation to review as it, and the latest word counts", () => {
 		nci("init", run, "--goal", "like the picture");
 		runGeneration("g001", ["seat-0"]);
-		nci("open", run, "--seat", "b");
+		openNext("b");
 		fill("g002", ["g001", "seat-0"]);
 		edit("g002", (section) => {
 			Object.assign((section("reviews") as Row[])[0] ?? {}, { seat: "someone" });
@@ -306,7 +314,7 @@ describe("nci", () => {
 		expect(refused).toContain("instructions.md hasn't changed");
 
 		writeFileSync(report, good);
-		writeFileSync(join(run, "tools/no.py"), "");
+		writeFileSync(join(run, "tools/no.py"), "# count-use");
 		writeFileSync(join(run, "instructions.md"), "sink the foot");
 		expect(nci("close", run).text).toContain("g001 closed");
 	});
@@ -334,7 +342,7 @@ describe("nci", () => {
 		expect(done.code).toBe(0);
 		expect(done.text).toContain("close these seats: maker-g001");
 		expect(nci("status", run).text).toContain("finished (done); still to judge: the jaw");
-		nci("open", run, "--seat", "b");
+		openNext("b");
 		expect(nci("status", run).text).not.toContain("finished (done)");
 	});
 
@@ -350,7 +358,7 @@ describe("nci", () => {
 				run: "x",
 			});
 		});
-		writeFileSync(join(run, "tools/look.py"), "");
+		writeFileSync(join(run, "tools/look.py"), "# count-use");
 		expect(nci("ready", run).code).toBe(0);
 		review("g001", "seat-0");
 		expect(nci("close", run).text).toContain("g001 closed");
@@ -360,7 +368,7 @@ describe("nci", () => {
 		expect(page()).toContain("No tool runs have been measured yet");
 		expect(page()).toContain("unknown");
 
-		nci("open", run, "--seat", "maker-g002");
+		openNext("maker-g002");
 		edit("g002", (section) => {
 			(section("inherited") as Row[]).push({
 				id: "in-9",
@@ -386,7 +394,7 @@ describe("nci", () => {
 		expect(nci("page", run).text).toContain("index.html");
 		for (const shown of ["1,234", "246k", "226k", "5.9M", "37k", "shell&nbsp;1,200", "1 of 1"])
 			expect(page()).toContain(shown);
-		expect(page()).toContain("g002 says look.py went unused, but the log shows it ran (3).");
+		expect(page()).toContain("g002 says look.py went unused, but it ran (3).");
 		const row =
 			page()
 				.split("\n")
@@ -449,6 +457,90 @@ describe("nci", () => {
 		expect(readFileSync(join(run, "generations/g001/generation.dd.json"), "utf8")).toContain(
 			"nci-face/generation",
 		);
+	});
+
+	it("asks for the number one slowdown before the next generation, and gives a repeated one to a tool", () => {
+		nci("init", run, "--goal", "x", "--generations", "3");
+		runGeneration("g001", ["seat-0"]);
+		const silent = nci("open", run, "--seat", "b").text;
+		expect(silent).toContain("what slowed g001 most?");
+		expect(silent).toContain("--leave");
+		expect(openNext("maker-g002", "Filming").code).toBe(0);
+		fill("g002", ["g001", "seat-0"]);
+		expect(nci("close", run).text).toContain("number one slowdown: name it");
+
+		expect(openNext("c", "filming ").text).toContain("number one last time too");
+		const tool = (...more: string[]) =>
+			nci(
+				"open",
+				run,
+				"--seat",
+				"maker-g003",
+				"--slowest",
+				"filming",
+				"--costs",
+				"6 commands",
+				"--tool",
+				"one command",
+				...more,
+			);
+		expect(tool().text).toContain("--beat");
+		expect(tool("--beat", "1 command").text).toContain("references/tool.md");
+
+		fill("g003", ["g001", "g002", "seat-0"]);
+		edit("g003", (section) => {
+			Object.assign(section("work") as Row, { against_best: "unchanged", done: "yes" });
+			Object.assign(section("tool") as Row, { met: "yes" });
+		});
+		const refused = nci("close", run).text;
+		expect(refused).toContain("tool/after is not filled in");
+		expect(refused).toContain("tools_made lists no tool");
+		edit("g003", (section) => {
+			Object.assign(section("tool") as Row, { after: "1 command, 90 s" });
+			(section("tools_made") as Row[]).push({
+				id: "tm-1",
+				path: "tools/film",
+				what: "x",
+				run: "x",
+			});
+		});
+		writeFileSync(join(run, "tools/film"), "#!/bin/sh\n");
+		expect(nci("show", run).text).toContain("tool tm-1 doesn't count its use");
+		writeFileSync(join(run, "tools/film"), '#!/bin/sh\n"$(dirname "$0")/count-use" film\n');
+		expect(nci("show", run).text).not.toContain("missing before it can close");
+		expect(nci("close", run).text).toContain("2 of 3 generations, and 1 on tools used");
+
+		expect(tool("--beat", "0").text).toContain("g003 made a tool already");
+		expect(openNext("maker-g004", "filming").code).toBe(0);
+		const { text } = nci("status", run);
+		expect(text).toContain("a tool, number met");
+		expect(text).toContain("2 closed, 2 better, 0 left as it was");
+	});
+
+	it("counts a tool's own word on its use, whatever it is written in, for the seat that ran it", () => {
+		nci("init", run, "--goal", "x");
+		nci("open", run, "--seat", "maker-g001");
+		const use = (seat: string) =>
+			spawnSync(join(run, "tools/count-use"), ["film"], {
+				env: { ...process.env, PIJ_SESSION_ID: seat },
+			});
+		writeFileSync(join(run, "tools/film.sh"), "count-use");
+		use("maker-g001");
+		use("maker-g001");
+		use("a reviewer");
+		edit("g001", (section) => {
+			(section("inherited") as Row[]).push({
+				id: "in-9",
+				from: "seat-0",
+				what: "tools/film.sh",
+				result: "unused",
+				note: "",
+			});
+		});
+		expect(nci("page", run).code).toBe(0);
+		const page = readFileSync(join(run, "index.html"), "utf8");
+		expect(page).toContain('<td class="ran">2</td>');
+		expect(page).toContain("g001 says film.sh went unused, but it ran (2).");
 	});
 
 	it("times a command, keeps its exit code and records the failure", () => {

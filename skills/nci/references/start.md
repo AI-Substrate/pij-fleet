@@ -25,7 +25,8 @@ You are seat 0, and you live for the whole run. Set up just enough; generations 
 5. **Check the target can be reached.** Put it beside the starting point. If they differ in something no small change can fix
    (a smiling picture against a face at rest), sort that out first.
 6. Make sure a generation can **see its result where it will finally be used**, with the same views each time, and save those views
-   now, before any change. Every before/now picture uses these, never the round before. A rough command is enough.
+   now, before any change. Every before/now picture uses these, never the round before. Make that **one command** early: it makes every
+   view, in the background, and reports once; short and rough while trying ideas, full quality for the last look. You or g001 writes it.
 7. Write `instructions.md`: one page for someone who knows nothing about the task. It has two parts:
    - `Right now`, the handover, replaced whole for every generation.
    - `Always`, what any generation needs. It changes only when a lesson will still be true ten generations from now.
@@ -36,4 +37,7 @@ nothing until you run `nci update <run>`, between generations.
 To change what a generation must fill in, edit `.dd/schemas/nci-<run name>/generation/`: `template.json` is the
 starting form with its checks, `schema.json` says what is required. `nci close` follows both.
 
-Then open g001: [`run`](run.md).
+## Hand over to a fresh seat 0
+
+Setting up fills a context. Write what matters into the run folder, then let a **fresh seat** run it: it reads `run.dd.md`, `instructions.md` and
+[`run`](run.md), nothing else. Put its id in `meta/seat_0`. Aim to open g001 with seat 0 under 100k. Stay open for its questions.

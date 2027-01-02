@@ -154,6 +154,50 @@
 				}
 			}
 		},
+		"slowest": {
+			"shape": {
+				"type": "object",
+				"required": ["what", "costs", "answer"],
+				"fields": {
+					"what": {
+						"type": "string"
+					},
+					"costs": {
+						"type": "text"
+					},
+					"answer": {
+						"type": "text"
+					},
+					"said": {
+						"type": "text"
+					}
+				}
+			}
+		},
+		"tool": {
+			"shape": {
+				"type": "object",
+				"required": ["must", "now", "beat", "after", "met"],
+				"fields": {
+					"must": {
+						"type": "text"
+					},
+					"now": {
+						"type": "text"
+					},
+					"beat": {
+						"type": "text"
+					},
+					"after": {
+						"type": "text"
+					},
+					"met": {
+						"type": "enum",
+						"enum": "done"
+					}
+				}
+			}
+		},
 		"passes": {
 			"shape": {
 				"type": "array",

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Notes that a tool of this run was used. Every tool in this folder runs it first, with its own name:
+#   "<this folder>/count-use" film
+# It never fails the tool.
+printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${PIJ_SESSION_ID:-unknown}" "$1" >>"$(dirname "$0")/used.tsv" || true

@@ -18,8 +18,6 @@ whether that helped.
 - **Previous seats** stay open to review the next ones, two by default.
 - **Special seats** are optional, with one job each, such as an outside eye that sees every generation.
 
-Anyone can message anyone in the run with `pij send`.
-
 ## Find your page, and read only that one
 
 | Your job | Page |
@@ -28,6 +26,8 @@ Anyone can message anyone in the run with `pij send`.
 | Run it: open, look, get it reviewed | [`run`](references/run.md) |
 | Do a generation | [`make`](references/make.md) |
 | Review one | [`review`](references/review.md) |
+| Name what slowed the last generation | [`slowest`](references/slowest.md) |
+| Make or review a tool | [`tool`](references/tool.md) |
 | Close a pass, a generation or the run, and know when it's done | [`close`](references/close.md) |
 
 The helper is `node <this skill's folder>/tools/nci.mjs`, written `nci` in the pages. It names the next page as it goes, and `--help` lists its commands.

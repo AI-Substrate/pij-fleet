@@ -1,7 +1,7 @@
 # Run: open, look, close, repeat
 
-You are seat 0. Keep your context small too. Pictures and your own writing fill it most: look at one small sheet per round, take
-only the section you need from a form, and keep messages short. Once started, a run never waits for the
+You are seat 0. Keep your context small too. Pictures and your own commands fill it most: look at one small sheet per round, never single
+stills. `nci show <run>` says in one go what changed, which reviews are in, what the form lacks and what it cost. Keep messages short. Once started, a run never waits for the
 human between generations. Change `run.dd.json` and forms with `ddocs`, from the repository's top folder.
 
 ## Each generation
@@ -12,7 +12,7 @@ human between generations. Change `run.dd.json` and forms with `ddocs`, from the
    which saves the page to `history/`. Something needed in `Right now` twice belongs in `Always`, or better, in a tool.
 2. `nci status <run>` names the harness, model and effort whose turn it is. Start that seat fresh, then open:
    `pij-rs spawn --harness <h> --model <m> --effort <e> --name <run>-g00N --cwd <absolute folder> --role worker --trust-folder --json`
-   `nci open <run> --seat <seat>`
+   `nci open <run> --seat <seat> ...`. From the second on it also wants the number one slowdown: [`slowest`](slowest.md).
    Model names come from the harness's own list. Send the seat one short message: the run folder, its generation and
    the page `nci open` names. Everything else is on the instructions page.
 3. When it shows quick pictures of its idea, look, and ask the reviewers `nci open` listed for a line each. This isn't a pass. Turn what they say
