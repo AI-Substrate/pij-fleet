@@ -6,6 +6,7 @@ One goal, several pieces, such as four moves of one figure? Name the part when y
 Each part keeps its own accepted state (`nci accept`). Everything else is shared: what the human said, instructions, tools and reviewers, who see all parts and so notice when one breaks the rule of another.
 
 - A tool or piece that several parts use has **one owner at a time**: say in `Right now` who. Others wait for it or write a wish.
+- The last two makers **of the part** review it. Two standing reviewers in `special_seats`, one of each kind, see all parts: worth having from the second part on.
 - Start with one part. Add another only when a maker would otherwise stand idle: each open part costs seat 0 and the reviewers attention.
 - Parts that share no words, tools or reviewers are better as runs of their own.
 
