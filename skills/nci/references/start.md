@@ -23,6 +23,7 @@ You are seat 0, and you live for the whole run. Set up just enough; generations 
    the light), views, special seats, what is locked. Give a special seat a readable id, with no `--mint`
    (`{"id":"outside-eye",...}`): it signs its reviews with that.
    **Does another run work in this repository?** Then fill in `scope` too, and show it to the human with the picture: [`beside`](beside.md).
+   Must commits here name their job? Put those words in `meta/commit_prefix`, such as `"042 s03:"`; nci then prints each message.
 5. **Check the target can be reached.** Put it beside the starting point. If they differ in something no small change can fix
    (a smiling picture against a face at rest), sort that out first.
 6. Make sure a generation can **see its result where it will finally be used**, and write how in `views`: a name, what it shows, and its exact

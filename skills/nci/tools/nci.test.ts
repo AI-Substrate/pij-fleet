@@ -865,6 +865,48 @@ describe("nci", () => {
 		expect(sections.find(({ name }) => name === "human_said")?.value).toHaveLength(1);
 	});
 
+	it("gives the whole commit message where a repository wants commits to name their job", () => {
+		nci("init", run, "--goal", "x");
+		const prefix = (value: string) => {
+			const file = join(run, "run.dd.json");
+			const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+			const meta = doc.sections.find(({ name }) => name === "meta")?.value as Row;
+			meta.commit_prefix = value;
+			writeFileSync(file, JSON.stringify(doc));
+		};
+		prefix("042 s03: ");
+		expect(nci("open", run, "--seat", "maker-g001").text).toContain('"042 s03: face g001"');
+		fill("g001", ["seat-0"]);
+		expect(nci("close", run).text).toContain(
+			'commit the run folder as "042 s03: face g001 closed"',
+		);
+		expect(nci("pause", run, "--why", "x").text).toContain('run.dd.md as "042 s03: face on hold".');
+		prefix("");
+		expect(nci("pause", run, "--why", "x").text).toContain("Commit run.dd.json and run.dd.md.");
+	});
+
+	it.each([
+		["a hook in git's own folder", ".git/hooks", 0o755, "", true],
+		["a hook in the folder of core.hooksPath", "tools/hooks", 0o755, "", true],
+		["a run that has its words", "tools/hooks", 0o755, "042 s03:", false],
+		["a hook git would not run", ".git/hooks", 0o644, "", false],
+	])("warns before the first commit, and only then: %s", (_, folder, mode, words, warns) => {
+		mkdirSync(join(repo, folder), { recursive: true });
+		writeFileSync(join(repo, folder, "commit-msg"), "#!/bin/sh\nexit 0\n");
+		chmodSync(join(repo, folder, "commit-msg"), mode);
+		// This machine's own setting must not decide the test.
+		git("config", "core.hooksPath", folder);
+		nci("init", run, "--goal", "x");
+		const file = join(run, "run.dd.json");
+		const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+		const meta = doc.sections.find(({ name }) => name === "meta")?.value as Row;
+		meta.commit_prefix = words;
+		writeFileSync(file, JSON.stringify(doc));
+		const opened = nci("open", run, "--seat", "a");
+		expect(opened.code).toBe(0);
+		expect(opened.text.includes("checks commit messages")).toBe(warns);
+	});
+
 	it("doesn't count the time on hold against a budget in minutes", () => {
 		nci("init", run, "--goal", "x", "--minutes", "60");
 		nci("open", run, "--seat", "a");

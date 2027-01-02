@@ -17,7 +17,8 @@
 				"seat_0": "",
 				"pa": "",
 				"prime": "",
-				"max_passes": 3
+				"max_passes": 3,
+				"commit_prefix": ""
 			}
 		},
 		{
