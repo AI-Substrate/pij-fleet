@@ -18,12 +18,12 @@ Each run has a card: rows in `scope` of its `run.dd.json`. `nci open` refuses wh
 
 ## A turn with something shared
 
-The PA asks for the baton and gives it back (`pij orchestration baton request`, `return`). Several batons? Every run takes them in the same order.
+**Does the project have its own command for a turn? Use that,** and leave the steps below to it. Otherwise the PA asks for the baton and gives it back (`pij orchestration baton request`, `return`). Several batons? Every run takes them in the same order.
 
-1. Think, write, review and wait **without** the baton. Have the whole change ready first.
+1. Think, write, review and wait **without** the baton. Have the whole change ready first, and seen in the hardest light or place it must work in, wherever that can be seen without the baton.
 2. Save what is there, so that you can go back.
 3. Change, save, film. Check that it opens and plays.
-4. Return the baton. From here on, a fault is mended with a new change: your save from before the turn would also throw away the next run's work.
+4. Return the baton. From here on, a fault is mended with a new change, unless the project can take back one turn alone: your save from before the turn would also throw away the next run's work.
 
 Undo only what your own run made. Who doesn't return a baton is asked first; then the one in `decides` takes it back.
 
