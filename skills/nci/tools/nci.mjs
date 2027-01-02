@@ -1013,6 +1013,9 @@ function update(dir) {
 		]);
 	}
 	pin(dir, skill, run.doc);
+	// ddocs can't add a row to a list the document never had, so a newer form's lists start here, empty.
+	for (const { name, value } of readJson(join(skill, "templates/run.json")).sections)
+		if (Array.isArray(value) && !section(run.doc, name)) run.doc.sections.push({ name, value });
 	if (!existsSync(join(dir, "report.md")))
 		cpSync(join(skill, "templates/report.md"), join(dir, "report.md"));
 	writeDoc(run.path, run.doc);

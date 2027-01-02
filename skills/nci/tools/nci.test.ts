@@ -847,6 +847,24 @@ describe("nci", () => {
 		});
 	});
 
+	it("gives an older run the lists it never had when it moves, and leaves the others alone", () => {
+		nci("init", run, "--goal", "x");
+		const file = join(run, "run.dd.json");
+		const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+		doc.sections = doc.sections.filter(({ name }) => !["scope", "wishes"].includes(name));
+		writeFileSync(file, JSON.stringify(doc));
+		writeFileSync(join(run, "skill/SKILL.md"), "an older nci");
+		git("add", "-A");
+		git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "older");
+		const before = doc.sections.map(({ name }) => name);
+
+		expect(nci("update", run).code).toBe(0);
+		const { sections } = JSON.parse(readFileSync(file, "utf8")) as Doc;
+		expect(sections.map(({ name }) => name)).toEqual([...before, "scope", "wishes"]);
+		expect(sections.find(({ name }) => name === "wishes")?.value).toEqual([]);
+		expect(sections.find(({ name }) => name === "human_said")?.value).toHaveLength(1);
+	});
+
 	it("doesn't count the time on hold against a budget in minutes", () => {
 		nci("init", run, "--goal", "x", "--minutes", "60");
 		nci("open", run, "--seat", "a");
