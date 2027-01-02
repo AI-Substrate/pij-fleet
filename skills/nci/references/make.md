@@ -6,7 +6,7 @@
 From an earlier form or script take only the lines you need; of a tool read the help, not the source.
 Look at pictures through `<run>/tools/small <picture>...`.
 
-1. Read `<run>/run.dd.md` (the goal, **everything in human_said**, locked, tried, best) and `<run>/instructions.md`.
+1. Read `<run>/run.dd.md` (the goal, `scope`, **everything in human_said**, locked, tried, best) and `<run>/instructions.md`.
    Unsure? Ask seat 0 or an earlier seat with `pij send`.
 2. Choose where to start: the previous generation, an earlier one, an old commit or from nothing. Look at `best` first;
    the latest isn't always the best. Record the exact file or commit and why in `start_from`. Git has each closed generation
@@ -17,7 +17,7 @@ Look at pictures through `<run>/tools/small <picture>...`.
 4. Time it as you go, and never guess afterwards:
    - `nci lap <run> --kind make --what "<text>"` records the time since the last mark. Do it at each change of activity.
    - `nci time <run> --kind build --what "<text>" -- <command>` records a command. Lap first, so your own work isn't lost.
-     Let a long command finish: each check reads your whole context again. Fill in the form meanwhile, then wait in one long go.
+     **Over a minute? Add `--wake`, then end your turn.** A message with the result wakes you. Each check reads your whole context again.
    - A **pass** ends when reviewers have looked at it. Your own rounds of looking and fixing are steps. Never set anything
      in `meta`: `nci` keeps it, and seat 0 starts the next pass.
 5. **Leave a gift.** The next seat knows nothing you learned. When something slows you down, fix it for everyone after you. Best is something that does the work (a command, a faster preview, a check, a

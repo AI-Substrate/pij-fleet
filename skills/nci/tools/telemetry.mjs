@@ -261,6 +261,46 @@ ${generations.map(({ name }) => `<tr><th scope="row">${name}</th>${roles.map(([r
 </tbody></table></div>`;
 }
 
+/** How long each generation's seats waited for a shared thing and held it; what share of the time it was in use. */
+function turnTable(generations, turns) {
+	const asked = generations.flatMap(({ name }) =>
+		(turns[name] ?? []).map((turn) => ({ name, ...turn })),
+	);
+	if (asked.length === 0) return "";
+	const ends = generations.map(({ doc }) => {
+		const { started, closed } = section(doc, "meta");
+		return [Date.parse(started), closed ? Date.parse(closed) : Date.now()];
+	});
+	const wall = ends.reduce((total, [from, to]) => total + (to - from) / 1000, 0);
+	const sum = (rows, key) => rows.reduce((total, row) => total + (row[key] ?? 0), 0);
+	const batons = [...new Set(asked.map(({ baton }) => baton))];
+	const row = (name, baton) => {
+		const own = asked.filter((turn) => turn.name === name && turn.baton === baton);
+		if (own.length === 0) return "";
+		const open = own.filter(({ held_s }) => !known(held_s)).length;
+		const times = own.length > open;
+		return `<tr><th scope="row">${name}</th><td>${html(baton)}</td><td>${own.length}</td><td>${show(times ? sum(own, "waited_s") : undefined, minutes)}</td><td>${show(times ? sum(own, "held_s") : undefined, minutes)}</td><td>${open || ""}</td></tr>`;
+	};
+	return `<h2>Turns with what runs share</h2>
+<div class="scroll"><table><thead><tr>${["", "Baton", "Turns", "Waited", "Held", "Not returned"].map((head) => `<th scope="col">${head}</th>`).join("")}</tr></thead><tbody>
+${generations.flatMap(({ name }) => batons.map((baton) => row(name, baton))).join("\n")}
+</tbody></table></div>
+${batons
+	.map(
+		(baton) =>
+			`<p>This run held <b>${html(baton)}</b> for ${Math.round(
+				(sum(
+					asked.filter((turn) => turn.baton === baton),
+					"held_s",
+				) /
+					wall) *
+					100,
+			)}% of its generations' time. As the shares of all runs near 100%, they wait for each other more and more.</p>`,
+	)
+	.join("")}
+<p>The times come from pij's baton records. A turn nobody returned has no time and isn't in the sums.</p>`;
+}
+
 const WINDOW_HEADS = [
 	"Calls",
 	"Kinds",
@@ -350,9 +390,11 @@ addEventListener("hashchange",open);open();
 /** Writes index.html for a run, from its forms and, where there is one, its telemetry.json. */
 export function writePage(dir, { doc, meta, generations }) {
 	const path = join(dir, "telemetry.json");
-	const { generations: measured = {}, ...staff } = existsSync(path)
-		? JSON.parse(readFileSync(path, "utf8"))
-		: {};
+	const {
+		generations: measured = {},
+		turns = {},
+		...staff
+	} = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
 	const largest = Math.max(
 		1,
 		...generations.map(({ name }) => measured[name]?.own?.context_at_end ?? 0),
@@ -417,6 +459,7 @@ ${toolTable(generations, runs)}
 ${wrong.length > 0 ? `<h2>Where a form and the record disagree</h2><ul>${wrong.map((line) => `<li>${html(line)}</li>`).join("")}</ul>` : ""}
 <h2>Running it: seat 0 and its PA</h2>
 ${staffTable(generations, staff)}
+${turnTable(generations, turns)}
 <h2>Each generation</h2>
 ${generations.map((generation) => details(dir, generation, measured)).join("\n")}
 <script>${SCRIPT}</script>

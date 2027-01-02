@@ -22,6 +22,7 @@ You are seat 0, and you live for the whole run. Set up just enough; generations 
 4. Fill in `run.dd.json` with `ddocs`, from the repository's top folder: targets (and what in each picture does **not** count, such as a smile or
    the light), views, special seats, what is locked. Give a special seat a readable id, with no `--mint`
    (`{"id":"outside-eye",...}`): it signs its reviews with that.
+   **Does another run work in this repository?** Then fill in `scope` too, and show it to the human with the picture: [`beside`](beside.md).
 5. **Check the target can be reached.** Put it beside the starting point. If they differ in something no small change can fix
    (a smiling picture against a face at rest), sort that out first.
 6. Make sure a generation can **see its result where it will finally be used**, with the same views each time, and save those views

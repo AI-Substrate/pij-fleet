@@ -16,6 +16,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { canMeasure, measure } from "./measure.mjs";
+import { besideOthers, scopeLines } from "./scope.mjs";
 import { writePage } from "./telemetry.mjs";
 
 const SKILL = resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..");
@@ -31,11 +32,13 @@ const USAGE = `nci: run a creative task as a chain of small-context generations
   nci show <run>                   the last generation in one look: what changed, reviews, what is missing, what it cost
   nci lap <run> --kind <kind> --what "<text>"           record the time since the last mark
   nci time <run> --kind <kind> --what "<text>" -- <cmd>  run a command and record how long it took
+           with --wake pij runs it: end your turn, and a message with the result wakes you
   nci ready <run>                  the maker says this pass is ready to review
   nci pass <run> --todo "<what, by name, is still worth doing>"  another reviewed pass in the same generation
   nci close <run>                  close it, or list everything still missing
   nci finish <run> --why done|budget|stopped --look "<what the last look at the whole showed>" --judge "<what the human still has to judge>"
                                    end the run, or list everything still missing
+  nci pause <run> --why "<text>"   put it on hold between generations; nci open starts it again with --said "<the human's words>"
   nci status <run>                 budget, who is next, timings by generation and model
   nci update <run>                 move the run to the installed nci; until then it keeps the version it started with
   nci measure <run>                measure every generation again through Unisphere, then make the page
@@ -249,6 +252,7 @@ function lap(dir, options) {
 function time(dir, options, words) {
 	if (words.length === 0) refuse("give the command after --");
 	checkStep(dir, options);
+	if (options.wake) return handToPij(dir, options, words);
 	const started = new Date().toISOString();
 	const result = spawnSync(words[0], words.slice(1), { stdio: "inherit" });
 	if (result.error) refuse(`${words[0]} could not run: ${result.error.message}`);
@@ -256,6 +260,33 @@ function time(dir, options, words) {
 	const outcome =
 		result.status === 0 ? "" : ` (failed: ${result.signal ?? `exit ${result.status}`})`;
 	return record(dir, { ...options, what: `${options.what}${outcome}` }, minutesSince(started));
+}
+
+/** A command that hangs must still wake its seat in the end. */
+const WAKE_LIMIT = "60m";
+const quoted = (word) => `'${word.replaceAll("'", "'\\''")}'`;
+
+/**
+ * Lets pij run a slow command. A seat that waits asks again and again how it goes, and each time its whole
+ * context is read; one that has ended its turn costs nothing until pij wakes it.
+ */
+function handToPij(dir, options, words) {
+	const again = ["time", dir, "--kind", options.kind, "--what", options.what, "--", ...words];
+	// pij runs it with the daemon's surroundings, where the seat's programs may not be found.
+	const line = [
+		"env",
+		`PATH=${process.env.PATH}`,
+		process.execPath,
+		...process.execArgv,
+		join(SKILL, "tools/nci.mjs"),
+		...again,
+	];
+	const { ok, out, err } = command("pij", [
+		...["bg", "create", "--title", options.what, "--timeout", WAKE_LIMIT],
+		...["--cwd", process.cwd(), "--command", line.map(quoted).join(" ")],
+	]);
+	if (!ok) refuse(`pij could not run it, so run it without --wake: ${err || out}`);
+	return `running: ${options.what}\nNow end your turn, or do other work. Don't check on it: a message with the result wakes you.`;
 }
 
 /** Time nobody recorded, if it is too much to let go. */
@@ -554,6 +585,13 @@ function open(dir, options) {
 	// A tool for work that is over helps nobody, so a spent budget stops a tool generation too.
 	if (budget.spent)
 		refuse(`the budget is used up (${budget.text}); raise meta/budget in run.dd.json to go on`);
+	const paused = section(run.doc, "paused");
+	if (paused && isBlank(options.said))
+		refuse(
+			`${run.meta.name} is on hold (${paused.why}); to go on give --said "<the human's words>"`,
+		);
+	const { problems, notes } = besideOthers(dir, gitRoot(dir), run.doc);
+	refuseWith(`${run.meta.name} can't run beside the others yet (${page("beside")})`, problems);
 
 	const slowest = last ? slowestAnswer(last, options) : undefined;
 	if (!last && options.tool)
@@ -597,11 +635,36 @@ function open(dir, options) {
 		run.doc.sections = run.doc.sections.filter((entry) => entry.name !== "finish");
 		writeDoc(run.path, run.doc);
 	}
+	if (paused) {
+		run.doc.sections = run.doc.sections.filter((entry) => entry.name !== "paused");
+		const said = section(run.doc, "human_said");
+		said.push({
+			id: `hs-${String(said.length + 1).padStart(4, "0")}`,
+			when: new Date().toISOString(),
+			words: options.said,
+			about: "going on after the hold",
+		});
+		writeDoc(run.path, run.doc);
+	}
 	const folder = join(dir, "generations", name);
 	mkdirSync(folder);
 	cpSync(join(dir, "instructions.md"), join(dir, "history", `instructions-${name}.md`));
 	writeDoc(join(folder, "generation.dd.json"), doc);
-	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}\nthe seat reads: ${page("make")}${options.tool ? ` and ${page("tool")}` : ""}\nits reviewers read: ${page("review")}${options.tool ? ` and ${page("tool")}` : ""}`;
+	return `${name} open for ${options.seat} (${[maker.harness, maker.model].filter(Boolean).join(" ")})\nfolder: ${folder}\nreviewers: ${expectedReviewers(run, index).join(", ")}\nbudget before this one: ${budget.text}\nthe seat reads: ${page("make")}${options.tool ? ` and ${page("tool")}` : ""}\nits reviewers read: ${page("review")}${options.tool ? ` and ${page("tool")}` : ""}${notes.map((note) => `\nNOTE: ${note}`).join("")}`;
+}
+
+function pause(dir, options) {
+	if (isBlank(options.why)) refuse('give --why "<why it waits, and for whom>"');
+	const run = loadRun(dir);
+	const last = run.generations.at(-1);
+	if (last && isBlank(metaOf(last).closed)) refuse(`${last.name} is open; close it first`);
+	run.doc.sections = run.doc.sections.filter((entry) => entry.name !== "paused");
+	run.doc.sections.push({
+		name: "paused",
+		value: { why: options.why, at: new Date().toISOString() },
+	});
+	writeDoc(run.path, run.doc);
+	return `${run.meta.name} is on hold; other runs may now change what it changed. Commit run.dd.json and run.dd.md.`;
 }
 
 /** Everything the schema marks required that is still empty or pending. */
@@ -983,6 +1046,9 @@ function status(dir) {
 		lines.push(
 			"the installed nci is a different version; between generations, nci update moves this run to it",
 		);
+	const hold = section(run.doc, "paused");
+	if (hold) lines.push(`on hold since ${hold.at}: ${hold.why}`);
+	lines.push(...scopeLines(run.doc));
 	const ended = section(run.doc, "finish");
 	if (ended) lines.push(`finished (${ended.why}); still to judge: ${ended.judge}`);
 	for (const generation of run.generations) {
@@ -1061,6 +1127,7 @@ try {
 			why: { type: "string" },
 			look: { type: "string" },
 			judge: { type: "string" },
+			wake: { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
@@ -1074,6 +1141,7 @@ try {
 		pass,
 		close,
 		finish,
+		pause,
 		status,
 		show,
 		brief,

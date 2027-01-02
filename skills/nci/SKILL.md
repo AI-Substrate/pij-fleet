@@ -15,7 +15,7 @@ tools that get better each time. Agents don't do the second unprompted, so **eve
 - **A PA** runs the chain for it: starts seats, collects reviews, closes generations.
 - **A generation's seat** does the work, in one or more reviewed **passes**, and fixes what its reviewers find.
 - **Previous seats** stay open to review the next ones, two by default.
-- **Special seats** are optional, with one job each, such as an outside eye that sees every generation.
+- **Special seats** are optional, such as an outside eye that sees every generation.
 
 ## Find your page, and read only that one
 
@@ -25,6 +25,7 @@ tools that get better each time. Agents don't do the second unprompted, so **eve
 | Keep it on track, as seat 0 | [`run`](references/run.md) |
 | Run the chain, as its PA | [`pa`](references/pa.md) |
 | Do a generation | [`make`](references/make.md) |
+| Run several at once | [`beside`](references/beside.md) |
 | Review one | [`review`](references/review.md) |
 | Name what slowed the last generation | [`slowest`](references/slowest.md) |
 | Make or review a tool | [`tool`](references/tool.md) |
