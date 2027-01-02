@@ -7,7 +7,7 @@ const section = (doc, name) => doc.sections.find((entry) => entry.name === name)
 const rows = (doc, kind) =>
 	(section(doc, "scope") ?? []).filter((row) => row.kind === kind).map((row) => row.what);
 
-/** "creek path 0-450" is a stretch of something; "game/Scripts/forest/" and "Inara/hair" are whole. */
+/** "river road 0-450" is a stretch of something; "game/Scripts/trees/" and "Robot/hair" are whole. */
 function parse(what) {
 	const text = what.trim().toLowerCase();
 	const [, name, from, to] =
