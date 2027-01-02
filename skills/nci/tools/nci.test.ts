@@ -847,6 +847,78 @@ describe("nci", () => {
 		});
 	});
 
+	it("doesn't count the time on hold against a budget in minutes", () => {
+		nci("init", run, "--goal", "x", "--minutes", "60");
+		nci("open", run, "--seat", "a");
+		const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+		edit("g001", (section) => {
+			Object.assign(section("meta") as Row, { started: ago(200), closed: ago(180), minutes: 20 });
+		});
+		const next = ["open", run, "--seat", "b", "--slowest", "x", "--costs", "1m", "--leave", "x"];
+		expect(nci(...next, "--said", "go on").text).toContain("budget is used up");
+
+		nci("pause", run, "--why", "the human looks first");
+		const file = join(run, "run.dd.json");
+		const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+		const hold = doc.sections.find((entry) => entry.name === "paused")?.value as Row;
+		hold.at = ago(170);
+		writeFileSync(file, JSON.stringify(doc));
+		// Saying why again must not start the hold anew.
+		nci("pause", run, "--why", "the human still looks");
+		expect(nci("status", run).text).toMatch(/: 30(\.\d+)? of 60 minutes/);
+		expect(nci(...next, "--said", "go on").code).toBe(0);
+		expect(nci("status", run).text).toMatch(/: 30(\.\d+)? of 60 minutes/);
+	});
+
+	it("keeps wishes for shared tools in sight until they are answered and judged", () => {
+		nci("init", run, "--goal", "x");
+		nci("open", run, "--seat", "a");
+		const wish = (row: Row) => {
+			const file = join(run, "run.dd.json");
+			const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+			const list = doc.sections.find((entry) => entry.name === "wishes");
+			const base = { id: "lg-1", tool: "film", needed: "look at a thing", cost: "6 minutes" };
+			if (list) list.value = [{ ...base, kind: "wish", hit_by: "g007", ...row }];
+			writeFileSync(file, JSON.stringify(doc));
+			return nci("status", run).text;
+		};
+		expect(wish({})).toContain("when a second generation hits it");
+		expect(wish({ hit_by: "g007, g007" })).toContain("when a second generation hits it");
+		expect(wish({ hit_by: "g007, g009" })).toContain("SEND IT: to the prime");
+		expect(wish({ kind: "fault" })).toContain("SEND IT: to the tool's owner");
+		expect(wish({ kind: "promote" })).toContain("SEND IT: to the prime");
+		const sent = new Date(Date.now() - 3 * 86_400_000).toISOString();
+		expect(wish({ sent, to: "the prime" })).toContain(
+			"no answer yet from the prime, sent 3 days ago",
+		);
+		expect(wish({ sent, answer: "done: --look" })).toContain(
+			"answered: done: --look; did it help?",
+		);
+		expect(wish({ sent, answer: "done", helped: "yes" })).not.toContain("wishes for shared tools");
+	});
+
+	it("says which wishes are open at a close, and never refuses because of them", () => {
+		nci("init", run, "--goal", "x");
+		nci("open", run, "--seat", "maker-g001");
+		fill("g001", ["seat-0"]);
+		const file = join(run, "run.dd.json");
+		const doc = JSON.parse(readFileSync(file, "utf8")) as Doc;
+		const list = doc.sections.find((entry) => entry.name === "wishes");
+		const row = {
+			id: "lg-1",
+			kind: "fault",
+			tool: "film",
+			needed: "x",
+			cost: "1m",
+			hit_by: "g001",
+		};
+		if (list) list.value = [row];
+		writeFileSync(file, JSON.stringify(doc));
+		const closed = nci("close", run);
+		expect(closed.code).toBe(0);
+		expect(closed.text).toContain("SEND IT");
+	});
+
 	it("reads how long seats waited for a baton and held it, a page at a time", () => {
 		nci("init", run, "--goal", "x", "--seat", "pm");
 		nci("open", run, "--seat", "maker");

@@ -10,4 +10,6 @@ The work itself waits. Your job is one tool: make it, or make it faster. [`make`
 4. Put it in `<run>/tools/` and list it in `tools_made`. It first runs `tools/count-use <its name>`. Give it one line in the instructions.
 5. Leave the work as it was: `against_best` stays `unchanged`. `done` is `yes` when the number is met.
 
+**Changing a tool others use?** Old calls must still work, and runs at work get it between generations.
+
 **Reviewing one:** run the tool yourself on a real job. Is it right, is the number true, and would you use it? An `accept` means you ran it.

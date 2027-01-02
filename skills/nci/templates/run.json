@@ -53,6 +53,10 @@
 			"value": []
 		},
 		{
+			"name": "wishes",
+			"value": []
+		},
+		{
 			"name": "best",
 			"value": {
 				"generation": "",

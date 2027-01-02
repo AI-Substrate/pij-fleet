@@ -25,8 +25,9 @@ You are seat 0, and you live for the whole run. Set up just enough; generations 
    **Does another run work in this repository?** Then fill in `scope` too, and show it to the human with the picture: [`beside`](beside.md).
 5. **Check the target can be reached.** Put it beside the starting point. If they differ in something no small change can fix
    (a smiling picture against a face at rest), sort that out first.
-6. Make sure a generation can **see its result where it will finally be used**, with the same views each time, and save those views
-   now, before any change. Every before/now picture uses these, never the round before. Make that **one command** early: it makes every
+6. Make sure a generation can **see its result where it will finally be used**, and write how in `views`: a name, what it shows, and its exact
+   command, so that it comes out the same each time. Make each one now, before any change, and put the file in its `before`: every before/now picture uses that, never the round before.
+   Generations add views as the work moves on, each with a `before` of its own. Make that **one command** early: it makes every
    view, reports once, and prints only the pictures `tools/small` made; short and rough while trying ideas, full quality for the last look. You or g001 writes it.
 7. Write `instructions.md`: one page for someone who knows nothing about the task. It has two parts:
    - `Right now`, the handover, replaced whole for every generation.
