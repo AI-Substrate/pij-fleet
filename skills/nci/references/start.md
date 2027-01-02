@@ -26,7 +26,7 @@ You are seat 0, and you live for the whole run. Set up just enough; generations 
    (a smiling picture against a face at rest), sort that out first.
 6. Make sure a generation can **see its result where it will finally be used**, with the same views each time, and save those views
    now, before any change. Every before/now picture uses these, never the round before. Make that **one command** early: it makes every
-   view, in the background, and reports once; short and rough while trying ideas, full quality for the last look. You or g001 writes it.
+   view, reports once, and prints only the pictures `tools/small` made; short and rough while trying ideas, full quality for the last look. You or g001 writes it.
 7. Write `instructions.md`: one page for someone who knows nothing about the task. It has two parts:
    - `Right now`, the handover, replaced whole for every generation.
    - `Always`, what any generation needs. It changes only when a lesson will still be true ten generations from now.
