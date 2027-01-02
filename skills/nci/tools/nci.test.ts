@@ -34,6 +34,8 @@ beforeEach(() => {
 	mkdirSync(bin);
 	writeFileSync(join(bin, "ddocs"), "#!/bin/sh\nexit 0\n");
 	chmodSync(join(bin, "ddocs"), 0o755);
+	// No seat in these tests has a session, and this machine's own must not be asked.
+	stub("pij", "exit 1");
 	// The nci this machine has installed, as a run's own copy looks for it.
 	mkdirSync(join(repo, ".agents/skills"), { recursive: true });
 	symlinkSync(resolve(import.meta.dirname, ".."), join(repo, ".agents/skills/nci"));
@@ -53,6 +55,12 @@ beforeEach(() => {
 });
 
 afterEach(() => rmSync(repo, { recursive: true, force: true }));
+
+/** Puts a stand-in for a program first on the PATH. */
+function stub(name: string, script: string): void {
+	writeFileSync(join(repo, "bin", name), `#!/bin/sh\n${script}\n`);
+	chmodSync(join(repo, "bin", name), 0o755);
+}
 
 function git(...args: string[]): string {
 	return spawnSync("git", args, { cwd: repo, encoding: "utf8" }).stdout.trim();
@@ -564,6 +572,106 @@ describe("nci", () => {
 		const page = readFileSync(join(run, "index.html"), "utf8");
 		expect(page).toContain('<td class="ran">2</td>');
 		expect(page).toContain("g001 says film.sh went unused, but it ran (2).");
+	});
+
+	it("measures through Unisphere: cuts calls and requests into passes, and keeps commands out of git", () => {
+		nci("init", run, "--goal", "x", "--seat", "pm");
+		nci("open", run, "--seat", "maker-g001");
+		writeFileSync(join(run, "tools/look.py"), "# count-use");
+		const start = Date.parse("2027-01-01T00:00:00Z");
+		const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+		edit("g001", (section) => {
+			Object.assign(section("meta") as Row, { started: at(0) });
+			(section("passes") as Row[]).splice(
+				0,
+				1,
+				{ id: "ps-1", n: 1, started: at(0), reviewed: at(10) },
+				{ id: "ps-2", n: 2, started: at(10), reviewed: at(20) },
+			);
+		});
+		const log = join(repo, "session-1.jsonl");
+		writeFileSync(log, "{}");
+		const answer = (name: string, value: unknown) =>
+			writeFileSync(join(repo, name), JSON.stringify(value));
+		answer("sessions.json", {
+			data: { history: [{ sessions: [{ harness: "claude", session: "s", transcript: log }] }] },
+		});
+		const call = (from: number, to: number, status: string, command: string) => ({
+			fields: { started_at: at(from), ended_at: at(to), tool_family: "shell", status, command },
+		});
+		answer("calls.json", {
+			ok: true,
+			data: {
+				schema_version: 1,
+				rows: [
+					call(
+						1,
+						3,
+						"succeeded",
+						"cd /secret && python3 $R/tools/look.py a; python3 $R/tools/look.py b",
+					),
+					call(2, 4, "failed", "git commit -m 'python3 tools/look.py is private'"),
+					call(9, 12, "succeeded", "cat tools/look.py"),
+				],
+			},
+		});
+		const request = (minutes: number, cache_read: number, model = "opus") => ({
+			source: "claude-code/root/session-1.jsonl",
+			at: start + minutes * 60_000,
+			model,
+			input: 10,
+			cache_read,
+			cache_write: 5,
+			output: 2,
+		});
+		answer("requests.json", [request(1, 100), request(6, 300), request(11, 500, "sonnet")]);
+		stub("pij", `cat ${join(repo, "sessions.json")}`);
+		stub("duckdb", `cat ${join(repo, "requests.json")}`);
+		const unisphere = (version: string) =>
+			stub(
+				"unisphere",
+				`case $1 in --version) echo '{"data":{"version":"${version}"}}';; prep) mkdir -p "$3"; echo '{}';; *) cat ${join(repo, "calls.json")};; esac`,
+			);
+
+		unisphere("0.1.9");
+		expect(nci("measure", run).text).toContain("unisphere is 0.1.9; this needs 0.2.0");
+		expect(existsSync(join(run, "telemetry.json"))).toBe(false);
+
+		unisphere("0.10.0");
+		expect(nci("measure", run).text).toContain("index.html");
+		const numbers = JSON.parse(readFileSync(join(run, "telemetry.json"), "utf8"));
+		const { own, passes } = numbers.generations.g001;
+		expect(own).toMatchObject({
+			tool_calls: 3,
+			failed: 1,
+			context_after_5m: 115,
+			context_at_end: 515,
+		});
+		// Two calls side by side for three minutes, and one that runs on into the next pass.
+		expect(passes[0]).toMatchObject({
+			tool_calls: 3,
+			tool_busy_s: 240,
+			requests: 2,
+			context_at_end: 315,
+			tokens: { uncached_input: 20, cache_read: 400, cache_write: 10, output: 4 },
+			run_tools: { look: 2 },
+		});
+		expect(passes[1]).toMatchObject({ tool_calls: 0, requests: 1, context_at_end: 515 });
+		expect(Object.keys(own.by_model)).toEqual(["opus", "sonnet"]);
+		expect(numbers.seat_0.g001).toMatchObject({ seat: "pm", tool_calls: 3 });
+		expect(own.commands).toMatchObject({ "look.py": { calls: 1 }, "git commit": { calls: 1 } });
+
+		const kept = ["telemetry.json", "index.html"].map((file) =>
+			readFileSync(join(run, file), "utf8"),
+		);
+		for (const text of kept) expect(text).not.toMatch(/secret|private/);
+		expect(readFileSync(join(run, "generations/g001/commands.jsonl"), "utf8")).toContain("/secret");
+		expect(git("status", "--porcelain", "-uall")).not.toContain("commands.jsonl");
+
+		// A log that is gone later takes nothing away.
+		stub("pij", "exit 1");
+		expect(nci("measure", run).text).toContain("g001: no session log was found");
+		expect(readFileSync(join(run, "telemetry.json"), "utf8")).toBe(kept[0]);
 	});
 
 	it("times a command, keeps its exit code and records the failure", () => {

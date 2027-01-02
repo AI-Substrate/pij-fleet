@@ -1,5 +1,5 @@
 // The telemetry page of a run: one static file, made from the forms and telemetry.json.
-// Numbers come from Unisphere by way of telemetry.json. Nothing here reads a session log.
+// Numbers come from Unisphere by way of telemetry.json (see measure.mjs). Nothing here reads a session log.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
@@ -197,6 +197,36 @@ function files(dir, name, doc) {
 	].join("\n");
 }
 
+const STAFF = [
+	["seat_0", "Seat 0"],
+	["pa", "PA"],
+];
+
+/** What running the chain cost, from one generation's opening to the next: seat 0 and its PA side by side. */
+function staffTable(generations, staff) {
+	const roles = STAFF.filter(([role]) => Object.keys(staff[role] ?? {}).length > 0);
+	if (roles.length === 0) return `<p>${UNKNOWN}</p>`;
+	const heads = ["Context from", "to", "Calls", "New tokens", "Re-read", "Written", "Models"];
+	const cells = (row) => {
+		const tokens = row?.tokens;
+		return [
+			show(row?.context_at_start, thousands),
+			show(row?.context_at_end, thousands),
+			show(row?.tool_calls, whole),
+			show(tokens && newTokens(tokens), thousands),
+			show(tokens?.cache_read, thousands),
+			show(tokens?.output, thousands),
+			show(row && Object.keys(row.by_model).join(", ")),
+		]
+			.map((cell) => `<td>${cell}</td>`)
+			.join("");
+	};
+	return `<div class="scroll"><table><thead><tr><th></th>${roles.map(([, title]) => `<th scope="colgroup" colspan="${heads.length}">${title}</th>`).join("")}</tr>
+<tr><th scope="col">While</th>${roles.map(() => heads.map((head) => `<th scope="col">${head}</th>`).join("")).join("")}</tr></thead><tbody>
+${generations.map(({ name }) => `<tr><th scope="row">${name}</th>${roles.map(([role]) => cells(staff[role][name])).join("")}</tr>`).join("\n")}
+</tbody></table></div>`;
+}
+
 const WINDOW_HEADS = [
 	"Calls",
 	"Kinds",
@@ -232,6 +262,17 @@ ${passes
 	.join("")}
 ${slowest ? `<p><b>Number one slowdown before it:</b> ${html(slowest.what)}, ${html(slowest.costs)}. ${html(slowest.answer)}</p>` : ""}
 ${tool ? `<p><b>The tool:</b> ${html(tool.now)} before, ${html(tool.beat)} wanted, ${show(tool.after)} after.</p>` : ""}
+${
+	numbers?.own?.commands
+		? `<p><b>Commands that ran longest:</b> ${Object.entries(numbers.own.commands)
+				.sort(([, a], [, b]) => b.busy_s - a.busy_s)
+				.slice(0, 6)
+				.map(
+					([command, { calls, busy_s }]) => `${html(command)}&nbsp;${minutes(busy_s)} in ${calls}`,
+				)
+				.join(", ")}</p>`
+		: ""
+}
 ${known(experience.slowed) ? `<p><b>Slowed by:</b> ${html(experience.slowed)}</p>` : ""}
 ${known(experience.gift) ? `<p><b>Left for the next:</b> ${html(experience.gift)}</p>` : ""}
 ${files(dir, name, doc)}
@@ -271,7 +312,7 @@ addEventListener("hashchange",open);open();
 /** Writes index.html for a run, from its forms and, where there is one, its telemetry.json. */
 export function writePage(dir, { doc, meta, generations }) {
 	const path = join(dir, "telemetry.json");
-	const { generations: measured = {}, seat_0: seat0 } = existsSync(path)
+	const { generations: measured = {}, ...staff } = existsSync(path)
 		? JSON.parse(readFileSync(path, "utf8"))
 		: {};
 	const largest = Math.max(
@@ -325,7 +366,6 @@ export function writePage(dir, { doc, meta, generations }) {
 <p>${html(meta.goal)}</p>
 <p>${closed.length} generations closed, ${tools.length > 0 ? `${tools.length} of them on tools, ` : ""}${done.length} called done, ${(total / 60).toFixed(1)} hours in them.${finish ? ` The run is finished (${html(finish.why)}).` : ""} ${existsSync(join(dir, "report.md")) ? '<a href="report.md">What the run found</a>' : ""}</p>
 ${finish ? `<p><b>Still to judge:</b> ${html(finish.judge)}</p>` : ""}
-<p>Seat 0's context: ${show(seat0?.context_at_start, thousands)} when the first generation opened, ${show(seat0?.context_at_end, thousands)} now.</p>
 <h2>Generations</h2>
 <div class="scroll"><table><thead><tr>${heads.map((head) => `<th scope="col">${head}</th>`).join("")}</tr></thead><tbody>
 ${rows.join("\n")}
@@ -335,6 +375,8 @@ ${rows.join("\n")}
 ${toolTable(generations, runs)}
 <p>Tools that count their own use are exact. For others it is what was seen in the commands: one started from inside another script isn't seen, so these can be too low.</p>
 ${wrong.length > 0 ? `<h2>Where a form and the record disagree</h2><ul>${wrong.map((line) => `<li>${html(line)}</li>`).join("")}</ul>` : ""}
+<h2>Running it: seat 0 and its PA</h2>
+${staffTable(generations, staff)}
 <h2>Each generation</h2>
 ${generations.map((generation) => details(dir, generation, measured)).join("\n")}
 <script>${SCRIPT}</script>

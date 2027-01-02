@@ -15,6 +15,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { measure } from "./measure.mjs";
 import { writePage } from "./telemetry.mjs";
 
 const SKILL = resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..");
@@ -37,6 +38,7 @@ const USAGE = `nci: run a creative task as a chain of small-context generations
                                    end the run, or list everything still missing
   nci status <run>                 budget, who is next, timings by generation and model
   nci update <run>                 move the run to the installed nci; until then it keeps the version it started with
+  nci measure <run>                measure every generation again through Unisphere, then make the page
   nci page <run>                   make index.html again: every generation, its numbers, tools, pictures and films
 
   <run> is a name, kept in nci/<name>/ at the top of the repository, or a path to a run anywhere else.
@@ -328,12 +330,24 @@ function noteSession(doc) {
 	}
 }
 
-/** Makes the page again. It is there to help, so a fault in it is said and never stops the run. */
-function refreshPage(dir) {
-	try {
-		writePage(dir, loadRun(dir));
-	} catch (error) {
-		console.error(`nci: index.html was not made: ${error.message}`);
+/** Measures and makes the page again. Both are there to help, so a fault is said and never stops the run. */
+function refreshPage(dir, recent) {
+	const run = loadRun(dir);
+	for (const [what, work] of [
+		[
+			"not everything was measured",
+			() => {
+				const missing = measure(dir, run, recent);
+				if (missing.length > 0) throw new Error(missing.join("; "));
+			},
+		],
+		["index.html was not made", () => writePage(dir, run)],
+	]) {
+		try {
+			work();
+		} catch (error) {
+			console.error(`nci: ${what}: ${error.message}`);
+		}
 	}
 }
 
@@ -379,7 +393,7 @@ function pass(dir, options) {
 	markPass(generation.doc, { start: meta.passes, todo: options.todo });
 	noteSession(generation.doc);
 	writeDoc(generation.file, generation.doc);
-	refreshPage(dir);
+	refreshPage(dir, 1);
 	return `${generation.name} is on pass ${meta.passes} of ${run.meta.max_passes}; its reviewers review this pass too: ${page("review")}`;
 }
 
@@ -725,8 +739,8 @@ function closeProblems(dir, run, generation) {
 	return problems;
 }
 
-/** Where a generation's minutes went, biggest first, from the steps in its form. */
-function costs(generation) {
+/** Where a generation's minutes went, biggest first: by the steps in its form, and by the commands it ran. */
+function costs(dir, generation) {
 	const steps = section(generation.doc, "steps") ?? [];
 	const byKind = new Map();
 	for (const step of steps) byKind.set(step.kind, (byKind.get(step.kind) ?? 0) + step.minutes);
@@ -736,9 +750,18 @@ function costs(generation) {
 			.slice(0, 3)
 			.map(([what, minutes]) => `${what} ${round(minutes)}m`)
 			.join(", ") || "nothing recorded";
+	const telemetry = join(dir, "telemetry.json");
+	const numbers = existsSync(telemetry)
+		? readJson(telemetry).generations[generation.name]?.own
+		: undefined;
+	const commands = Object.entries(numbers?.commands ?? {})
+		.sort(([, a], [, b]) => b.busy_s - a.busy_s)
+		.slice(0, 5)
+		.map(([name, { calls, busy_s }]) => `${name} ${round(busy_s / 60)}m in ${calls}`);
 	return [
 		`cost most, by kind: ${list([...byKind])}`,
 		`longest steps: ${list(steps.map((step) => [step.what.slice(0, 80), step.minutes]))}`,
+		...(commands.length > 0 ? [`commands that ran longest: ${commands.join(", ")}`] : []),
 	];
 }
 
@@ -774,7 +797,7 @@ function show(dir) {
 		`${generation.name}  ${isBlank(meta.closed) ? `open ${minutesSince(meta.started)}m` : `${meta.minutes}m`}  pass ${meta.passes}  ${meta.seat}${isTool(generation) ? "  makes a tool" : ""}`,
 		`focus: ${work.focus || "not written"}`,
 		`against the best: ${work.against_best ?? "pending"}; done: ${work.done ?? "pending"}`,
-		...costs(generation),
+		...costs(dir, generation),
 		...(slowest ? [`number one slowdown before it: ${slowest.what} (${slowest.costs})`] : []),
 		`reviews of pass ${meta.passes}: ${reviews.map((review) => `${review.as} ${review.verdict}`).join(", ") || "none"}`,
 		`commits in the repository since it opened: ${commits.length}${commits
@@ -810,7 +833,8 @@ function close(dir) {
 	meta.closed = new Date().toISOString();
 	meta.minutes = minutesSince(meta.started);
 	writeDoc(generation.file, generation.doc);
-	refreshPage(dir);
+	// Its reviewers worked too since they were last measured.
+	refreshPage(dir, run.meta.previous_seat_reviewers + 1);
 	const retired = run.generations[index - run.meta.previous_seat_reviewers];
 	const budget = budgetSpent(run);
 	return [
@@ -819,7 +843,7 @@ function close(dir) {
 		retired ? `no longer needed for review: ${metaOf(retired).seat} (${retired.name})` : undefined,
 		budget.spent
 			? `budget used up (${budget.text}): look at the whole once more, then finish the run: ${page("close")}`
-			: `is it done, or is something still weak? ${page("close")}\n${costs(generation).join("\n")}\nnumber one slowdown: name it, and have a new seat fix it now, or say why not: ${page("slowest")}\nnext: ${genId(index + 2)} on ${makerText(run, index + 1)} (${budget.text} used)`,
+			: `is it done, or is something still weak? ${page("close")}\n${costs(dir, generation).join("\n")}\nnumber one slowdown: name it, and have a new seat fix it now, or say why not: ${page("slowest")}\nnext: ${genId(index + 2)} on ${makerText(run, index + 1)} (${budget.text} used)`,
 	]
 		.filter(Boolean)
 		.join("\n");
@@ -924,6 +948,11 @@ function handOver(dir) {
 }
 
 const remakePage = (dir) => `made ${writePage(dir, loadRun(dir))}`;
+
+function measureAll(dir) {
+	const missing = measure(dir, loadRun(dir));
+	return [...missing.map((what) => `not measured: ${what}`), remakePage(dir)].join("\n");
+}
 
 function makerText(run, index) {
 	const maker = makerFor(run, index);
@@ -1037,6 +1066,7 @@ try {
 		show,
 		brief,
 		update,
+		measure: measureAll,
 		page: remakePage,
 	}[verb];
 	if (values.help || !run || !target) {
